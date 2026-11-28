@@ -71,12 +71,22 @@ export class ClickList extends BoxRenderable {
           event.stopPropagation(); this.focus(); this.index = index; this.drawRows(); row.activate();
         },
       });
+      const inner = Math.max(1, this.width - 2);
+      const leadWidth = row.lead === undefined ? 0 : Bun.stringWidth(row.lead);
+      const indent = row.lead === undefined ? 0 : leadWidth + 1;
+      const rightWidth = row.right ? Bun.stringWidth(row.right) : 0;
+      const nameRoom = Math.max(1, inner - indent - (row.right ? rightWidth + 1 : 0));
+      const titleText = this.width > 0 ? fit(row.name, Math.max(1, nameRoom - (row.loved ? 2 : 0))) : row.name;
       const line = new BoxRenderable(this.ctx, { flexDirection: "row", height: 1, width: "100%", gap: 1 });
       if (row.lead !== undefined) line.add(new TextRenderable(this.ctx, { content: row.lead, fg: row.leadColour ?? colour.faint, height: 1, flexShrink: 0, selectable: false }));
-      line.add(new TextRenderable(this.ctx, { content: titled(row.name, row.loved, row.active ? colour.accent : row.faint ? colour.faint : colour.text), flexGrow: 1, minWidth: 0, height: 1, truncate: true, selectable: false }));
+      line.add(new TextRenderable(this.ctx, { content: titled(titleText, row.loved, row.active ? colour.accent : row.faint ? colour.faint : colour.text), flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, height: 1, truncate: true, wrapMode: "none", selectable: false }));
       if (row.right) line.add(new TextRenderable(this.ctx, { content: row.right, fg: colour.muted, height: 1, flexShrink: 0, selectable: false }));
       box.add(line);
-      if (this.rowHeight > 1) box.add(new TextRenderable(this.ctx, { content: row.description ?? "", fg: colour.muted, width: "100%", height: 1, truncate: true, selectable: false, marginLeft: row.lead === undefined ? 0 : row.lead.length + 1 }));
+      if (this.rowHeight > 1) {
+        const desc = row.description ?? "";
+        const descText = this.width > 0 ? fit(desc, Math.max(1, inner - indent)) : desc;
+        box.add(new TextRenderable(this.ctx, { content: descText, fg: colour.muted, flexShrink: 1, minWidth: 0, height: 1, truncate: true, wrapMode: "none", selectable: false, marginLeft: indent }));
+      }
       this.add(box);
     });
   }
@@ -109,20 +119,21 @@ export class ClickList extends BoxRenderable {
   }
 
   // A header line names the columns. Title, artist, and album share the width 4:3:3. The year
-  // takes four cells and the time five.
+  // takes four cells and the time at least five (more for hour-long tracks).
   private drawTable(columns: Column[]) {
-    const lead = Math.max(1, ...this.rows.map(row => Bun.stringWidth(row.lead ?? "")));
+    const lead = this.rows.reduce((max, row) => Math.max(max, Bun.stringWidth(row.lead ?? "")), 1);
+    const timeWidth = this.rows.reduce((max, row) => Math.max(max, Bun.stringWidth(row.right ?? "")), 5);
     const shared = columns.filter(column => column !== "year") as ("artist" | "album")[];
     const gap = 2, fixed = columns.includes("year") ? 4 : 0;
-    const free = Math.max(shared.length + 1, this.width - 2 - lead - 5 - fixed - gap * (columns.length + 2));
+    const free = Math.max(shared.length + 1, this.width - 2 - lead - timeWidth - fixed - gap * (columns.length + 2));
     const share = Math.floor(free * 3 / (4 + 3 * shared.length));
     const widths = { name: free - share * shared.length, artist: share, album: share, year: 4 };
     const line = (top: number, cells: { lead: string; leadColour?: string; name: string; loved?: boolean; nameColour: string; artist?: string; album?: string; year?: string; right: string; tint: string }, options: Record<string, unknown> = {}) => {
       const box = new BoxRenderable(this.ctx, { position: "absolute", top, width: "100%", height: 1, paddingX: 1, flexDirection: "row", gap, ...options });
       box.add(new TextRenderable(this.ctx, { content: cells.lead.padStart(lead), fg: cells.leadColour ?? colour.faint, width: lead, height: 1, flexShrink: 0, selectable: false }));
-      box.add(new TextRenderable(this.ctx, { content: titled(fit(cells.name, widths.name - (cells.loved ? 2 : 0)), cells.loved, cells.nameColour), width: widths.name, height: 1, flexShrink: 0, selectable: false }));
+      box.add(new TextRenderable(this.ctx, { content: titled(fit(cells.name, Math.max(1, widths.name - (cells.loved ? 2 : 0))), cells.loved, cells.nameColour), width: widths.name, height: 1, flexShrink: 0, selectable: false }));
       for (const column of columns) box.add(new TextRenderable(this.ctx, { content: column === "year" ? (cells.year ?? "").padStart(4) : fit(cells[column] ?? "", widths[column]), fg: cells.tint, width: widths[column], height: 1, flexShrink: 0, selectable: false }));
-      box.add(new TextRenderable(this.ctx, { content: cells.right.padStart(5), fg: cells.tint, width: 5, height: 1, flexShrink: 0, selectable: false }));
+      box.add(new TextRenderable(this.ctx, { content: cells.right.padStart(timeWidth), fg: cells.tint, width: timeWidth, height: 1, flexShrink: 0, selectable: false }));
       this.add(box);
       return box;
     };
