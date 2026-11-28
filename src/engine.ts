@@ -343,7 +343,10 @@ export class Engine implements Player {
   async playItem(item: Media) { await this.call("play", [item], 0); }
   // The engine queues the whole collection as loaded, so Next and Previous follow the displayed order.
   async playCollectionTrack(_collection: { id: string; type: string }, items: Media[], index: number) {
-    await this.call("play", items.filter(item => !/albums|artists|playlists/.test(item.type)), index);
+    const selected = items[index];
+    const songs = items.filter(item => !/albums|artists|playlists/.test(item.type));
+    const at = selected ? songs.indexOf(selected) : -1;
+    await this.call("play", songs, at >= 0 ? at : Math.min(index, Math.max(0, songs.length - 1)));
   }
 
   async enqueue(items: Media[], next: boolean) {
