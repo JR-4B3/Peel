@@ -20,15 +20,17 @@ The app is SwiftUI. Peel's panels, cover grids and rows are custom views with Pe
 
 ### 1. iPhone and iPad app that plays hi-res
 
-The app plays through MusicKit's `SystemMusicPlayer`, which drives the Music app's own player. That player sends Lossless and Hi-Res Lossless, up to 24-bit/192 kHz, to a USB DAC when the listener turns on Hi-Res Lossless in Settings > Music > Audio Quality. A browser can't do this, because MusicKit JS streams AAC only.
+The app plays through the MediaPlayer framework's `systemMusicPlayer`, which drives the Music app's own player. That player sends Lossless and Hi-Res Lossless, up to 24-bit/192 kHz, to a USB DAC when the listener turns on Hi-Res Lossless in Settings > Music > Audio Quality. A browser can't do this, because MusicKit JS streams AAC only.
 
 The app joins the device network as a device. Music moves between the phone and the computers, and the phone controls whichever device plays, as every Peel does.
 
-Before building the app, a small test app answers three questions on a real iPhone with a DAC:
+A test app answered the first questions on 8 November 2026, on an iPhone and a Mac. [apple-hires.md](apple-hires.md) has the results, and [probe/](probe/) has the app:
 
-1. Does `SystemMusicPlayer` start any song, album or queue Peel picks, with the Music app's lossless setting?
-2. Can the app read the queue and the position back, so the music can move from the phone to a computer?
-3. Does a free Apple account allow MusicKit, or does it need the paid developer program?
+1. `systemMusicPlayer` starts any song, album or queue Peel picks, and the Music app plays it in Hi-Res Lossless up to 24-bit/192 kHz.
+2. On the iPhone the app reads the playing song's store ID, queue index, position and state back. On the Mac it does not.
+3. A free Apple account is enough, because `systemMusicPlayer` needs no developer token. MusicKit for Swift would need the paid developer program.
+
+Still open: a USB DAC on the iPhone, a cheaper way to keep the app running in the background, and whether the phone's Music app stops when a computer starts playing.
 
 Work after that:
 
