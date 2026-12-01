@@ -383,6 +383,58 @@ test.skipIf(!supported)("a song added to a long list pushes none of its songs ou
 
 const ids = (items: any[]) => items.map(item => item.id);
 
+// When the last song ends, Apple Music goes back to the first entry of its queue, paused, and
+// lists every entry again. Peel must not show the songs it played as upcoming again.
+async function playToTheEnd() {
+  // 304 is a song the listener added.
+  expect((await call("importPlayback", { items: ["301", "302", "303", "304"].map(id => song(id)), position: 0, added: [3], playing: true })).status).toBe(200);
+  expect((await call("jump", 3, "304")).status).toBe(200);
+  // The last song plays, then Apple goes back to the start by itself.
+  expect((await send("/state")).body.playback.state).toBe("playing");
+  android.selected = 0; android.state = 2; android.position = 0;
+  return (await send("/state")).body.playback;
+}
+
+test.skipIf(!supported)("after the last song the queue stays played instead of starting over", async () => {
+  const playback = await playToTheEnd();
+  expect(playback.nowPlaying.name).toBe("Song 304");
+  expect(playback.state).toBe("paused");
+  expect(playback.time.currentTime).toBe(playback.time.duration);
+  const queue = (await call("queue")).body;
+  expect(queue.position).toBe(3);
+  expect(queue.items[queue.position].id).toBe("304");
+  expect((await call("added")).body.items).toEqual([]);
+  expect((await call("exportPlayback")).body).toMatchObject({ position: 3, playing: false, added: [] });
+  // Next does nothing, and Back plays the last song again.
+  expect((await call("next")).status).toBe(200);
+  expect(android.selected).toBe(0);
+  expect(android.state).toBe(2);
+  expect((await call("previous")).status).toBe(200);
+  expect(android.queue[android.selected]?.id).toBe("304");
+  const again = (await send("/state")).body.playback;
+  expect(again.state).toBe("playing");
+  expect(again.nowPlaying.name).toBe("Song 304");
+}, 20000);
+
+test.skipIf(!supported)("a song added after the last song ended starts playing on its own", async () => {
+  await playToTheEnd();
+  expect((await call("enqueue", [song("305")], false)).status).toBe(200);
+  expect(android.queue.map(item => item.id)).toEqual(["305"]);
+  const playback = (await send("/state")).body.playback;
+  expect(playback.state).toBe("playing");
+  expect(playback.nowPlaying.name).toBe("Song 305");
+}, 20000);
+
+test.skipIf(!supported)("Apple going back to the start after a command is no end of the queue", async () => {
+  expect((await call("importPlayback", { items: ["311", "312", "313"].map(id => song(id)), position: 2, playing: true })).status).toBe(200);
+  // Jumping back to the first song is the listener's choice, so the songs after it are upcoming.
+  expect((await call("jump", 0, "311")).status).toBe(200);
+  android.state = 2;
+  const queue = (await call("queue")).body;
+  expect(queue.position).toBe(0);
+  expect((await send("/state")).body.playback.nowPlaying.name).toBe("Song 311");
+}, 20000);
+
 // Shuffle mixes the songs Apple does not list too, so the host cannot know their order. A jump to
 // one of them must not take the songs it sent before that one as played (#126). The simulated
 // shuffle reverses the songs after the playing one, and Apple's answer lists 8 entries.

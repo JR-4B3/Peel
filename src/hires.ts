@@ -437,6 +437,11 @@ export async function runHiresHost() {
   let rest: Listed[] = [];
   let current: Control = {};
   let wanted = false;
+  // When the last song ends, Apple Music goes back to the first entry of its queue, paused, and
+  // lists every entry as upcoming again. finished holds the entry that ended and its last state
+  // while Apple waits there, so Peel shows the queue as played to its end. at is the entry Apple
+  // went back to. Apple playing, another entry, or a new queue ends it.
+  let finished: { item: number; at: number; shown: Control } | undefined;
   let rated = { id: "", value: undefined as number | undefined, checked: 0 };
   let notice: string | undefined;
   // What a recovery that worked has to say, for the entry it recovered. It is no error, so Apple
@@ -647,10 +652,12 @@ export async function runHiresHost() {
   // Reads what plays. When the playing entry changed, Apple's queue is read again. A command that
   // runs keeps the queue to itself: the state Peel polls meanwhile does not read it.
   async function read(resync = true) {
-    const before = current.item;
+    const before = current, ids = [...order, ...hidden()];
+    const last = before.item !== undefined && ids.at(-1) === before.item && !rest.length;
     current = await control.request("state");
     // A changed queue Peel did not ask for, such as shuffle, shows within two seconds.
-    if (resync && (current.item !== before || Date.now() - synced > 2000)) await sync();
+    if (resync && (current.item !== before.item || Date.now() - synced > 2000)) await sync();
+    watchEnd(before, last, ids);
     watchStall();
     watchStreams();
     watchNote();
@@ -661,6 +668,19 @@ export async function runHiresHost() {
     return current;
   }
   let busy = 0;
+
+  // Apple went back to the start by itself after the last song played: nothing ran a command, the
+  // song before was the last one and played, repeat is off, and Apple now waits paused at the
+  // start of an earlier entry.
+  function watchEnd(before: Control, last: boolean, ids: number[]) {
+    if (finished && (current.item !== finished.at || current.state === PLAYING || current.state === BUFFERING || ![...order, ...hidden()].includes(finished.item))) finished = undefined;
+    if (finished || busy || repeat !== 0 || !last || !wanted || current.item === before.item || !stopped(current) || (current.position ?? 0) > 2000) return;
+    if (before.state !== PLAYING && before.state !== BUFFERING) return;
+    const at = ids.indexOf(current.item ?? -1);
+    if (at < 0 || at >= ids.indexOf(before.item!)) return;
+    finished = { item: before.item!, at: current.item!, shown: { ...before, state: PAUSED, position: before.duration } };
+    wanted = false;
+  }
 
   // The note of a recovery that worked ends with the entry it recovered: when another entry plays,
   // when that one stops or pauses, or when it starts over, as with repeat one. It also ends after
@@ -1143,7 +1163,10 @@ export async function runHiresHost() {
   // placeholder until the next read of the queue.
   const known = (id: number) => entries.get(id) ?? sent.get(batchOf(id))?.[id % 2 ** 32];
   const songOf = (id: number): Media => known(id)?.song ?? { id: "", type: "songs", name: "", artist: "", album: "", duration: 0 };
-  const position = () => Math.max(0, order.indexOf(current.item ?? -1));
+  const position = () => {
+    if (finished) { const at = [...order, ...hidden()].indexOf(finished.item); if (at >= 0) return at; }
+    return Math.max(0, order.indexOf(current.item ?? -1));
+  };
   // The whole queue: Apple's entries the host knows, the sent entries Apple does not list yet,
   // and the songs not sent yet. Queue indexes count in this list.
   function whole() {
@@ -1173,7 +1196,7 @@ export async function runHiresHost() {
     try { return (await apple.request(`${path.slice(0, at)}?ids=${path.slice(at + 1)}`)).data?.[0]?.attributes?.value ?? 0; }
     catch { return undefined; }
   }
-  const playingSong = () => entries.get(current.item ?? -1)?.song;
+  const playingSong = () => known((finished?.shown ?? current).item ?? -1)?.song;
   // Apple Music can play a song Peel did not queue, such as one a host before this one queued
   // before it restarted. sync knows only its title. Each such song is looked up in the catalog
   // once, for its cover and heart, and the result fills every placeholder of it, also later ones.
@@ -1221,19 +1244,21 @@ export async function runHiresHost() {
 
   function playback(): Playback {
     if (current.title) lookUp();
+    // After the last song, Peel shows it at its end instead of the entry Apple went back to.
+    const shown = finished?.shown ?? current;
     const song = playingSong();
-    const playing = current.state === PLAYING || wanted && (current.state === BUFFERING || current.state === CONNECTING);
+    const playing = !finished && (current.state === PLAYING || wanted && (current.state === BUFFERING || current.state === CONNECTING));
     if (song && Date.now() - rated.checked > (rated.id !== song.id || rated.value === undefined ? 3000 : 30000)) void checkRating();
     return {
-      state: playing ? "playing" : current.item !== undefined && current.title ? "paused" : "stopped",
-      nowPlaying: current.title ? {
-        name: current.title, artistName: current.artist, albumName: current.album,
-        artwork: { url: song?.artwork }, playParams: { id: song?.id ?? current.id, catalogId: current.id },
+      state: playing ? "playing" : shown.item !== undefined && shown.title ? "paused" : "stopped",
+      nowPlaying: shown.title ? {
+        name: shown.title, artistName: shown.artist, albumName: shown.album,
+        artwork: { url: song?.artwork }, playParams: { id: song?.id ?? shown.id, catalogId: shown.id },
         inFavorites: song && rated.id === song.id && rated.value !== undefined ? rated.value === 1 : undefined,
       } : null,
-      time: { currentTime: (current.position ?? 0) / 1000, duration: (current.duration ?? 0) / 1000 },
+      time: { currentTime: (shown.position ?? 0) / 1000, duration: (shown.duration ?? 0) / 1000 },
       volume, repeatMode: repeats[repeat] ?? "none", shuffleMode: shuffle, queueRevision: revision(),
-      ...current.title ? rates() : {},
+      ...shown.title ? rates() : {},
       ...(notice ? { error: notice } : current.error ? { error: current.error } : note && Date.now() <= note.until ? { error: note.text } : {}),
     };
   }
@@ -1363,10 +1388,18 @@ export async function runHiresHost() {
       wanted = !playing;
       await step(playing ? "pause" : "play", state => playing ? stopped(state) : state.state === PLAYING || state.state === BUFFERING);
     },
-    next: () => step("next", (state, before) => state.item !== before.item),
+    // Nothing comes after the last song once it ended.
+    next: async () => { if (!finished) await step("next", (state, before) => state.item !== before.item); },
     // Previous restarts a song that played for a few seconds, so a position back at the start counts too.
-    previous: () => step("previous", (state, before) => state.item !== before.item || (state.position ?? 0) < 2000),
-    seek: (time: number) => {
+    // After the last song, it plays that song again.
+    previous: async () => {
+      if (!finished) return step("previous", (state, before) => state.item !== before.item || (state.position ?? 0) < 2000);
+      const target = finished.item;
+      wanted = true; finished = undefined;
+      await step(`skip ${target}`, state => state.item === target);
+    },
+    seek: async (time: number) => {
+      if (finished) return;
       const target = Math.max(0, Math.round(time * 1000));
       return step(`seek ${target}`, state => Math.abs((state.position ?? 0) - target) < 1500);
     },
@@ -1383,8 +1416,9 @@ export async function runHiresHost() {
       // The new songs play either way, so a song that could not be queued again is only reported.
       if (waiting.length) await insert(waiting, true).catch(error => { notice = error instanceof Error ? error.message : String(error); });
     },
+    // Songs added while nothing is queued, also after the last song ended, start playing.
     enqueue: async (items: Media[], next: boolean) => {
-      if (!order.length || current.item === undefined) {
+      if (finished || !order.length || current.item === undefined) {
         wanted = true;
         await playList(items, 0, new Set(items.map((_, at) => at).slice(1)));
         return;
@@ -1435,7 +1469,7 @@ export async function runHiresHost() {
     exportPlayback: () => ({
       items: whole().map(entry => entry.song), position: position(),
       added: whole().map((entry, index) => index > position() && entry.added ? index : -1).filter(index => index >= 0),
-      time: (current.position ?? 0) / 1000, playing: current.state === PLAYING, repeatMode: repeats[repeat], shuffleMode: shuffle,
+      time: ((finished?.shown ?? current).position ?? 0) / 1000, playing: !finished && current.state === PLAYING, repeatMode: repeats[repeat], shuffleMode: shuffle,
     }),
     importPlayback: (saved: Saved = {}) => restore(saved),
     // Restarts Apple Music and continues the queue where it stalled or went silent, or pauses
