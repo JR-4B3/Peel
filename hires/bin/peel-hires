@@ -118,7 +118,8 @@ apple_playing() {  # true when Apple Music plays in Android or in Peel's web eng
   if [ -f "$key" ]; then
     local port k
     port=$(json_get "$key" '["port"]' 2>/dev/null) && k=$(json_get "$key" '["key"]' 2>/dev/null) &&
-      curl -s -m 3 -H "x-peel-key: $k" "localhost:$port/state" | grep -q '"state":"playing"' && return 0
+      # The key goes in on stdin: other accounts on this computer can read a process's arguments.
+      printf 'x-peel-key: %s\n' "$k" | curl -s -m 3 -H @- "localhost:$port/state" | grep -q '"state":"playing"' && return 0
   fi
   return 1
 }
@@ -559,20 +560,26 @@ apkeep() {
 apple_installed_version() { { A shell dumpsys package "$APPLE" 2>/dev/null || true; } | sed -n 's/^ *versionName=//p' | head -1 | tr -d '\r'; }
 apple_latest_version() { apkeep -l -a "$APPLE" -d apk-pure -o arch=x86_64 2>/dev/null | tail -1 | tr ',' '\n' | sed 's/^[ |]*//' | grep . | tail -1; }
 
+# True when every APK given is signed by Apple in every signature scheme it carries. Android
+# installs under the newest scheme present, so a JAR signature by Apple next to a v2 or v3 block
+# by someone else would install as someone else's app.
+apple_signed() { "$HIRES/bin/apk-signers" --expect "$APPLE_CERT_SHA256" "$@"; }
+
 cmd_apple_update() {
   adb_connect || die "Android is not running"
   local have want dir
   have=$(apple_installed_version); want=$(apple_latest_version)
   [ -n "$want" ] || die "could not read the latest Apple Music version"
   if [ "$have" = "$want" ] && [ "${1:-}" != --force ]; then log "Apple Music $have is current"; return 0; fi
-  dir="$CACHE/apple/$want"; rm -rf "$dir"; mkdir -p "$dir"
-  apkeep -a "$APPLE@$want" -d apk-pure -o acknowledge_dangers=true,arch=x86_64 "$dir" >/dev/null 2>&1 || die "Apple Music download failed"
-  (cd "$dir" && unzip -q -o ./*.xapk) || die "Apple Music package is not a valid XAPK"
-  # All splits must carry the same signature, so checking this split's certificate pins the
-  # whole set to Apple. Android repeats the check against the installed app on update.
-  local cert; cert=$(keytool -printcert -jarfile "$dir/config.x86_64.apk" 2>/dev/null | sed -n 's/^\s*SHA256: //p' | head -1)
-  [ "$cert" = "$APPLE_CERT_SHA256" ] || die "Apple Music $want is not signed by Apple (got '${cert:-none}'); refusing to install"
-  A install-multiple -r "$dir/$APPLE.apk" "$dir/config.x86_64.apk" "$dir/config.xhdpi.apk" >/dev/null || die "installing Apple Music $want failed"
+  # The version comes from the download site. It names nothing on disk, so it only has to look
+  # like a version.
+  [[ $want =~ ^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$ ]] || die "the download site reported an unusable Apple Music version: ${want:0:80}"
+  mkdir -p "$CACHE/apple"
+  dir=$(mktemp -d "$CACHE/apple/download.XXXXXX") || die "could not create a download folder"
+  apkeep -a "$APPLE@$want" -d apk-pure -o acknowledge_dangers=true,arch=x86_64 "$dir" >/dev/null 2>&1 || { rm -rf "$dir"; die "Apple Music download failed"; }
+  (cd "$dir" && unzip -q -o ./*.xapk) || { rm -rf "$dir"; die "Apple Music package is not a valid XAPK"; }
+  apple_signed "$dir/$APPLE.apk" "$dir/config.x86_64.apk" "$dir/config.xhdpi.apk" || { rm -rf "$dir"; die "Apple Music $want is not signed by Apple; refusing to install"; }
+  A install-multiple -r "$dir/$APPLE.apk" "$dir/config.x86_64.apk" "$dir/config.xhdpi.apk" >/dev/null || { rm -rf "$dir"; die "installing Apple Music $want failed"; }
   rm -rf "$dir"
   # The controller loaded the old APK's classes. Peel's host starts a new one when it reconnects.
   stop_controller

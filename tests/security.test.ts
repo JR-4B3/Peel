@@ -99,3 +99,64 @@ test("malformed messages while pairing close the connection and leave Peel runni
   // A paired device still reaches it afterwards.
   expect((victim as any).server?.listening).toBe(true);
 });
+
+// Builds an APK-shaped zip: a JAR signature naming certificate jar, then an APK Signing Block
+// whose v2 or v3 signer is certificate block. Certificates are opaque DER here: the checker only
+// compares their hashes, and Android verifies the signatures when it installs.
+const apkFixture = `
+import struct, sys, zipfile
+out, jar, scheme, block = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+def tlv(tag, body):
+    n = len(body)
+    head = bytes([n]) if n < 128 else bytes([0x82, n >> 8, n & 255])
+    return bytes([tag]) + head + body
+cert = lambda name: tlv(0x30, tlv(0x04, name.encode()))
+p = lambda b: struct.pack("<I", len(b)) + b
+with zipfile.ZipFile(out, "w") as z:
+    z.writestr("AndroidManifest.xml", b"manifest")
+    if jar != "-":
+        oid = lambda dotted: tlv(0x06, bytes.fromhex(dotted))
+        signed = tlv(0x30, tlv(0x02, b"\\x01") + tlv(0x31, b"") + tlv(0x30, oid("2a864886f70d010701")) + tlv(0xA0, cert(jar)))
+        z.writestr("META-INF/CERT.RSA", tlv(0x30, oid("2a864886f70d010702") + tlv(0xA0, signed)))
+if scheme != "-":
+    data = open(out, "rb").read()
+    eocd = data.rindex(b"PK\\x05\\x06")
+    (cd,) = struct.unpack_from("<I", data, eocd + 16)
+    ident = {"v2": 0x7109871A, "v3": 0xF05368C0}[scheme]
+    signer = p(p(p(b"") + p(p(cert(block)))))  # one signer: its signed data, holding digests and certificates
+    value = p(signer)
+    pairs = struct.pack("<QI", len(value) + 4, ident) + value
+    size = len(pairs) + 8 + 16
+    sig = struct.pack("<Q", size) + pairs + struct.pack("<Q", size) + b"APK Sig Block 42"
+    eocd += len(sig)
+    data = data[:cd] + sig + data[cd:]
+    data = data[:eocd + 16] + struct.pack("<I", cd + len(sig)) + data[eocd + 20:]
+    open(out, "wb").write(data)
+`;
+
+test("the Apple Music installer refuses an APK that a v2 or v3 block signs as someone else", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "peel-apk-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const checker = join(import.meta.dir, "..", "hires", "bin", "apk-signers");
+  const make = (name: string, jar: string, scheme: string, block: string) => {
+    const path = join(dir, name);
+    const made = Bun.spawnSync(["python3", "-c", apkFixture, path, jar, scheme, block], { stderr: "pipe" });
+    expect(made.stderr.toString()).toBe("");
+    return path;
+  };
+  const listed = Bun.spawnSync(["python3", checker, make("apple.apk", "apple", "-", "")]).stdout.toString().trim().split(" ");
+  const apple = listed[1]!;
+  expect(listed[0]).toBe("v1");
+  const check = (...apks: string[]) => Bun.spawnSync(["python3", checker, "--expect", apple, ...apks], { stderr: "pipe" });
+
+  expect(check(join(dir, "apple.apk")).exitCode).toBe(0);
+  expect(check(make("both.apk", "apple", "v3", "apple")).exitCode).toBe(0);
+  // Android installs under the v3 signer, so Apple's JAR signature beside it proves nothing.
+  const forged = check(make("v3.apk", "apple", "v3", "someone"));
+  expect(forged.exitCode).toBe(1);
+  expect(forged.stderr.toString()).toContain("v3 signer");
+  expect(check(make("v2.apk", "apple", "v2", "someone")).exitCode).toBe(1);
+  expect(check(make("unsigned.apk", "-", "-", "")).exitCode).toBe(1);
+  // One bad APK fails the whole set.
+  expect(check(join(dir, "apple.apk"), join(dir, "v3.apk")).exitCode).toBe(1);
+});

@@ -4,7 +4,7 @@
 // starts. Updates unpack beside it and switch current, so the running Peel is never changed.
 // A source checkout has no version.json and updates through git instead.
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -77,7 +77,9 @@ export async function installRelease(release: Release, root: string, status: (te
     const bytes = await archive.arrayBuffer();
     const expected = (await sums.text()).split("\n").map(line => line.trim().split(/\s+/)).find(([, name]) => name === "peel.tar.gz")?.[0];
     if (!expected || new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== expected) throw new Error(`Peel ${release.version} did not match its published checksum.`);
-    const partial = `${target}.${process.pid}.partial`, file = join(tmpdir(), `peel-${process.pid}.tar.gz`);
+    // The archive goes into a folder only this account can open. A fixed name in the shared temp
+    // folder could be replaced by another account between the download and tar.
+    const partial = `${target}.${process.pid}.partial`, download = await mkdtemp(join(tmpdir(), "peel-download-")), file = join(download, "peel.tar.gz");
     await rm(partial, { recursive: true, force: true });
     await mkdir(partial, { recursive: true });
     try {
@@ -94,7 +96,7 @@ export async function installRelease(release: Release, root: string, status: (te
       await rename(partial, target).catch(error => { if (!existsSync(join(target, "version.json"))) throw error; });
     } finally {
       await rm(partial, { recursive: true, force: true });
-      await rm(file, { force: true });
+      await rm(download, { recursive: true, force: true });
     }
   }
   const pointer = join(root, `current.${process.pid}.tmp`);

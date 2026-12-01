@@ -100,7 +100,10 @@ async function load(window) {
 }
 
 // Only the page's player methods can be called, by name, with JSON arguments.
+// It resolves once the engine holds its port.
 function serve(window, key) {
+  let listening;
+  const ready = new Promise(resolve => { listening = resolve; });
   let calling = Promise.resolve();
   const evaluate = (method, args = []) => window.webContents.executeJavaScript(`Promise.resolve().then(() => window.peelEngine ? window.peelEngine.${method}(...${JSON.stringify(args)}) : { ready: false })`);
   const within = (promise, milliseconds) => Promise.race([promise, new Promise(resolve => setTimeout(resolve, milliseconds))]);
@@ -178,7 +181,10 @@ function serve(window, key) {
     };
     // A client that disconnects mid-request must not take the engine down with it.
     handle(request, reply).catch(error => { log(`request failed: ${error?.message ?? error}`); reply(500, { error: "Request failed" }); });
-  }).listen(port, "127.0.0.1", () => log(`listening on 127.0.0.1:${port}`));
+  }).on("error", error => { log(`could not listen on 127.0.0.1:${port}: ${error?.message ?? error}`); app.exit(1); })
+    .listen(port, "127.0.0.1", () => { log(`listening on 127.0.0.1:${port}`); listening(); });
+
+  return ready;
 
   async function handle(request, reply) {
     if (request.headers["x-peel-key"] !== key) return reply(403, { error: "Wrong engine key" });
@@ -216,7 +222,8 @@ function serve(window, key) {
 app.whenReady().then(async () => {
   await components.whenReady();
   const key = crypto.randomBytes(24).toString("hex");
-  writeJson("key.json", { port, key });
+  // The last engine's key is gone with it. Peels wait for the new one, written once the port is ours.
+  fs.rmSync(path.join(home, "key.json"), { force: true });
   const engine = session.fromPartition("persist:peel-engine");
   const token = await developerToken();
   const window = new BrowserWindow({
@@ -239,7 +246,10 @@ app.whenReady().then(async () => {
   // Closing the hidden window would stop playback; the engine runs until it is stopped.
   window.on("close", event => { if (!quitting) event.preventDefault(); });
   await load(window);
-  serve(window, key);
+  await serve(window, key);
+  // The key is published only once this engine holds the port. Published earlier, a Peel could
+  // send it to another program on this computer that took the port first.
+  writeJson("key.json", { port, key });
 });
 app.on("window-all-closed", () => {});
 // systemd stops the engine with SIGTERM. Electron answers SIGTERM by closing its windows,
