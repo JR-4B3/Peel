@@ -764,8 +764,8 @@ test("a replaced connection also finishes what the other device asked", async ()
 
 test("forgetting devices starts claims again, and no device list grows past its limit", async () => {
   const mac = await computer("Mac");
-  // A paired device sent the highest generation it may: a day ahead of the clock.
-  const highest = Math.floor(Date.now() / 1000) + 24 * 60 * 60 - 5;
+  // A paired device sent the highest generation it may: a minute ahead of the clock.
+  const highest = Math.floor(Date.now() / 1000) + 60;
   mac.network.adopt({ device: "someone-else", generation: highest });
   expect(mac.network.claim).toEqual({ device: "someone-else", generation: highest });
   await mac.network.forget();

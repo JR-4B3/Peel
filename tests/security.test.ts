@@ -74,18 +74,24 @@ test("device names with control characters are refused when the network reads th
 
 test("a compromised device cannot push the claim out of reach, so playback cannot be locked for good", async () => {
   const victim = await network(), other = await network();
-  const now = Math.floor(Date.now() / 1000), day = 24 * 60 * 60;
+  const now = Math.floor(Date.now() / 1000), window = 60, attacker = "z".repeat(64);
   // One claim with the largest generation there is would never be out-claimed. It is refused.
-  victim.adopt({ device: "z".repeat(64), generation: 2 ** 40 - 1 });
+  victim.adopt({ device: attacker, generation: 2 ** 40 - 1 });
   expect(victim.claim.generation).toBe(0);
-  // Claiming again and again only reaches a day ahead of the clock, however many claims are sent.
-  for (const generation of [now, now + day / 2, now + day - 5, now + day + 60]) victim.adopt({ device: "z".repeat(64), generation });
-  expect(victim.claim).toEqual({ device: "z".repeat(64), generation: now + day - 5 });
-  // The next real move is newer, and the other devices take it.
+  // Claiming again and again only reaches a minute ahead of the clock, however many claims are sent.
+  for (let generation = now; generation <= now + window + 2; generation++) victim.adopt({ device: attacker, generation });
+  expect(victim.claim.device).toBe(attacker);
+  expect(victim.claim.generation).toBeGreaterThanOrEqual(now + window);
+  expect(victim.claim.generation).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + window);
+  const edge = victim.claim.generation;
+  other.adopt({ device: attacker, generation: edge });
+  expect(other.claim.generation).toBe(edge);
+  // The next real move is newer. Once a second has passed the other devices take it, and the
+  // regular status check repeats it until they do.
   victim.claimOutput(victim.id);
-  other.adopt({ device: "z".repeat(64), generation: now + day - 5 });
+  await Bun.sleep(1100);
   other.adopt(victim.claim);
-  expect(other.claim).toEqual({ device: victim.id, generation: now + day - 4 });
+  expect(other.claim).toEqual({ device: victim.id, generation: edge + 1 });
 });
 
 test("a device far behind catches up with any real claim, however many moves the group made", async () => {
@@ -102,29 +108,40 @@ test("a stored claim a compromised device once pushed to the maximum heals on th
   expect(healed.claim).toEqual({ device: "healing-device-1", generation: 0 });
 });
 
-test("gossiped addresses are kept only in private ranges, and no stored address on the internet is tried", async () => {
-  const victim = await network();
+test("gossiped addresses are kept only in private ranges, and no stored address on the internet is tried or shared", async () => {
+  // A public address an older Peel stored from gossip.
+  const dir = await mkdtemp(join(tmpdir(), "peel-legacy-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  await Bun.write(join(dir, "devices.json"), JSON.stringify({ id: "legacy-store-01", keys: [], known: [{ id: "legacy-public-1", name: "Legacy", address: "198.51.100.23", port: 10770 }] }));
+  const victim = await network({ dir });
+  // Documentation ranges and private addresses no test computer uses, so its own networks do not matter.
   victim.merge([], [
-    { id: "gossip-public-01", name: "Public", address: "8.8.8.8", port: 10770 },
-    { id: "gossip-mixed-01", name: "Mixed", addresses: ["8.8.4.4", "100.100.2.3", "10.20.30.40"] },
-    { id: "gossip-vlan-001", name: "Vlan", address: "192.168.77.5", port: 10770 },
+    { id: "gossip-public-01", name: "Public", address: "203.0.113.8", port: 10770 },
+    { id: "gossip-mixed-01", name: "Mixed", addresses: ["203.0.113.9", "100.100.2.3", "10.213.47.91"] },
+    { id: "gossip-vlan-001", name: "Vlan", address: "192.168.213.77", port: 10770 },
   ]);
   const known = (victim as any).known as Map<string, { address?: string; addresses?: string[] }>;
   expect(known.get("gossip-public-01")?.address).toBeUndefined();
-  expect(known.get("gossip-mixed-01")?.addresses).toEqual(["100.100.2.3", "10.20.30.40"]);
+  expect(known.get("gossip-mixed-01")?.addresses).toEqual(["100.100.2.3", "10.213.47.91"]);
   // A private address on another network, such as a routed VLAN, is still reached.
-  expect(known.get("gossip-vlan-001")?.address).toBe("192.168.77.5");
+  expect(known.get("gossip-vlan-001")?.address).toBe("192.168.213.77");
 
-  // A device's report of its own addresses is stored as sent, and so is a public address an older
-  // Peel stored from gossip. Neither makes Peel connect to a host on the internet.
-  victim.remember({ id: "self-report-01", name: "Self", port: 10770, address: "8.8.8.8", addresses: ["1.1.1.1", "172.20.0.9"] });
-  expect(known.get("self-report-01")?.address).toBe("8.8.8.8");
+  // A device's report of its own addresses is stored as sent. Neither it nor the stored public
+  // address makes Peel connect to a host on the internet, or reaches other devices.
+  victim.remember({ id: "self-report-01", name: "Self", port: 10770, address: "198.51.100.40", addresses: ["203.0.113.50", "172.29.181.7"] });
+  expect(known.get("self-report-01")?.address).toBe("198.51.100.40");
+  expect(known.get("legacy-public-1")?.address).toBe("198.51.100.23");
   const dialed: string[] = [];
   (victim as any).connect = (_id: string, address: string) => { dialed.push(address); };
   for (let round = 0; round < 6; round++) { (victim as any).connecting.clear(); (victim as any).tick(); }
-  expect(dialed).toContain("172.20.0.9");
-  expect(dialed).toContain("192.168.77.5");
-  expect(dialed.filter(address => ["8.8.8.8", "8.8.4.4", "1.1.1.1"].includes(address))).toEqual([]);
+  expect(dialed).toContain("172.29.181.7");
+  expect(dialed).toContain("192.168.213.77");
+  const shared = JSON.stringify(victim.shareList().filter(device => device.id !== victim.id));
+  for (const address of ["198.51.100.23", "198.51.100.40", "203.0.113.50", "203.0.113.8", "203.0.113.9"]) {
+    expect(dialed).not.toContain(address);
+    expect(shared).not.toContain(address);
+  }
+  expect(shared).toContain("172.29.181.7");
 });
 
 test("malformed messages while pairing close the connection and leave Peel running", async () => {

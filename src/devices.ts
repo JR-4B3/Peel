@@ -90,11 +90,14 @@ const privateAddress = (address: string) => {
   return a === 10 || a === 172 && b! >= 16 && b! < 32 || a === 192 && b === 168 || a === 100 && b! >= 64 && b! < 128;
 };
 // Generations rise by one per move, so a real group's stays tiny next to the clock in seconds. A
-// claim more than a day ahead of this computer's clock is refused. A compromised device can push
+// claim more than a minute ahead of this computer's clock is refused. A compromised device can push
 // the claim that far at most, and a second later the next real move is newer again. Without the
 // limit one claim with the largest generation could never be out-claimed and would lock the
 // group's playback for good. A claim stored that far ahead reads as invalid, so it heals on start.
-const claimWindow = 24 * 60 * 60;
+// Honest claims never come near the limit, so the window only has to cover the clock difference
+// between devices after such an attack. Devices whose clocks differ by more agree again once the
+// slower clock passes the claim.
+const claimWindow = 60;
 const validClaim = (value: any): value is Claim => validId(value?.device) && Number.isSafeInteger(value?.generation) && value.generation >= 0 && value.generation <= Date.now() / 1000 + claimWindow;
 export const newer = (a: Claim, b: Claim) => a.generation > b.generation || a.generation === b.generation && a.device > b.device;
 const carriesKeys = (value: any) => Array.isArray(value?.body?.keys) && value.body.keys.some((key: unknown) => typeof key === "object")
@@ -424,7 +427,15 @@ export class DeviceNetwork extends EventEmitter {
 
   knownList() { return [...this.known.values()]; }
   // What this device tells paired devices: the devices it knows, and itself with its addresses.
-  shareList(): Known[] { return [...this.knownList(), { id: this.id, name: this.name, port: this.port, addresses: ownAddresses() }]; }
+  // Other devices get only the addresses this one would connect to, so a public address one device
+  // stored never reaches a Peel that would still try it.
+  shareList(): Known[] {
+    const shared = this.knownList().map(({ address, addresses, ...device }) => {
+      const kept = addresses?.filter(entry => this.dialable(entry)) ?? [];
+      return { ...device, ...(address !== undefined && this.dialable(address) ? { address } : {}), ...(kept.length ? { addresses: kept } : {}) };
+    });
+    return [...shared, { id: this.id, name: this.name, port: this.port, addresses: ownAddresses() }];
+  }
   online(id: string) { return [...this.sessions.get(id) ?? []].some(session => !session.closed); }
   private session(id: string) { return [...this.sessions.get(id) ?? []].reverse().find(session => !session.closed && !session.retiring); }
   nameOf(id: string) { return id === this.id ? this.name : this.known.get(id)?.name ?? this.nearby.get(id)?.name ?? "the other device"; }
