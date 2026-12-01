@@ -82,17 +82,20 @@ export function onLocalNetwork(address: string) {
   }
   return false;
 }
-// Tailscale assigns its addresses in the carrier-grade range 100.64/10, which no local network's
-// mask covers. Devices away from home are reached there.
-const cgnat = (address: string) => { const [a, b] = address.split(".").map(Number); return a === 100 && b! >= 64 && b! < 128; };
-// Generations rise by one per move, so even a very active group stays far below this cap, and a
-// claim can always be raised by one. The cap also heals a stored claim that a compromised device
-// once pushed to the old maximum: it reads as invalid and the device starts its claims again.
-const validClaim = (value: any): value is Claim => validId(value?.device) && Number.isSafeInteger(value?.generation) && value.generation >= 0 && value.generation < 2 ** 32;
-// A real handover moves the claim a step, or by as many steps as the group made while a device was
-// away. A claim far above the generation this device holds is no such move: one compromised device
-// could otherwise claim every generation there is and lock the group's playback for good.
-const claimJump = 65536;
+// Addresses Peel connects to without being asked: the private ranges home networks and VPNs use,
+// and Tailscale's 100.64/10. A routed network such as another VLAN is still reached, but a paired
+// device cannot point Peel's connections at a host on the internet.
+const privateAddress = (address: string) => {
+  const [a, b] = address.split(".").map(Number);
+  return a === 10 || a === 172 && b! >= 16 && b! < 32 || a === 192 && b === 168 || a === 100 && b! >= 64 && b! < 128;
+};
+// Generations rise by one per move, so a real group's stays tiny next to the clock in seconds. A
+// claim more than a day ahead of this computer's clock is refused. A compromised device can push
+// the claim that far at most, and a second later the next real move is newer again. Without the
+// limit one claim with the largest generation could never be out-claimed and would lock the
+// group's playback for good. A claim stored that far ahead reads as invalid, so it heals on start.
+const claimWindow = 24 * 60 * 60;
+const validClaim = (value: any): value is Claim => validId(value?.device) && Number.isSafeInteger(value?.generation) && value.generation >= 0 && value.generation <= Date.now() / 1000 + claimWindow;
 export const newer = (a: Claim, b: Claim) => a.generation > b.generation || a.generation === b.generation && a.device > b.device;
 const carriesKeys = (value: any) => Array.isArray(value?.body?.keys) && value.body.keys.some((key: unknown) => typeof key === "object")
   || Array.isArray(value?.value?.keys) && value.value.keys.some((key: unknown) => typeof key === "object");
@@ -461,11 +464,8 @@ export class DeviceNetwork extends EventEmitter {
 
   // live is false when the claim comes from catching up with a device, not from a move just made.
   adopt(claim: unknown, live = true) {
-    // Generation 0 is every device's own starting point, not a choice anyone made. A claim more
-    // than one jump above the one this device holds was never a move that happened somewhere, so
-    // no device could ever out-claim it and playback would stay locked until the devices were
-    // forgotten.
-    if (!validClaim(claim) || claim.generation < 1 || claim.generation > this.claim.generation + claimJump || !newer(claim, this.claim)) return;
+    // Generation 0 is every device's own starting point, not a choice anyone made.
+    if (!validClaim(claim) || claim.generation < 1 || !newer(claim, this.claim)) return;
     this.claim = { device: claim.device, generation: claim.generation };
     this.claimChanged = Date.now();
     void this.persist();
@@ -493,17 +493,21 @@ export class DeviceNetwork extends EventEmitter {
         if (device.id === from) this.remember({ id: device.id, name: this.known.get(device.id)!.name, port: device.port, addresses: [...device.addresses ?? [], ...device.address ? [device.address] : []] });
         continue;
       }
-      // Gossip about other devices is third-party hearsay. Its addresses are kept only where this
-      // device could reach them: its own networks or Tailscale's, so a compromised peer cannot
-      // point Peel's connections at arbitrary hosts. Devices report their own addresses directly,
-      // and those are kept as sent.
-      const reachable = (address: string) => this.options.allowOwnAddresses || onLocalNetwork(address) || cgnat(address);
-      if (device.address !== undefined && !reachable(device.address)) delete device.address;
-      if (device.addresses !== undefined) { const kept = device.addresses.filter(reachable); if (kept.length) device.addresses = kept; else delete device.addresses; }
+      // Gossip about other devices is third-party hearsay, so an address Peel would not connect to
+      // is not stored either.
+      if (device.address !== undefined && !this.dialable(device.address)) delete device.address;
+      if (device.addresses !== undefined) { const kept = device.addresses.filter(address => this.dialable(address)); if (kept.length) device.addresses = kept; else delete device.addresses; }
       this.known.set(device.id, device);
       changed = true;
     }
     if (changed) { void this.persist(); this.changed(); }
+  }
+
+  // Whether Peel connects to an address on its own: one on this computer's networks or in a private
+  // range. Every stored address is checked when it is tried, so one a device reported for itself,
+  // or one an older Peel stored from gossip, never makes Peel connect to a host on the internet.
+  private dialable(address: string) {
+    return !!this.options.allowOwnAddresses || onLocalNetwork(address) || privateAddress(address);
   }
 
   remember(device: Known) {
@@ -601,7 +605,7 @@ export class DeviceNetwork extends EventEmitter {
     for (const device of waiting) {
       // A device's list never makes Peel connect to this computer itself.
       const own = this.options.allowOwnAddresses ? [] : ownAddresses();
-      const candidates = [...new Set([...device.address ? [device.address] : [], ...device.addresses ?? []])].filter(address => !own.includes(address));
+      const candidates = [...new Set([...device.address ? [device.address] : [], ...device.addresses ?? []])].filter(address => !own.includes(address) && this.dialable(address));
       if (!candidates.length) continue;
       const turn = this.turns.get(device.id) ?? 0;
       if (Date.now() - (this.connecting.get(device.id) ?? 0) < 5000) continue;
