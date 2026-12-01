@@ -88,6 +88,19 @@
     await music.playAt(at, { items: items.map(resource) });
     music.queue.items.slice(at, at + items.length).forEach((item, index) => added.set(item, items[index]));
   }
+  // MusicKit leaves out songs it cannot play, which shifts later positions. Match each queued
+  // entry back to the source item it came from by ID, in order.
+  function matchSources(items) {
+    const sources = [];
+    let next = 0;
+    for (const entry of music.queue.items) {
+      let at = next;
+      while (at < items.length && items[at].id !== entry.id) at++;
+      if (at < items.length) next = at + 1;
+      sources.push(at < items.length ? at : -1);
+    }
+    return sources;
+  }
 
   window.peelEngine = {
     state() {
@@ -135,8 +148,20 @@
       want(true);
       const waiting = pending().map(item => added.get(item));
       added = new WeakMap();
-      await music.setQueue({ items: items.map(resource), startWith: index, startPlaying: true });
-      if (waiting.length) await insert(waiting, music.queue.position + 1);
+      const start = Math.min(Math.max(0, index), Math.max(0, items.length - 1));
+      const shuffled = music.shuffleMode === 1;
+      if (shuffled) music.shuffleMode = 0;
+      try {
+        await music.setQueue({ items: items.map(resource), startWith: start, startPlaying: false });
+        const sources = matchSources(items);
+        const matched = sources.some(at => at >= 0);
+        const target = matched ? sources.findIndex(at => at >= start) : music.queue.position;
+        if (target >= 0 && target !== music.queue.position) await music.changeToMediaAtIndex(target);
+        if (music.queue.items.length) await music.play?.();
+        if (waiting.length) await insert(waiting, music.queue.position + 1);
+      } finally {
+        if (shuffled) music.shuffleMode = 1;
+      }
     },
     // Play next goes directly after the playing song. Otherwise the songs go after the other added
     // songs and before the rest of the collection. Songs added while nothing is queued start playing.
@@ -205,14 +230,7 @@
       await music.setQueue({ items: items.map(resource), startWith: start, startPlaying: false });
       // MusicKit leaves out songs it cannot play, which moves the rest. Each entry is matched to
       // the song it came from by ID, in order, for the added marks and the song to start with.
-      const sources = [];
-      let next = 0;
-      for (const entry of music.queue.items) {
-        let index = next;
-        while (index < items.length && items[index].id !== entry.id) index++;
-        if (index < items.length) next = index + 1;
-        sources.push(index < items.length ? index : -1);
-      }
+      const sources = matchSources(items);
 
       // If MusicKit gave its entries other IDs, nothing matches, and the queue is taken as it is.
       const matched = sources.some(index => index >= 0);

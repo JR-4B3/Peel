@@ -340,3 +340,46 @@ test("a queue set again after a stuck player keeps shuffle on", async () => {
   await engine.importPlayback({ items: [song("c1"), song("c2")], position: 0, playing: false, cue: true, shuffleMode: true });
   expect(music.shuffleMode).toBe(1);
 });
+
+test("playing from a collection starts on the chosen song when MusicKit leaves out an earlier song", async () => {
+  const { engine, music, queued } = await musicKit();
+  const calls: string[] = [];
+  const baseSetQueue = music.setQueue;
+  music.play = async () => { calls.push(`play:${music.items[music.position]?.id}`); music.playbackState = 2; };
+  music.setQueue = async (options: any) => {
+    const filtered = options.items.filter((item: any) => item.id !== "i.two");
+    await baseSetQueue({ ...options, items: filtered });
+    if (options.startPlaying) calls.push(`startPlaying:${music.items[music.position]?.id}`);
+  };
+  await engine.play([song("x1")], 0);
+  await engine.enqueue([song("i.added")], false);
+  calls.length = 0;
+
+  await engine.play([song("i.one"), song("i.two"), song("i.three"), song("i.four")], 2);
+  expect(music.items.map((item: any) => item.id)).toEqual(["i.one", "i.three", "i.added", "i.four"]);
+  expect(music.items[music.position]?.id).toBe("i.three");
+  expect(queued()).toEqual(["i.added"]);
+  expect(calls).toEqual(["play:i.three"]);
+
+  // Selecting the last song still lands on it when an earlier song was omitted.
+  calls.length = 0;
+  await engine.play([song("i.one"), song("i.two"), song("i.three"), song("i.four")], 3);
+  expect(music.items[music.position]?.id).toBe("i.four");
+  expect(calls).toEqual(["play:i.four"]);
+
+  // Shuffle stays on and still starts on the chosen song.
+  calls.length = 0;
+  music.shuffleMode = 1;
+  await engine.play([song("i.one"), song("i.two"), song("i.three"), song("i.four")], 2);
+  expect(music.items[music.position]?.id).toBe("i.three");
+  expect(music.shuffleMode).toBe(1);
+  expect(calls).toEqual(["play:i.three"]);
+});
+
+test("playCollectionTrack keeps the selected song's index when non-song items are filtered out", async () => {
+  const calls: { path: string; body: any }[] = [];
+  const engine = new Engine(undefined, async (path, body) => { calls.push({ path, body }); return null; });
+  const album: Media = { id: "l.1", type: "library-albums", name: "Album", artist: "Artist", album: "Album", duration: 0 };
+  await engine.playCollectionTrack({ id: "p.1", type: "library-playlists" }, [album, song("i.1"), song("i.2")], 2);
+  expect(calls).toEqual([{ path: "/call", body: { method: "play", args: [[song("i.1"), song("i.2")], 1] } }]);
+});
