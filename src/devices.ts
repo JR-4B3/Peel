@@ -82,8 +82,17 @@ export function onLocalNetwork(address: string) {
   }
   return false;
 }
-// Generations stay far below the largest safe integer, so a claim can always be raised by one.
-const validClaim = (value: any): value is Claim => validId(value?.device) && Number.isSafeInteger(value?.generation) && value.generation >= 0 && value.generation < 2 ** 40;
+// Tailscale assigns its addresses in the carrier-grade range 100.64/10, which no local network's
+// mask covers. Devices away from home are reached there.
+const cgnat = (address: string) => { const [a, b] = address.split(".").map(Number); return a === 100 && b! >= 64 && b! < 128; };
+// Generations rise by one per move, so even a very active group stays far below this cap, and a
+// claim can always be raised by one. The cap also heals a stored claim that a compromised device
+// once pushed to the old maximum: it reads as invalid and the device starts its claims again.
+const validClaim = (value: any): value is Claim => validId(value?.device) && Number.isSafeInteger(value?.generation) && value.generation >= 0 && value.generation < 2 ** 32;
+// A real handover moves the claim a step, or by as many steps as the group made while a device was
+// away. A claim far above the generation this device holds is no such move: one compromised device
+// could otherwise claim every generation there is and lock the group's playback for good.
+const claimJump = 65536;
 export const newer = (a: Claim, b: Claim) => a.generation > b.generation || a.generation === b.generation && a.device > b.device;
 const carriesKeys = (value: any) => Array.isArray(value?.body?.keys) && value.body.keys.some((key: unknown) => typeof key === "object")
   || Array.isArray(value?.value?.keys) && value.value.keys.some((key: unknown) => typeof key === "object");
@@ -452,8 +461,11 @@ export class DeviceNetwork extends EventEmitter {
 
   // live is false when the claim comes from catching up with a device, not from a move just made.
   adopt(claim: unknown, live = true) {
-    // Generation 0 is every device's own starting point, not a choice anyone made.
-    if (!validClaim(claim) || claim.generation < 1 || !newer(claim, this.claim)) return;
+    // Generation 0 is every device's own starting point, not a choice anyone made. A claim more
+    // than one jump above the one this device holds was never a move that happened somewhere, so
+    // no device could ever out-claim it and playback would stay locked until the devices were
+    // forgotten.
+    if (!validClaim(claim) || claim.generation < 1 || claim.generation > this.claim.generation + claimJump || !newer(claim, this.claim)) return;
     this.claim = { device: claim.device, generation: claim.generation };
     this.claimChanged = Date.now();
     void this.persist();
@@ -481,6 +493,13 @@ export class DeviceNetwork extends EventEmitter {
         if (device.id === from) this.remember({ id: device.id, name: this.known.get(device.id)!.name, port: device.port, addresses: [...device.addresses ?? [], ...device.address ? [device.address] : []] });
         continue;
       }
+      // Gossip about other devices is third-party hearsay. Its addresses are kept only where this
+      // device could reach them: its own networks or Tailscale's, so a compromised peer cannot
+      // point Peel's connections at arbitrary hosts. Devices report their own addresses directly,
+      // and those are kept as sent.
+      const reachable = (address: string) => this.options.allowOwnAddresses || onLocalNetwork(address) || cgnat(address);
+      if (device.address !== undefined && !reachable(device.address)) delete device.address;
+      if (device.addresses !== undefined) { const kept = device.addresses.filter(reachable); if (kept.length) device.addresses = kept; else delete device.addresses; }
       this.known.set(device.id, device);
       changed = true;
     }

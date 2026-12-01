@@ -764,7 +764,7 @@ test("a replaced connection also finishes what the other device asked", async ()
 
 test("forgetting devices starts claims again, and no device list grows past its limit", async () => {
   const mac = await computer("Mac");
-  mac.network.adopt({ device: "someone-else", generation: 2 ** 40 - 1 });
+  mac.network.adopt({ device: "someone-else", generation: 2 ** 32 - 1 });
   await mac.network.forget();
   expect(mac.network.claim).toEqual({ device: mac.network.id, generation: 1 });
   for (let index = 0; index < 70; index++) mac.network.remember({ id: `device-${String(index).padStart(4, "0")}-x`, name: "x" });

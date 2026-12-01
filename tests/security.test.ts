@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { BoxRenderable, TextRenderable, fg, t } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
 import { artworkHost } from "../src/artwork";
-import { DeviceNetwork } from "../src/devices";
+import { DeviceNetwork, ownAddresses } from "../src/devices";
 import { Ephemeral, commitment } from "../src/link";
 import { printable } from "../src/ui/printable";
 
@@ -72,8 +72,49 @@ test("device names with control characters are refused when the network reads th
   expect(victim.views().some(device => device.id === "escape-device-1")).toBe(false);
 });
 
-test("malformed messages while pairing close the connection and leave Peel running", async () => {
-  const victim = await network({ allowOwnAddresses: true });
+test("a claim far above the generation a device holds is refused, so playback cannot be locked for good", async () => {
+  const victim = await network();
+  // A compromised paired device claims every generation there is.
+  victim.adopt({ device: "z".repeat(64), generation: 2 ** 40 - 1 });
+  expect(victim.claim.generation).toBe(0);
+  // A move within one jump of the claim this device holds is a real handover.
+  victim.adopt({ device: "moving-device-1", generation: 1 });
+  expect(victim.claim).toEqual({ device: "moving-device-1", generation: 1 });
+  victim.adopt({ device: "moving-device-2", generation: 1 + 65536 });
+  expect(victim.claim).toEqual({ device: "moving-device-2", generation: 65537 });
+  // Anything further is refused, so no generation can ever become unreachable.
+  victim.adopt({ device: "z".repeat(64), generation: 2 ** 32 - 1 });
+  expect(victim.claim).toEqual({ device: "moving-device-2", generation: 65537 });
+});
+
+test("a stored claim a compromised device once pushed to the old maximum heals on the next start", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "peel-heal-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  await Bun.write(join(dir, "devices.json"), JSON.stringify({ id: "healing-device-1", keys: [], known: [], output: { device: "z".repeat(64), generation: 2 ** 40 - 1 } }));
+  const healed = await network({ dir });
+  expect(healed.claim).toEqual({ device: "healing-device-1", generation: 0 });
+});
+
+test("gossiped addresses are kept only where this device could reach them", async () => {
+  const victim = await network();
+  const own = ownAddresses()[0] ?? "127.0.0.1";
+  victim.merge([], [
+    { id: "gossip-public-01", name: "Public", address: "8.8.8.8", port: 10770 },
+    { id: "gossip-mixed-01", name: "Mixed", addresses: ["8.8.4.4", "100.100.2.3"] },
+    { id: "gossip-ownnet-01", name: "OwnNet", address: own },
+  ]);
+  const known = (victim as any).known as Map<string, { address?: string; addresses?: string[] }>;
+  expect(known.get("gossip-public-01")?.address).toBeUndefined();
+  expect(known.get("gossip-mixed-01")?.addresses).toEqual(["100.100.2.3"]);
+  // An address on one of this device's own networks is reachable, and Tailscale's range always is.
+  expect(known.get("gossip-ownnet-01")?.address).toBe(own);
+  expect(own === "127.0.0.1" || known.get("gossip-ownnet-01")?.address !== undefined).toBe(true);
+  // A device's own report of where it is reachable is kept as sent.
+  victim.remember({ id: "self-report-01", name: "Self", address: "8.8.8.8" });
+  expect(known.get("self-report-01")?.address).toBe("8.8.8.8");
+});
+
+test("malformed messages while pairing close the connection and leave Peel running", async () => {  const victim = await network({ allowOwnAddresses: true });
   victim.openForPairing();
   const errors: unknown[] = [];
   const record = (error: unknown) => errors.push(error);
