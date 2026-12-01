@@ -13,14 +13,50 @@ export function artworkUrl(template: string, pixels = size) {
   return template.replace("{w}x{h}", `${pixels}x${pixels}`).replace("{f}", "jpg").replace(/\/\d+x\d+(\w*)\.(png|jpe?g|webp)$/, `/${pixels}x${pixels}$1.jpg`);
 }
 
+// Artwork URLs also come from other devices. Covers load only from Apple's image servers over
+// HTTPS, through at most three redirects to the same servers, so a device cannot make Peel request
+// a service on this computer or its network. A 3000-pixel cover is about 2 MB.
+const maxBytes = 16 * 1024 * 1024;
+// Tests serve covers from a local server.
+let testOrigin: string | undefined;
+export function allowArtworkOrigin(origin?: string) { testOrigin = origin; }
+export function artworkHost(url: string) {
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return false; }
+  if (testOrigin && parsed.origin === testOrigin) return true;
+  const host = parsed.hostname.toLowerCase();
+  return parsed.protocol === "https:" && !parsed.username && !parsed.password && (parsed.port === "" || parsed.port === "443")
+    && ["mzstatic.com", "apple.com", "apple-cloudkit.com", "icloud-content.com"].some(domain => host === domain || host.endsWith(`.${domain}`));
+}
+
+async function download(url: string) {
+  const signal = AbortSignal.timeout(15000);
+  for (let hop = 0; hop <= 3; hop++) {
+    if (!artworkHost(url)) return undefined;
+    const response = await fetch(url, { signal, redirect: "manual" });
+    const location = response.headers.get("location");
+    if (response.status >= 300 && response.status < 400 && location) { url = new URL(location, url).href; continue; }
+    if (!response.ok || !response.body || Number(response.headers.get("content-length") ?? 0) > maxBytes) return undefined;
+    const reader = response.body.getReader(), parts: Uint8Array[] = [];
+    let total = 0;
+    for (let part = await reader.read(); !part.done; part = await reader.read()) {
+      total += part.value.byteLength;
+      if (total > maxBytes) { await reader.cancel().catch(() => {}); return undefined; }
+      parts.push(part.value);
+    }
+    return new Uint8Array(Buffer.concat(parts));
+  }
+  return undefined;
+}
+
 async function fetchCover(url: string, dir = join(cacheDir, "artwork")) {
   const file = join(dir, `${new Bun.CryptoHasher("sha1").update(url).digest("hex")}.jpg`);
   let bytes: Uint8Array;
   try { bytes = new Uint8Array(await readFile(file)); }
   catch {
-    const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
-    if (!response.ok) return undefined;
-    bytes = new Uint8Array(await response.arrayBuffer());
+    const response = await download(url);
+    if (!response) return undefined;
+    bytes = response;
     await mkdir(dir, { recursive: true }).then(() => writeFile(file, bytes)).catch(() => {});
   }
   return NativeImage.decode(bytes);

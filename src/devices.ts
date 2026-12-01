@@ -46,7 +46,9 @@ export function allowedRequest(path: unknown, body: any) {
   return path === "/call" && typeof body?.method === "string" && methods.has(body.method) && (body.args === undefined || Array.isArray(body.args));
 }
 
-const text = (value: unknown, max = 200) => typeof value === "string" && value.length > 0 && value.length <= max;
+// Names and song titles from other devices are shown on screen. Control characters would reach the
+// terminal as commands, so a name that holds any is refused.
+const text = (value: unknown, max = 200) => typeof value === "string" && value.length > 0 && value.length <= max && !/[\u0000-\u001f\u007f-\u009f]/.test(value);
 const validId = (value: unknown): value is string => typeof value === "string" && /^[\w-]{8,64}$/.test(value);
 // An IPv4 address another device can be reached at. Loopback, link-local, unspecified, multicast
 // and broadcast addresses are refused, so gossip cannot make Peel connect to this computer's own
@@ -529,7 +531,9 @@ export class DeviceNetwork extends EventEmitter {
     // last address. A failed send to one network is ignored.
     socket.on("error", () => { if (bound) return; try { socket.close(); } catch {} if (this.socket === socket) this.socket = undefined; });
     socket.on("message", (data, from) => {
-      if (data.length > 4096) return;
+      // Announcements are not authenticated. One from this computer's loopback or another address
+      // no device has would make Peel connect to a local service.
+      if (data.length > 4096 || !this.options.allowOwnAddresses && !validAddress(from.address)) return;
       let value: any; try { value = JSON.parse(data.toString()); } catch { return; }
       if (value?.peel !== 1 || !validId(value.id) || value.id === this.id || !text(value.name, 100) || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535) return;
       const first = !this.nearby.has(value.id) || Date.now() - this.nearby.get(value.id)!.seen > 12000;

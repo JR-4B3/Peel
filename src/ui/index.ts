@@ -1,4 +1,5 @@
 import { BoxRenderable, TextRenderable, InputRenderable, StyledText, t, fg, bold, type CliRenderer, type KeyEvent } from "@opentui/core";
+import "./printable";
 import { Model, playlistEntry, sorts, type Sort } from "../model";
 import type { Media } from "../types";
 import { colour, icon } from "../theme";

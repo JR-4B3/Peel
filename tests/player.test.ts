@@ -8,7 +8,7 @@ import { PeelUI } from "../src/ui";
 import { ClickList } from "../src/ui/click-list";
 import { type Home, type Media } from "../src/types";
 import { colour, icon } from "../src/theme";
-import { artworkUrl } from "../src/artwork";
+import { allowArtworkOrigin, artworkUrl } from "../src/artwork";
 import { defaults, readPreferences, saveJson } from "../src/config";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { fixture } from "./fixture";
 
 const cleanup: (() => void | Promise<void>)[] = [];
-afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn(); });
+afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn(); allowArtworkOrigin(); });
 
 
 async function setup(width = 120, height = 36, view?: string, cached?: Home, options: Parameters<typeof fixture>[0] = {}) {
@@ -666,6 +666,7 @@ describe("the enlarged cover", () => {
   test("growing the window requests a sharper cover and restores the full caption", async () => {
     const requested: string[] = [];
     const art = Bun.serve({ port: 0, fetch: request => { requested.push(new URL(request.url).pathname); return new Response(png); } });
+    allowArtworkOrigin(`http://127.0.0.1:${art.port}`);
     cleanup.push(() => art.stop(true));
     const app = await setup(60, 36, "albums");
     Object.defineProperty(app.renderer, "resolution", { get: () => ({ width: app.renderer.terminalWidth * 10, height: app.renderer.terminalHeight * 20 }) });
@@ -695,6 +696,7 @@ describe("the enlarged cover", () => {
       if (new URL(request.url).pathname.includes("600x600")) { await pending; smallerFinished = true; }
       return new Response(png);
     } });
+    allowArtworkOrigin(`http://127.0.0.1:${art.port}`);
     cleanup.push(() => { release(); art.stop(true); });
     const app = await setup(60, 36);
     Object.defineProperty(app.renderer, "resolution", { get: () => ({ width: app.renderer.terminalWidth * 10, height: app.renderer.terminalHeight * 20 }) });
@@ -723,6 +725,7 @@ describe("the enlarged cover", () => {
   test("clicking an album's cover fills the window with it at the window's pixel size, and Escape closes it", async () => {
     const requested: string[] = [];
     const art = Bun.serve({ port: 0, fetch: request => { requested.push(new URL(request.url).pathname); return new Response("", { status: 404 }); } });
+    allowArtworkOrigin(`http://127.0.0.1:${art.port}`);
     cleanup.push(() => art.stop(true));
     const app = await setup(120, 36, "albums");
     await click(app, "grid:tile:albums:0");
@@ -1011,6 +1014,7 @@ describe("the chosen cover", () => {
   test.each([[60, 36, "albums"], [120, 36, "albums"], [160, 50, "albums"], [120, 36, "home"], [200, 60, "home"]] as const)(
     "at %ix%i in %s has a rounded frame around the cover alone, and choosing another moves nothing", async (width, height, view) => {
       const art = Bun.serve({ port: 0, fetch: () => new Response(png) });
+      allowArtworkOrigin(`http://127.0.0.1:${art.port}`);
       cleanup.push(() => art.stop(true));
       const app = await setup(width, height, view === "home" ? undefined : view);
       const where = `${view} at ${width}x${height}`;

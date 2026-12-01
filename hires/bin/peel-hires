@@ -538,11 +538,19 @@ postpone() {
 
 # --- Apple Music app ------------------------------------------------------------------------
 
+# apkeep downloads Apple Music. It runs as the listener, so a fixed release is checked against its
+# SHA-256 before every use, and a newer upstream release changes nothing until it is pinned here.
+APKEEP_VERSION=1.1.0
+APKEEP_SHA256=${PEEL_TEST_APKEEP_SHA256:-badd7ad9fa7d2f32abe01eaf33b7ff086361a95bbc000a33bf44b630d4bf2140}
+apkeep_valid() { [ -x "$1" ] && [ "$(sha256sum "$1" 2>/dev/null | cut -d' ' -f1)" = "$APKEEP_SHA256" ]; }
 apkeep() {
-  local bin="$CACHE/bin/apkeep"
-  if [ ! -x "$bin" ]; then
+  local bin="$CACHE/bin/apkeep" part
+  if ! apkeep_valid "$bin"; then
     mkdir -p "$CACHE/bin"
-    curl -fsSL -o "$bin" https://github.com/EFForg/apkeep/releases/latest/download/apkeep-x86_64-unknown-linux-gnu && chmod +x "$bin"
+    part=$(mktemp "$CACHE/bin/apkeep.XXXXXX")
+    curl -fsSL -o "$part" "https://github.com/EFForg/apkeep/releases/download/$APKEEP_VERSION/apkeep-x86_64-unknown-linux-gnu" && chmod +x "$part" || { rm -f "$part"; die "downloading apkeep $APKEEP_VERSION failed"; }
+    apkeep_valid "$part" || { rm -f "$part"; die "apkeep $APKEEP_VERSION does not match its pinned SHA-256; refusing to run it"; }
+    mv -f "$part" "$bin"
   fi
   "$bin" "$@"
 }

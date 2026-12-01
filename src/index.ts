@@ -1,4 +1,5 @@
 import { createCliRenderer } from "@opentui/core";
+import "./ui/printable";
 import { AppleMusic } from "./apple";
 import { cacheDir, readAppleSignIn, readCache, readPreferences, saveJson, savePreferences, saveTerminalConfig } from "./config";
 import { Engine, ensureEngine, stopEngine } from "./engine";
