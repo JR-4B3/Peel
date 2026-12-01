@@ -125,7 +125,8 @@ function engineMain(env: Record<string, string>) {
       if (name === "node:os") return { homedir: () => "/nonexistent-peel-home" };
       if (name === "node:http") return { createServer(handler: http.RequestListener) {
         server = http.createServer(handler);
-        return { listen(_port: number, host: string, callback: () => void) { server!.listen(0, host, callback); } };
+        const stand = { on: () => stand, listen(_port: number, host: string, callback: () => void) { server!.listen(0, host, callback); return stand; } };
+        return stand;
       } };
       return require(name);
     },

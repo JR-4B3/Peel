@@ -12,7 +12,7 @@
 // (src/try-runs.ts). While it runs, the installed Peel's windows leave that host alone. When the
 // test build closes, peel --try stops that host, so the installed Peel starts its own again.
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -95,7 +95,9 @@ export async function installTry(target: TryTarget, root: string, status: (text:
     status(`Downloading ${target.label} (${target.sha.slice(0, 7)})...`);
     const response = await fetch(`https://codeload.github.com/${repository}/tar.gz/${target.sha}`, { signal: AbortSignal.timeout(120000) });
     if (!response.ok) throw new Error(`Could not download ${target.label}: HTTP ${response.status}.`);
-    const partial = `${dir}.${process.pid}.partial`, file = join(tmpdir(), `peel-try-${process.pid}.tar.gz`);
+    // The archive goes into a folder only this account can open. A fixed name in the shared temp
+    // folder could be replaced by another account between the download and tar.
+    const partial = `${dir}.${process.pid}.partial`, download = await mkdtemp(join(tmpdir(), "peel-download-")), file = join(download, "peel.tar.gz");
     await rm(partial, { recursive: true, force: true });
     await mkdir(partial, { recursive: true });
     try {
@@ -110,7 +112,7 @@ export async function installTry(target: TryTarget, root: string, status: (text:
       await rename(partial, dir).catch(error => { if (!existsSync(join(dir, "version.json"))) throw error; });
     } finally {
       await rm(partial, { recursive: true, force: true });
-      await rm(file, { force: true });
+      await rm(download, { recursive: true, force: true });
     }
   }
   const now = new Date(), info = join(dir, "version.json");
