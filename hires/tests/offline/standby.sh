@@ -104,6 +104,8 @@ fake apkeep <<'EOF'
 echo "5.0"
 EOF
 mkdir -p "$XDG_CACHE_HOME/peel-hires/bin"; cp "$work/bin/apkeep" "$XDG_CACHE_HOME/peel-hires/bin/apkeep"
+# The fake apkeep passes the pinned-hash check.
+export PEEL_TEST_APKEEP_SHA256=$(sha256sum "$work/bin/apkeep" | cut -d" " -f1)
 
 peel() { set +e; bash "$HIRES/bin/peel-hires" "$@" >"$F/out" 2>&1; echo $? >"$F/rc"; set -e; }
 failures=0
