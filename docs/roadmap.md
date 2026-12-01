@@ -17,6 +17,7 @@ Peel started on 1 October 2026. Everything below is on `main` and in the nightly
 - A song shows a full heart when any version of it is a favourite (#109), and separate masters of a song keep their own hearts (#130).
 - A click plays the chosen song also in playlists with songs Apple no longer offers (#136). Long titles end in "…" and leave the duration in its column (#137).
 - Devices: pairing, moving the music between computers, and control from any Peel, also away from home through Tailscale.
+- Text from other devices, Apple and lyrics websites can no longer send commands to the terminal, covers load only from Apple's image servers, and the hi-res updater runs a pinned apkeep release checked against its SHA-256 (#139).
 - `peel --try <number>` downloads a pull request's code and starts it next to the installed Peel, which stays untouched (#119).
 - Release installs that update themselves from the nightly or stable channel. v0.1.0 is the first stable release, and nightlies are 0.1.1.
 - The mouse wheel over the player changes the volume, and Settings has a Text size row for Peel's Ghostty menu entry and Mac app.
@@ -28,7 +29,8 @@ No pull requests are open.
 
 ## Next
 
-- **Hi-res after a reboot ([#116](https://github.com/JR-4B3/Peel/issues/116)).** On a computer with two GPUs, Android can stop booting after a reboot, and the daily update then fails too. This is the only open bug that stops playback, so it comes first.
+- **Security follow-ups from the December review.** Keys for each device, so that one device can be removed without pairing all the others again. Releases signed apart from where they are downloaded. A separate review of the hi-res root helper, which runs without a password.
+- **Hi-res after a reboot ([#116](https://github.com/JR-4B3/Peel/issues/116)).** On a computer with two GPUs, Android can stop booting after a reboot, and the daily update then fails too. This is the only open bug that stops playback, so it comes right after the security follow-ups.
 - **Two small bugs.** Turning shuffle off after a shuffled jump in hi-res counts upcoming songs as played, so a move to another device skips them ([#133](https://github.com/JR-4B3/Peel/issues/133)). An unfavourited song stays in Favourite Songs until the list loads again ([#117](https://github.com/JR-4B3/Peel/issues/117)).
 - **Polish the terminal layout ([#110](https://github.com/JR-4B3/Peel/issues/110)).** Peel stays a terminal app. It recommends a modern terminal such as Ghostty or kitty and still looks clean in others, and nobody should need a Nerd Font. #110 tracks six issues from a review of the new layout: #111, #112, #113, #114, #115 and #76.
 - **The song-list filter.** The filter works, but not the way it should yet. The redesign of how it works is still open.
@@ -70,7 +72,7 @@ Size comes from a code review of each issue. Small means under about 150 changed
 | [#85](https://github.com/JR-4B3/Peel/issues/85) Discord presence | Large | Low | It shows others what plays, nothing more. It needs Discord's local socket on three systems. |
 | [#78](https://github.com/JR-4B3/Peel/issues/78) text size, larger title | Small (what is left) | Low | The Text size setting shipped. Only the check for a larger now-playing title through kitty's text-sizing protocol in Ghostty is open. |
 
-The order to work in, given size and importance: #116 first, because it stops hi-res after a reboot. Then the small bugs #133 and #117, and the small layout issues #111 and #114. The rest of #110 and the filter redesign follow. After that, fix #73 with the shared sound probe that #75 needs too. Recently added from #88 follows, then #86 and #92. #80 and #82 come next as one Apple API investigation, since #83 depends on both.
+The order to work in, given size and importance: the security follow-ups first, then #116, because it stops hi-res after a reboot. Then the small bugs #133 and #117, and the small layout issues #111 and #114. The rest of #110 and the filter redesign follow. After that, fix #73 with the shared sound probe that #75 needs too. Recently added from #88 follows, then #86 and #92. #80 and #82 come next as one Apple API investigation, since #83 depends on both.
 
 ## Ideas, not scheduled
 
