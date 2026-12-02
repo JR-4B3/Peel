@@ -1,0 +1,55 @@
+# Installs Peel on Windows:
+#   irm https://raw.githubusercontent.com/JR-4B3/Peel/main/install.ps1 | iex
+# For the nightly channel, set $env:PEEL_CHANNEL = 'nightly' first.
+# It installs Bun if it is missing, downloads the newest release on the channel, checks it against
+# the release's checksum, and runs that release's own installer (src/update.ts install).
+& {
+  $ErrorActionPreference = 'Stop'
+  $ProgressPreference = 'SilentlyContinue'
+  # Windows PowerShell 5.1 can default to TLS versions GitHub refuses.
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  $repository = if ($env:PEEL_REPOSITORY) { $env:PEEL_REPOSITORY } else { 'JR-4B3/Peel' }
+  $channel = if ($env:PEEL_CHANNEL -eq 'nightly') { 'nightly' } else { 'stable' }
+
+  $bunCommand = Get-Command bun -ErrorAction SilentlyContinue
+  $bun = if ($bunCommand) { $bunCommand.Source } else { Join-Path $env:USERPROFILE '.bun\bin\bun.exe' }
+  if (-not (Test-Path $bun)) {
+    Write-Host 'Peel runs on Bun. Installing Bun from bun.sh first.'
+    Invoke-RestMethod https://bun.sh/install.ps1 | Invoke-Expression
+    if (-not (Test-Path $bun)) { throw "Bun's installer did not leave bun.exe in $(Split-Path $bun)." }
+  }
+
+  # The stable release is the newest v<version> release that is not a prerelease. GitHub's
+  # "latest" release can be the playback engine's.
+  $api = "https://api.github.com/repos/$repository/releases"
+  $release = if ($channel -eq 'nightly') { Invoke-RestMethod "$api/tags/nightly" }
+    else { Invoke-RestMethod "$api`?per_page=30" | Where-Object { -not $_.draft -and -not $_.prerelease -and $_.tag_name -match '^v\d' } | Select-Object -First 1 }
+  $archiveUrl = ($release.assets | Where-Object name -eq 'peel.tar.gz').browser_download_url
+  $sumsUrl = ($release.assets | Where-Object name -eq 'SHASUMS256.txt').browser_download_url
+  if (-not $archiveUrl -or -not $sumsUrl) { throw "There is no $channel release of Peel to install." }
+
+  $work = Join-Path ([IO.Path]::GetTempPath()) ("peel-install-" + [guid]::NewGuid())
+  New-Item -ItemType Directory -Path (Join-Path $work 'peel') | Out-Null
+  try {
+    $archive = Join-Path $work 'peel.tar.gz'
+    Invoke-WebRequest $archiveUrl -OutFile $archive -UseBasicParsing
+    $sums = Join-Path $work 'SHASUMS256.txt'
+    Invoke-WebRequest $sumsUrl -OutFile $sums -UseBasicParsing
+    $expected = (Get-Content $sums | Where-Object { $_ -match '\speel\.tar\.gz\s*$' } | Select-Object -First 1) -replace '\s.*$', ''
+    if (-not $expected -or (Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected.ToUpper()) { throw 'The download did not match its published checksum.' }
+    # The system's tar, named in full: Git's tar, often first on PATH, reads C: as a host.
+    & (Join-Path $env:SystemRoot 'System32\tar.exe') -xzf $archive -C (Join-Path $work 'peel')
+    if ($LASTEXITCODE) { throw 'Could not unpack Peel.' }
+    & $bun (Join-Path $work 'peel\src\update.ts') install --channel $channel
+    if ($LASTEXITCODE) { throw 'Peel did not install.' }
+  } finally { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }
+
+  $launcher = Join-Path $env:LOCALAPPDATA 'Peel\bin\peel.cmd'
+  # CI runs this installer with nobody to answer.
+  $answer = if ($env:CI) { 'n' } else { Read-Host 'Sign in to Apple Music now? This downloads the player, about 110 MB. [Y/n]' }
+  if ($answer -match '^[Nn]') { Write-Host 'Open a new terminal and run peel --connect when you are ready, then peel.' }
+  else {
+    & $launcher --connect
+    if (-not $LASTEXITCODE) { Write-Host 'Open Peel from the Start menu, or run peel in a new terminal.' }
+  }
+}

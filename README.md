@@ -15,6 +15,40 @@
 
 Apple Music has no app for Linux. Peel is one: a fast, keyboard-and-mouse player for your library, search, playlists, lyrics and queue that runs in a terminal. You need an Apple Music subscription and nothing else.
 
+## Install
+
+On Linux and macOS, run this in a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/JR-4B3/Peel/main/install.sh | sh
+```
+
+On Windows, run this in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/JR-4B3/Peel/main/install.ps1 | iex
+```
+
+The installer sets up [Bun](https://bun.sh) if you don't have it, downloads the newest release and checks it against its published checksum. It adds the `peel` command and an entry in your application menu, Applications folder or Start menu. At the end it offers to sign you in to Apple Music, which downloads Peel's player (about 110 MB) and opens Apple's sign-in window. You sign in once. Peel updates itself after that.
+
+Each night's build has the newest features and can break. To install it instead of the stable release:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/JR-4B3/Peel/main/install.sh | sh -s -- --nightly
+```
+
+In PowerShell, run `$env:PEEL_CHANNEL = 'nightly'` before the installer. You can switch channels in Settings later.
+
+Peel runs in any terminal with a [Nerd Font](https://www.nerdfonts.com). [Ghostty](https://ghostty.org) has one built in and shows album covers as images, and so does kitty. Other terminals show covers as coloured blocks.
+
+| System | Notes |
+| --- | --- |
+| Linux | Any glibc distribution, such as Fedora, Ubuntu, Debian, Arch or openSUSE. Alpine (musl) isn't supported. On NixOS, use nix-ld. Bun's installer needs `unzip`. |
+| macOS | The first start may ask whether your terminal may find devices on the local network. Allow it, or devices won't appear. |
+| Windows | Works, but a fresh install on a Windows PC hasn't been tested much yet. Please report anything that goes wrong. |
+
+To run Peel from a git checkout instead, see [docs/development.md](docs/development.md#running-from-source).
+
 ## What it does
 
 - **Your library.** Home shows what you played recently and new releases from artists you marked as favourites. Favourite Songs, your playlists, All songs, Albums and Artists follow in a sidebar you can reorder and trim.
@@ -27,27 +61,6 @@ Apple Music has no app for Linux. Peel is one: a fast, keyboard-and-mouse player
 - **Devices.** Every Peel on your network is a device, like Spotify Connect. `d` moves the queue, the song and its position to another computer.
 - **Hi-Res Lossless on Linux.** Up to 24-bit/192 kHz, at each song's own sample rate.
 - **Updates.** Peel updates itself.
-
-## Install
-
-Peel needs [Bun](https://bun.sh) and a terminal with a [Nerd Font](https://www.nerdfonts.com). [Ghostty](https://ghostty.org) has one built in and shows album covers as images, and so does kitty. Other terminals show covers as coloured blocks.
-
-```sh
-git clone https://github.com/JR-4B3/Peel.git
-cd Peel
-bun src/update.ts install
-peel --connect
-```
-
-`install` sets Peel up in your user folder and adds the `peel` command and an entry in your application menu, Applications folder or Start menu. You can delete the clone afterwards. `peel --connect` downloads Peel's player, about 110 MB, and opens Apple's sign-in window. Sign in once. After that, open Peel from the menu or run `peel`.
-
-Add `--channel nightly` to `install` for each night's build, with the newest features. You can switch channels in Settings later.
-
-| System | Notes |
-| --- | --- |
-| Linux | Any glibc distribution, such as Fedora, Ubuntu, Debian, Arch or openSUSE. Alpine (musl) isn't supported. On NixOS, use nix-ld. |
-| macOS | The first start may ask whether your terminal may find devices on the local network. Allow it, or devices won't appear. |
-| Windows | Works, but a fresh install on a Windows PC hasn't been tested much yet. Please report anything that goes wrong. |
 
 ## Hi-Res Lossless on Linux
 

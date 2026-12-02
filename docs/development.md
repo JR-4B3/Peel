@@ -8,7 +8,7 @@
 | `engine/` | The playback engine: MusicKit JS in castlabs' Electron, controlled over a local HTTP interface with a private key |
 | `hires/` | The Linux hi-res pipeline: Waydroid image builder, audio driver, rate helper, root helper, controller, systemd units and tests |
 | `tests/` | Bun tests. `fixture.ts` is a stand-in for Apple's API and for Peel's engine |
-| `scripts/` | Install scripts, release packaging, engine signing, and checks that need real hardware |
+| `scripts/` | Launcher scripts, release packaging, engine signing, and checks that need real hardware |
 | `docs/` | How devices work, this page, and the roadmap |
 | `mobile/` | The phone design and plan |
 
@@ -34,7 +34,7 @@ bun run connect
 bun start
 ```
 
-`bash scripts/install-local.sh` (Windows: `scripts\install-local.ps1`) adds a launcher and menu entry that run the checkout instead of a release. A checkout updates through git, not through Peel's updater. `bun run engine` runs the playback engine in the terminal with its log visible, and `PEEL_ENGINE_SHOW=1` shows its window.
+`bun src/update.ts install [--channel nightly]` installs the newest release from a checkout, the same way `install.sh` and `install.ps1` in the project folder do after they download it. `bash scripts/install-local.sh` (Windows: `scripts\install-local.ps1`) adds a launcher and menu entry that run the checkout instead of a release. A checkout updates through git, not through Peel's updater. `bun run engine` runs the playback engine in the terminal with its log visible, and `PEEL_ENGINE_SHOW=1` shows its window.
 
 On Linux with a systemd user session, the engine runs as the `peel-engine` user unit and the hi-res host as `peel-hires-host`, both in `app-peel.slice`. Without systemd, the engine runs as a detached process and logs to `engine.log` in its profile folder.
 
