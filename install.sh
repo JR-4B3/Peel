@@ -27,8 +27,7 @@ if [ -z "$bun" ] && [ -x "$bun_home/bin/bun" ]; then bun="$bun_home/bin/bun"; fi
 if [ -z "$bun" ]; then
   echo "Peel runs on Bun. Installing Bun from bun.sh first."
   command -v unzip >/dev/null 2>&1 || { echo "Bun's installer needs unzip. Install it and run the installer again." >&2; exit 1; }
-  # The Bun version Peel's tests run on. The launcher keeps using it after updates.
-  curl -fsSL https://bun.sh/install | bash -s bun-v1.3.14 >/dev/null
+  curl -fsSL https://bun.sh/install | bash >/dev/null
   bun="$bun_home/bin/bun"
   [ -x "$bun" ] || { echo "Bun's installer did not leave bun in $bun_home/bin." >&2; exit 1; }
 fi

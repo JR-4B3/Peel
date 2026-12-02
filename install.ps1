@@ -15,8 +15,7 @@
   $bun = if ($bunCommand) { $bunCommand.Source } else { Join-Path $env:USERPROFILE '.bun\bin\bun.exe' }
   if (-not (Test-Path $bun)) {
     Write-Host 'Peel runs on Bun. Installing Bun from bun.sh first.'
-    # The Bun version Peel's tests run on. The launcher keeps using it after updates.
-    & ([scriptblock]::Create((Invoke-RestMethod https://bun.sh/install.ps1))) -Version 1.3.14
+    Invoke-RestMethod https://bun.sh/install.ps1 | Invoke-Expression
     if (-not (Test-Path $bun)) { throw "Bun's installer did not leave bun.exe in $(Split-Path $bun)." }
   }
 

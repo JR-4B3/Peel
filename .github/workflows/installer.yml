@@ -1,5 +1,6 @@
 # Runs the one-line installers on each system against the published releases, on a runner without
-# Bun, so the install commands in the README keep working.
+# Bun, so the install commands in the README keep working. The installers take the newest Bun, so a
+# weekly run finds out when a new Bun breaks them.
 name: Installer
 
 on:
@@ -8,6 +9,8 @@ on:
   push:
     branches: [main]
     paths: [install.sh, install.ps1, src/update.ts, src/config.ts, scripts/install-local.*, .github/workflows/installer.yml]
+  schedule:
+    - cron: "41 3 * * 1"
   workflow_dispatch:
 
 permissions:
