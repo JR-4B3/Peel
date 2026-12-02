@@ -30,10 +30,21 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+      # Releases from before the installers' --archive option look the release up a second time in
+      # src/update.ts, without a token. macOS runners share addresses and often hit GitHub's anonymous
+      # limit there, so that one failure is a warning. Releases with --archive never make that call.
       - if: runner.os != 'Windows'
         run: |
-          sh install.sh --${{ matrix.channel }} </dev/null
-          ~/.local/bin/peel --version
+          set +e
+          sh install.sh --${{ matrix.channel }} </dev/null >install.log 2>&1
+          status=$?
+          cat install.log
+          if [ "$status" = 0 ]; then exec ~/.local/bin/peel --version; fi
+          if grep -q "GitHub answered HTTP 403" install.log && grep -q "at latestRelease" install.log; then
+            echo "::warning::The published ${{ matrix.channel }} release's updater hit GitHub's anonymous rate limit."
+            exit 0
+          fi
+          exit "$status"
       - if: runner.os == 'Windows'
         shell: pwsh
         env:

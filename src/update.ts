@@ -59,7 +59,7 @@ export async function latestRelease(channel: Channel): Promise<Release> {
   const info = asset("version.json"), archive = asset("peel.tar.gz"), sums = asset("SHASUMS256.txt");
   if (!info || !archive || !sums) throw new Error(`The ${channel} release is missing files. It may still be uploading.`);
   const build = await (await fetch(info, { signal: AbortSignal.timeout(15000) })).json() as Build;
-  if (typeof build.version !== "string" || !/^[\w][\w.+-]*$/.test(build.version)) throw new Error(`The ${channel} release has no valid version.`);
+  if (!validVersion(build.version)) throw new Error(`The ${channel} release has no valid version.`);
   return { ...build, archive, sums };
 }
 
@@ -69,9 +69,13 @@ async function run(args: string[], cwd?: string) {
   if (code) throw new Error(`${basename(args[0]!)} ${args[1] ?? ""} failed: ${(error || output).trim().split("\n").at(-1)}`);
 }
 
+// A version names a folder under <root>/versions, so it must be one plain name.
+const validVersion = (version: unknown): version is string => typeof version === "string" && /^[\w][\w.+-]*$/.test(version);
+
 // Downloads, checks, and unpacks a release into <root>/versions/<version>, installs its packages,
 // and then points <root>/current at it. A release already there is reused.
 export async function installRelease(release: Release, root: string, status: (text: string) => void = () => {}) {
+  if (!validVersion(release.version)) throw new Error(`${JSON.stringify(release.version)} is not a valid Peel version.`);
   const versions = join(root, "versions"), target = join(versions, release.version);
   if (!existsSync(join(target, "version.json"))) {
     status(`Downloading Peel ${release.version}...`);

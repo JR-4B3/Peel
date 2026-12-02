@@ -41,8 +41,11 @@ main() {
     bun="$bun_home/bin/bun"
     [ -x "$bun" ] || { echo "Bun's installer did not leave bun in $bun_home/bin." >&2; exit 1; }
   fi
-  # The release's launcher script looks for bun on PATH, so the bun found here must be there too.
-  PATH="$(dirname "$bun"):$PATH"
+  # The release's launcher script looks for bun on PATH, so the bun found here must be there too,
+  # as an absolute path: the launcher script runs from another folder.
+  bun_dir=$(cd "$(dirname "$bun")" && pwd)
+  bun="$bun_dir/$(basename "$bun")"
+  PATH="$bun_dir:$PATH"
   export PATH
 
   work=$(mktemp -d)

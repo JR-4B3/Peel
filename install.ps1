@@ -13,7 +13,9 @@
   $channel = if ($env:PEEL_CHANNEL -eq 'nightly') { 'nightly' } else { 'stable' }
 
   $bunCommand = Get-Command bun -ErrorAction SilentlyContinue
-  $bun = if ($bunCommand) { $bunCommand.Source } else { Join-Path $env:USERPROFILE '.bun\bin\bun.exe' }
+  # Bun's installer puts bun.exe in $env:BUN_INSTALL\bin when that is set, else in ~\.bun\bin.
+  $bunHome = if ($env:BUN_INSTALL) { $env:BUN_INSTALL } else { Join-Path $env:USERPROFILE '.bun' }
+  $bun = if ($bunCommand) { $bunCommand.Source } else { [IO.Path]::GetFullPath((Join-Path $bunHome 'bin\bun.exe')) }
   if (-not (Test-Path $bun)) {
     Write-Host 'Peel runs on Bun. Installing Bun from bun.sh first.'
     Invoke-RestMethod https://bun.sh/install.ps1 | Invoke-Expression
