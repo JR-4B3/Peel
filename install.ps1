@@ -15,15 +15,20 @@
   $bun = if ($bunCommand) { $bunCommand.Source } else { Join-Path $env:USERPROFILE '.bun\bin\bun.exe' }
   if (-not (Test-Path $bun)) {
     Write-Host 'Peel runs on Bun. Installing Bun from bun.sh first.'
-    Invoke-RestMethod https://bun.sh/install.ps1 | Invoke-Expression
+    # The Bun version Peel's tests run on. The launcher keeps using it after updates.
+    & ([scriptblock]::Create((Invoke-RestMethod https://bun.sh/install.ps1))) -Version 1.3.14
     if (-not (Test-Path $bun)) { throw "Bun's installer did not leave bun.exe in $(Split-Path $bun)." }
   }
 
   # The stable release is the newest v<version> release that is not a prerelease. GitHub's
   # "latest" release can be the playback engine's.
   $api = "https://api.github.com/repos/$repository/releases"
-  $release = if ($channel -eq 'nightly') { Invoke-RestMethod "$api/tags/nightly" }
-    else { Invoke-RestMethod "$api`?per_page=30" | Where-Object { -not $_.draft -and -not $_.prerelease -and $_.tag_name -match '^v\d' } | Select-Object -First 1 }
+  # GitHub allows 60 anonymous API calls an hour per address. CI shares addresses, so it passes its token.
+  $headers = @{ Accept = 'application/vnd.github+json' }
+  if ($env:GITHUB_TOKEN) { $headers.Authorization = "Bearer $env:GITHUB_TOKEN" }
+  $release = if ($channel -eq 'nightly') { Invoke-RestMethod "$api/tags/nightly" -Headers $headers }
+    # The parentheses make PowerShell 7 pass on each release instead of the whole list as one.
+    else { (Invoke-RestMethod "$api`?per_page=30" -Headers $headers) | Where-Object { -not $_.draft -and -not $_.prerelease -and $_.tag_name -match '^v\d' } | Select-Object -First 1 }
   $archiveUrl = ($release.assets | Where-Object name -eq 'peel.tar.gz').browser_download_url
   $sumsUrl = ($release.assets | Where-Object name -eq 'SHASUMS256.txt').browser_download_url
   if (-not $archiveUrl -or -not $sumsUrl) { throw "There is no $channel release of Peel to install." }
@@ -40,6 +45,8 @@
     # The system's tar, named in full: Git's tar, often first on PATH, reads C: as a host.
     & (Join-Path $env:SystemRoot 'System32\tar.exe') -xzf $archive -C (Join-Path $work 'peel')
     if ($LASTEXITCODE) { throw 'Could not unpack Peel.' }
+    # Releases up to 0.1.1 start powershell by name to write the launcher.
+    $env:Path = "$env:SystemRoot\System32\WindowsPowerShell\v1.0;$env:Path"
     & $bun (Join-Path $work 'peel\src\update.ts') install --channel $channel
     if ($LASTEXITCODE) { throw 'Peel did not install.' }
   } finally { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }

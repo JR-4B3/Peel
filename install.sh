@@ -27,7 +27,8 @@ if [ -z "$bun" ] && [ -x "$bun_home/bin/bun" ]; then bun="$bun_home/bin/bun"; fi
 if [ -z "$bun" ]; then
   echo "Peel runs on Bun. Installing Bun from bun.sh first."
   command -v unzip >/dev/null 2>&1 || { echo "Bun's installer needs unzip. Install it and run the installer again." >&2; exit 1; }
-  curl -fsSL https://bun.sh/install | bash >/dev/null
+  # The Bun version Peel's tests run on. The launcher keeps using it after updates.
+  curl -fsSL https://bun.sh/install | bash -s bun-v1.3.14 >/dev/null
   bun="$bun_home/bin/bun"
   [ -x "$bun" ] || { echo "Bun's installer did not leave bun in $bun_home/bin." >&2; exit 1; }
 fi
@@ -40,7 +41,11 @@ trap 'rm -rf "$work"' EXIT INT TERM
 PEEL_REPOSITORY=$repository PEEL_CHANNEL=$channel PEEL_ARCHIVE="$work/peel.tar.gz" "$bun" -e '
 const { PEEL_REPOSITORY: repository, PEEL_CHANNEL: channel, PEEL_ARCHIVE: target } = process.env;
 const api = `https://api.github.com/repos/${repository}/releases`;
-const answer = await (await fetch(channel === "nightly" ? `${api}/tags/nightly` : `${api}?per_page=30`, { headers: { accept: "application/vnd.github+json" } })).json();
+// GitHub allows 60 anonymous API calls an hour per address. CI shares addresses, so it passes its token.
+const headers = { accept: "application/vnd.github+json", ...(process.env.GITHUB_TOKEN ? { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) };
+const response = await fetch(channel === "nightly" ? `${api}/tags/nightly` : `${api}?per_page=30`, { headers });
+if (!response.ok) { console.error(`GitHub answered HTTP ${response.status} when Peel looked for its ${channel} release. Try again later.`); process.exit(1); }
+const answer = await response.json();
 const release = Array.isArray(answer) ? answer.find(item => !item.draft && !item.prerelease && /^v\d/.test(item.tag_name ?? "")) : answer;
 const asset = name => release?.assets?.find(item => item.name === name)?.browser_download_url;
 if (!asset("peel.tar.gz") || !asset("SHASUMS256.txt")) { console.error(`There is no ${channel} release of Peel to install.`); process.exit(1); }

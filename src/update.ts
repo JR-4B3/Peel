@@ -182,7 +182,8 @@ async function update(channel: Channel, force: boolean, now: number, dir: string
 // starts that folder. peel --install-launcher runs it again, for an entry an older Peel wrote.
 export async function installLauncher(dir = appDir, root = installRoot(dir)) {
   const script = process.platform === "win32"
-    ? ["powershell", "-ExecutionPolicy", "Bypass", "-File", join(dir, "scripts", "install-local.ps1")]
+    // Named in full: Bun does not always find powershell on PATH.
+    ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-ExecutionPolicy", "Bypass", "-File", join(dir, "scripts", "install-local.ps1")]
     : ["bash", join(dir, "scripts", "install-local.sh")];
   const child = Bun.spawn(script, { stdio: ["inherit", "inherit", "inherit"], env: { ...process.env, ...(root ? { PEEL_RELEASE_ROOT: root } : {}) } });
   return await child.exited;
