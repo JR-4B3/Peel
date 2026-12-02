@@ -45,7 +45,9 @@ export function defaultRoot() {
 interface GitHubRelease { tag_name?: string; draft?: boolean; prerelease?: boolean; assets: { name: string; browser_download_url: string }[] }
 export async function latestRelease(channel: Channel): Promise<Release> {
   const response = await fetch(channel === "nightly" ? `${api}/tags/nightly` : `${api}?per_page=30`, {
-    headers: { accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(15000),
+    // GitHub allows 60 anonymous API calls an hour per address. CI runners share addresses and pass a token.
+    headers: { accept: "application/vnd.github+json", ...(process.env.GITHUB_TOKEN ? { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}) },
+    signal: AbortSignal.timeout(15000),
   });
   if (response.status === 404) throw new Error(`There is no ${channel} release yet.`);
   if (!response.ok) throw new Error(`GitHub answered HTTP ${response.status}.`);
