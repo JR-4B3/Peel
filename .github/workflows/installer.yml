@@ -1,0 +1,104 @@
+# Runs the one-line installers on each system against the published releases, on a runner without
+# Bun, so the install commands in the README keep working. The installers take the newest Bun, so a
+# weekly run finds out when a new Bun breaks them.
+name: Installer
+
+on:
+  pull_request:
+    paths: [install.sh, install.ps1, src/update.ts, src/config.ts, src/build.ts, scripts/install-local.*, scripts/package.ts, .github/workflows/installer.yml]
+  push:
+    branches: [main]
+    paths: [install.sh, install.ps1, src/update.ts, src/config.ts, src/build.ts, scripts/install-local.*, scripts/package.ts, .github/workflows/installer.yml]
+  schedule:
+    - cron: "41 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: install (${{ matrix.os }}, ${{ matrix.channel }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        channel: [stable, nightly]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      # Releases from before the installers' --archive option look the release up a second time in
+      # src/update.ts, without a token. macOS runners share addresses and often hit GitHub's anonymous
+      # limit there. That failure is a warning only when the same anonymous call made again is also
+      # refused with 403, which for this public repository means the limit. Releases with --archive
+      # never make that call.
+      - if: runner.os != 'Windows'
+        run: |
+          set +e
+          sh install.sh --${{ matrix.channel }} </dev/null >install.log 2>&1
+          status=$?
+          cat install.log
+          if [ "$status" = 0 ]; then exec ~/.local/bin/peel --version; fi
+          case ${{ matrix.channel }} in nightly) url=https://api.github.com/repos/${{ github.repository }}/releases/tags/nightly ;; *) url="https://api.github.com/repos/${{ github.repository }}/releases?per_page=30" ;; esac
+          again=$(curl -s -o /dev/null -w '%{http_code}' -H 'accept: application/vnd.github+json' "$url")
+          if grep -q "GitHub answered HTTP 403" install.log && grep -q "at latestRelease" install.log && [ "$again" = 403 ]; then
+            echo "::warning::The published ${{ matrix.channel }} release's updater hit GitHub's anonymous rate limit."
+            exit 0
+          fi
+          exit "$status"
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PEEL_CHANNEL: ${{ matrix.channel }}
+        run: |
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          & "$env:LOCALAPPDATA\Peel\bin\peel.cmd" --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+  # The README's Windows command, in the Windows PowerShell 5.1 that every Windows ships.
+  windows-powershell:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: |
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          & "$env:LOCALAPPDATA\Peel\bin\peel.cmd" --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+  # The jobs above install published releases, whose updater and launcher scripts may be older than
+  # this branch. This one packages the branch itself and installs that archive the way the
+  # installers do, so a broken updater or launcher fails here before it is released.
+  branch:
+    name: branch (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun scripts/package.ts --channel nightly --out dist
+      - if: runner.os != 'Windows'
+        run: |
+          mkdir unpacked && tar -xzf dist/peel.tar.gz -C unpacked
+          bun unpacked/src/update.ts install --channel nightly --archive dist/peel.tar.gz --sums dist/SHASUMS256.txt
+          ~/.local/bin/peel --version | grep -F "$(git rev-parse --short=7 HEAD)"
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory unpacked | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xzf dist/peel.tar.gz -C unpacked
+          bun unpacked/src/update.ts install --channel nightly --archive dist/peel.tar.gz --sums dist/SHASUMS256.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = & "$env:LOCALAPPDATA\Peel\bin\peel.cmd" --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($version -notmatch (git rev-parse --short=7 HEAD)) { throw "Installed $version, not this branch." }

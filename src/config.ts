@@ -83,14 +83,14 @@ export async function readCache<T>(name: string, dir = cacheDir): Promise<T | un
 
 export interface AppleSignIn { userToken: string; storefront?: string }
 
-// The Music User Token that bun run connect saved from the engine's Apple sign-in.
+// The Music User Token that peel --connect saved from the engine's Apple sign-in.
 export async function readAppleSignIn(): Promise<AppleSignIn> {
   if (process.env.APPLE_MUSIC_USER_TOKEN) return { userToken: process.env.APPLE_MUSIC_USER_TOKEN };
   try {
     const data = JSON.parse(await readFile(join(configDir, "apple.json"), "utf8"));
     if (typeof data.userToken === "string") return { userToken: data.userToken, storefront: typeof data.storefront === "string" ? data.storefront : undefined };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Error("Could not read Peel's apple.json. Run bun run connect again.");
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Error("Could not read Peel's apple.json. Run peel --connect again.");
   }
   return { userToken: "" };
 }
