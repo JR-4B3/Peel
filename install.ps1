@@ -1,6 +1,7 @@
 # Installs Peel on Windows:
 #   irm https://raw.githubusercontent.com/JR-4B3/Peel/main/install.ps1 | iex
 # For the nightly channel, set $env:PEEL_CHANNEL = 'nightly' first.
+# Everything runs inside one script block, so a download cut off part way fails to parse and runs nothing.
 # It installs Bun if it is missing, downloads the newest release on the channel, checks it against
 # the release's checksum, and runs that release's own installer (src/update.ts install).
 & {
@@ -44,15 +45,18 @@
     # The system's tar, named in full: Git's tar, often first on PATH, reads C: as a host.
     & (Join-Path $env:SystemRoot 'System32\tar.exe') -xzf $archive -C (Join-Path $work 'peel')
     if ($LASTEXITCODE) { throw 'Could not unpack Peel.' }
-    # Releases up to 0.1.1 start powershell by name to write the launcher.
-    $env:Path = "$env:SystemRoot\System32\WindowsPowerShell\v1.0;$env:Path"
-    & $bun (Join-Path $work 'peel\src\update.ts') install --channel $channel
+    # Releases up to 0.1.1 start powershell by name to write the launcher, and the launcher script
+    # looks for bun on PATH.
+    $env:Path = "$env:SystemRoot\System32\WindowsPowerShell\v1.0;$(Split-Path $bun);$env:Path"
+    # Releases from before --archive ignore it and download the newest release again.
+    & $bun (Join-Path $work 'peel\src\update.ts') install --channel $channel --archive $archive --sums $sums
     if ($LASTEXITCODE) { throw 'Peel did not install.' }
   } finally { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }
 
   $launcher = Join-Path $env:LOCALAPPDATA 'Peel\bin\peel.cmd'
-  # CI runs this installer with nobody to answer.
-  $answer = if ($env:CI) { 'n' } else { Read-Host 'Sign in to Apple Music now? This downloads the player, about 110 MB. [Y/n]' }
+  # Nobody answers in CI, in a scheduled task or under -NonInteractive, where Read-Host fails.
+  $unattended = $env:CI -or -not [Environment]::UserInteractive -or ([Environment]::GetCommandLineArgs() -match '^-noni')
+  $answer = if ($unattended) { 'n' } else { Read-Host 'Sign in to Apple Music now? This downloads the player, about 110 MB. [Y/n]' }
   if ($answer -match '^[Nn]') { Write-Host 'Open a new terminal and run peel --connect when you are ready, then peel.' }
   else {
     & $launcher --connect
