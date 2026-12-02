@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { createSocket } from "node:dgram";
 import { mkdtemp, rm } from "node:fs/promises";
 import { connect } from "node:net";
@@ -74,24 +74,26 @@ test("device names with control characters are refused when the network reads th
 
 test("a compromised device cannot push the claim out of reach, so playback cannot be locked for good", async () => {
   const victim = await network(), other = await network();
-  const now = Math.floor(Date.now() / 1000), window = 60, attacker = "z".repeat(64);
+  // The clock stands still, so the limit is checked to the exact generation.
+  const now = Math.floor(Date.now() / 1000) + 10, window = 60, attacker = "z".repeat(64);
+  setSystemTime(new Date(now * 1000));
+  cleanup.push(() => setSystemTime());
   // One claim with the largest generation there is would never be out-claimed. It is refused.
   victim.adopt({ device: attacker, generation: 2 ** 40 - 1 });
   expect(victim.claim.generation).toBe(0);
   // Claiming again and again only reaches a minute ahead of the clock, however many claims are sent.
   for (let generation = now; generation <= now + window + 2; generation++) victim.adopt({ device: attacker, generation });
-  expect(victim.claim.device).toBe(attacker);
-  expect(victim.claim.generation).toBeGreaterThanOrEqual(now + window);
-  expect(victim.claim.generation).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + window);
-  const edge = victim.claim.generation;
-  other.adopt({ device: attacker, generation: edge });
-  expect(other.claim.generation).toBe(edge);
-  // The next real move is newer. Once a second has passed the other devices take it, and the
+  expect(victim.claim).toEqual({ device: attacker, generation: now + window });
+  other.adopt(victim.claim);
+  expect(other.claim).toEqual({ device: attacker, generation: now + window });
+  // The next real move is newer. The other devices take it once a second has passed, and the
   // regular status check repeats it until they do.
   victim.claimOutput(victim.id);
-  await Bun.sleep(1100);
   other.adopt(victim.claim);
-  expect(other.claim).toEqual({ device: victim.id, generation: edge + 1 });
+  expect(other.claim.device).toBe(attacker);
+  setSystemTime(new Date((now + 1) * 1000));
+  other.adopt(victim.claim);
+  expect(other.claim).toEqual({ device: victim.id, generation: now + window + 1 });
 });
 
 test("a device far behind catches up with any real claim, however many moves the group made", async () => {
