@@ -32,8 +32,9 @@ jobs:
       - uses: actions/checkout@v4
       # Releases from before the installers' --archive option look the release up a second time in
       # src/update.ts, without a token. macOS runners share addresses and often hit GitHub's anonymous
-      # limit there. That failure is a warning only when GitHub confirms the runner's anonymous limit
-      # is used up. Releases with --archive never make that call.
+      # limit there. That failure is a warning only when the same anonymous call made again is also
+      # refused with 403, which for this public repository means the limit. Releases with --archive
+      # never make that call.
       - if: runner.os != 'Windows'
         run: |
           set +e
@@ -41,8 +42,9 @@ jobs:
           status=$?
           cat install.log
           if [ "$status" = 0 ]; then exec ~/.local/bin/peel --version; fi
-          remaining=$(curl -s https://api.github.com/rate_limit | python3 -c 'import json, sys; print(json.load(sys.stdin)["resources"]["core"]["remaining"])')
-          if grep -q "GitHub answered HTTP 403" install.log && grep -q "at latestRelease" install.log && [ "$remaining" = 0 ]; then
+          case ${{ matrix.channel }} in nightly) url=https://api.github.com/repos/${{ github.repository }}/releases/tags/nightly ;; *) url="https://api.github.com/repos/${{ github.repository }}/releases?per_page=30" ;; esac
+          again=$(curl -s -o /dev/null -w '%{http_code}' -H 'accept: application/vnd.github+json' "$url")
+          if grep -q "GitHub answered HTTP 403" install.log && grep -q "at latestRelease" install.log && [ "$again" = 403 ]; then
             echo "::warning::The published ${{ matrix.channel }} release's updater hit GitHub's anonymous rate limit."
             exit 0
           fi
