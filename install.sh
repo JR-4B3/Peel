@@ -43,7 +43,8 @@ main() {
   fi
   # The release's launcher script looks for bun on PATH, so the bun found here must be there too,
   # as an absolute path: the launcher script runs from another folder.
-  bun_dir=$(cd "$(dirname "$bun")" && pwd)
+  # CDPATH is cleared and cd's output dropped, because with CDPATH set cd prints the folder too.
+  bun_dir=$(CDPATH='' cd -- "$(dirname "$bun")" >/dev/null && pwd)
   bun="$bun_dir/$(basename "$bun")"
   PATH="$bun_dir:$PATH"
   export PATH

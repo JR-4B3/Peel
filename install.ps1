@@ -15,7 +15,8 @@
   $bunCommand = Get-Command bun -ErrorAction SilentlyContinue
   # Bun's installer puts bun.exe in $env:BUN_INSTALL\bin when that is set, else in ~\.bun\bin.
   $bunHome = if ($env:BUN_INSTALL) { $env:BUN_INSTALL } else { Join-Path $env:USERPROFILE '.bun' }
-  $bun = if ($bunCommand) { $bunCommand.Source } else { [IO.Path]::GetFullPath((Join-Path $bunHome 'bin\bun.exe')) }
+  # A relative BUN_INSTALL is resolved against PowerShell's current folder, as Bun's installer does.
+  $bun = if ($bunCommand) { $bunCommand.Source } else { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath((Join-Path $bunHome 'bin\bun.exe')) }
   if (-not (Test-Path $bun)) {
     Write-Host 'Peel runs on Bun. Installing Bun from bun.sh first.'
     Invoke-RestMethod https://bun.sh/install.ps1 | Invoke-Expression

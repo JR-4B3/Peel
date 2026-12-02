@@ -69,8 +69,11 @@ async function run(args: string[], cwd?: string) {
   if (code) throw new Error(`${basename(args[0]!)} ${args[1] ?? ""} failed: ${(error || output).trim().split("\n").at(-1)}`);
 }
 
-// A version names a folder under <root>/versions, so it must be one plain name.
-const validVersion = (version: unknown): version is string => typeof version === "string" && /^[\w][\w.+-]*$/.test(version);
+// A version names a folder under <root>/versions, so it must be a semantic version such as 0.2.0 or
+// 0.2.0-nightly.20261107.1a2b3c4. That also rules out names Windows changes or reserves, like a
+// trailing dot or NUL.
+const validVersion = (version: unknown): version is string =>
+  typeof version === "string" && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?(?:\+[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/.test(version);
 
 // Downloads, checks, and unpacks a release into <root>/versions/<version>, installs its packages,
 // and then points <root>/current at it. A release already there is reused.
