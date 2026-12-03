@@ -1,7 +1,7 @@
 From b429bd32ed3658cfefacb3ab21d5b9c0c72de6ba Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
 Date: Thu, 3 Dec 2026 14:56:47 +0100
-Subject: [PATCH 4/4] ConnectivityManager: report validated, foreground
+Subject: [PATCH 4/5] ConnectivityManager: report validated, foreground
  networks
 
 ---

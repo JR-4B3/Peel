@@ -119,6 +119,7 @@ def default_ret(t):
     if t == 'Z': return 'false'
     if t in PRIM: return '0'
     if t == 'Ljava/lang/String;': return 'null'
+    if t == 'Landroid/graphics/Insets;': return 'android.graphics.Insets.NONE'
     if t.startswith('['): return f'new {jtype(t)[:-2]}[0]' if t.count('[') == 1 else 'null'
     if t in ('Ljava/util/List;', 'Ljava/util/Collection;'): return 'new java.util.ArrayList()'
     if t == 'Ljava/util/Set;': return 'new java.util.HashSet()'

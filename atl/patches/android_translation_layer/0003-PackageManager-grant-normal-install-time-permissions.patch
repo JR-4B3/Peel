@@ -1,7 +1,7 @@
 From 379bde87cabdda11b3814c6e572a2bf2a09a6caa Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
 Date: Thu, 3 Dec 2026 14:55:07 +0100
-Subject: [PATCH 3/4] PackageManager: grant normal install-time permissions
+Subject: [PATCH 3/5] PackageManager: grant normal install-time permissions
 
 ---
  src/api-impl/android/content/pm/PackageManager.java | 9 +++++++++
