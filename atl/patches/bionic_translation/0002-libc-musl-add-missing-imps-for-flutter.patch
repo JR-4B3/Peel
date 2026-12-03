@@ -1,0 +1,66 @@
+From 6bb25c95b8ee7420f20010d184488b49cd798b9c Mon Sep 17 00:00:00 2001
+From: Val Packett <val@packett.cool>
+Date: Sun, 10 May 2026 18:55:56 -0300
+Subject: [PATCH 2/4] libc(musl): add missing imps for flutter
+
+---
+ libc/libc-musl.c |  6 ++++++
+ libc/libc.c      | 11 +++++++++++
+ 2 files changed, 17 insertions(+)
+
+diff --git a/libc/libc-musl.c b/libc/libc-musl.c
+index dea8f14..31a689a 100644
+--- a/libc/libc-musl.c
++++ b/libc/libc-musl.c
+@@ -13,6 +13,7 @@
+ #include <string.h>
+ #include <sys/mman.h>
+ #include <sys/resource.h>
++#include <sys/sendfile.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/vfs.h>
+@@ -216,6 +217,11 @@ ssize_t bionic_pwrite64(int filedes, const void *buffer, size_t size, off_t offs
+ 	return pwrite(filedes, buffer, size, offset);
+ }
+ 
++ssize_t bionic_sendfile64(int out_fd, int in_fd, off_t *offset, size_t count)
++{
++	return sendfile(out_fd, in_fd, offset, count);
++}
++
+ int bionic_truncate64(const char *name, off_t length)
+ {
+ 	return truncate(name, length);
+diff --git a/libc/libc.c b/libc/libc.c
+index 0f57724..124d400 100644
+--- a/libc/libc.c
++++ b/libc/libc.c
+@@ -200,6 +200,12 @@ int bionic_fstatat(int dirfd, const char *pathname, void *buf, int flags)
+ 	return fstatat(dirfd, pathname, buf, flags);
+ }
+ 
++int bionic_fstatat64(int dirfd, const char *pathname, void *buf, int flags)
++{
++	verbose("%d, %s", dirfd, pathname);
++	return fstatat(dirfd, pathname, buf, flags);
++}
++
+ static void
+ glibc_dirent_to_bionic_dirent(const struct dirent *de, struct bionic_dirent *bde)
+ {
+@@ -465,6 +471,11 @@ void bionic_freeaddrinfo(struct bionic_addrinfo *ai)
+ 	freeaddrinfo((struct addrinfo *)ai);
+ }
+ 
++long bionic___openat_2(int dirfd, const char *path, void *how, size_t size)
++{
++	return syscall(SYS_openat2, dirfd, path, how, size);
++}
++
+ #ifdef VERBOSE_FUNCTIONS
+ #include "libc-verbose.h"
+ #endif
+-- 
+2.56.1
+

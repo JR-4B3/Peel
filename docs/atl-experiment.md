@@ -23,8 +23,17 @@ Replace Peel's Waydroid container (~796 MB EROFS image, ~1.6 GB RAM while playin
 | `bionic_translation` | `__register_atfork` | Already open upstream in [bionic_translation!21](https://gitlab.com/android_translation_layer/bionic_translation/-/merge_requests/21) (do not duplicate) |
 | `android_translation_layer` | `Settings.Secure: return a persistent random android_id` (`Settings.java`, `RandomAccessFile` + `FileLock`, interrupt-safe) | Open: [android_translation_layer!367](https://gitlab.com/android_translation_layer/android_translation_layer/-/merge_requests/367) (signed off by Opus 5.5 High & Sol 6.2 XHigh) |
 
-## Next milestones (after upstream foundations land)
+## Status (2026-12-03)
 
-1. Build ATL `master` native `libtranslation_layer_main.so` alongside `api-impl.jar` and test `SplashActivity` sign-in flow and `MediaPlaybackService` startup.
-2. Add 24-bit / float PCM format support (`ENCODING_PCM_FLOAT`, `ENCODING_PCM_24BIT_PACKED`, `ENCODING_PCM_32BIT`) and missing `AudioTrack` methods (`attachAuxEffect`, `setAuxEffectSendLevel`, `getRoutedDevice`) upstream to ATL's `AudioTrack.java` + `android_media_AudioTrack.c`.
-3. Verify bit-perfect 44.1–192 kHz ALAC output to PipeWire and compare memory/latency/stability against Waydroid before considering any switch on `main`.
+A matching ATL `master` build (native library and `api-impl.jar` from the same tree) with the patches in [atl/](../atl/README.md) runs Apple Music `5.1.0-beta` on an x86_64 Wayland desktop:
+
+- `SplashActivity`, the background services and the Compose main screen start without crashing.
+- Apple Music opens HTTPS connections to Apple's servers and shows its welcome and privacy screen.
+- Sign-in and playback are not tested yet.
+
+## Next milestones
+
+1. Sign in and start playback. Fix the gaps this exposes. Stubs in patch 0002 return defaults, so some gaps will show up as wrong behaviour instead of crashes.
+2. Add 24-bit and float PCM (`ENCODING_PCM_FLOAT`, `ENCODING_PCM_24BIT_PACKED`, `ENCODING_PCM_32BIT`) to ATL's `AudioTrack.java` and `android_media_AudioTrack.c`, which hardcode 16-bit output today. Until then, ATL playback is not hi-res.
+3. Verify bit-perfect 44.1 to 192 kHz ALAC output to PipeWire, and compare memory, latency and stability against Waydroid before considering any switch on `main`.
+4. Replace generated stubs with real implementations where Apple Music needs behaviour, and send the generic ones upstream as focused MRs.

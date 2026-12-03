@@ -1,0 +1,29 @@
+From 796a611865245a77a649dbc2e14b1f6c67008d52 Mon Sep 17 00:00:00 2001
+From: Val Packett <val@packett.cool>
+Date: Sun, 10 May 2026 17:01:25 -0300
+Subject: [PATCH 3/4] libc-chk.c: implement __strncat_chk for musl, fixes #6
+
+It is part of the LSB but it's a glibc-ism.
+---
+ libc/libc-chk.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/libc/libc-chk.c b/libc/libc-chk.c
+index b4a3848..06e3ecb 100644
+--- a/libc/libc-chk.c
++++ b/libc/libc-chk.c
+@@ -102,6 +102,11 @@ char *bionic___strcpy_chk(char *dest, const char *src, size_t dest_len)
+ 	return strcpy(dest, src);
+ }
+ 
++char *bionic___strncat_chk(char * s1, const char * s2, size_t n, size_t s1len)
++{
++	return strncat(s1, s2, n);
++}
++
+ char * bionic___stpncpy_chk(char* __restrict dest, const char* __restrict src, size_t len, size_t dest_len) {
+ 	if (__builtin_expect(len > dest_len, 0)) {
+ 		fprintf(stderr, "stpncpy: prevented write past end of buffer");
+-- 
+2.56.1
+

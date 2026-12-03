@@ -1,0 +1,410 @@
+From 0eeb19f025a6a75b0664c9b98898cdcf830a43b8 Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Thu, 3 Dec 2026 14:39:30 +0100
+Subject: [PATCH 1/4] media: add MediaRouter callbacks, user routes and
+ RemoteControlClient
+
+---
+ src/api-impl/android/media/MediaRouter.java   | 349 +++++++++++++++++-
+ .../android/media/RemoteControlClient.java    |   7 +
+ src/api-impl/meson.build                      |   1 +
+ 3 files changed, 355 insertions(+), 2 deletions(-)
+ create mode 100644 src/api-impl/android/media/RemoteControlClient.java
+
+diff --git a/src/api-impl/android/media/MediaRouter.java b/src/api-impl/android/media/MediaRouter.java
+index 2a7fb4f..3efb5fc 100644
+--- a/src/api-impl/android/media/MediaRouter.java
++++ b/src/api-impl/android/media/MediaRouter.java
+@@ -1,17 +1,362 @@
+ package android.media;
+ 
++import android.content.Context;
++import android.graphics.drawable.Drawable;
+ import android.view.Display;
++import java.util.ArrayList;
++import java.util.List;
+ 
+ public class MediaRouter {
++	public static final int ROUTE_TYPE_LIVE_AUDIO = 0x1;
+ 	public static final int ROUTE_TYPE_LIVE_VIDEO = 0x2;
++	public static final int ROUTE_TYPE_REMOTE_DISPLAY = 0x4;
++	public static final int ROUTE_TYPE_USER = 0x00800000;
++	public static final int CALLBACK_FLAG_PERFORM_ACTIVE_SCAN = 1 << 0;
++	public static final int CALLBACK_FLAG_UNFILTERED_EVENTS = 1 << 1;
++	public static final int CALLBACK_FLAG_REQUEST_DISCOVERY = 1 << 2;
++	public static final int CALLBACK_FLAG_PASSIVE_DISCOVERY = 1 << 3;
++
++	private final RouteCategory systemCategory = new RouteCategory("System", ROUTE_TYPE_LIVE_AUDIO, false);
++	private final RouteInfo defaultRoute = new RouteInfo(systemCategory);
++	private final List<RouteInfo> routes = new ArrayList<>();
++	private final List<Callback> callbacks = new ArrayList<>();
++	private RouteInfo selectedRoute;
++
++	public MediaRouter() {
++		defaultRoute.name = "Speaker";
++		defaultRoute.supportedTypes = ROUTE_TYPE_LIVE_AUDIO;
++		routes.add(defaultRoute);
++		selectedRoute = defaultRoute;
++	}
++
++	public RouteInfo getDefaultRoute() {
++		return defaultRoute;
++	}
++
++	public RouteInfo getSelectedRoute(int type) {
++		return selectedRoute;
++	}
++
++	public void addCallback(int types, Callback cb) {
++		addCallback(types, cb, 0);
++	}
++
++	public void addCallback(int types, Callback cb, int flags) {
++		if (!callbacks.contains(cb))
++			callbacks.add(cb);
++	}
++
++	public void removeCallback(Callback cb) {
++		callbacks.remove(cb);
++	}
++
++	public void selectRoute(int types, RouteInfo route) {
++		if (route == null)
++			throw new IllegalArgumentException("Route cannot be null.");
++		selectedRoute = route;
++	}
++
++	public void addUserRoute(UserRouteInfo info) {
++		if (!routes.contains(info))
++			routes.add(info);
++	}
++
++	public void removeUserRoute(UserRouteInfo info) {
++		routes.remove(info);
++		if (selectedRoute == info)
++			selectedRoute = defaultRoute;
++	}
++
++	public void clearUserRoutes() {
++		for (int i = routes.size() - 1; i >= 0; i--)
++			if (routes.get(i) instanceof UserRouteInfo)
++				routes.remove(i);
++		selectedRoute = defaultRoute;
++	}
++
++	public int getRouteCount() {
++		return routes.size();
++	}
++
++	public RouteInfo getRouteAt(int index) {
++		return routes.get(index);
++	}
++
++	public int getCategoryCount() {
++		return 1;
++	}
++
++	public RouteCategory getCategoryAt(int index) {
++		return systemCategory;
++	}
++
++	public RouteCategory createRouteCategory(CharSequence name, boolean isGroupable) {
++		return new RouteCategory(name, ROUTE_TYPE_USER, isGroupable);
++	}
++
++	public RouteCategory createRouteCategory(int nameResId, boolean isGroupable) {
++		return new RouteCategory("", ROUTE_TYPE_USER, isGroupable);
++	}
++
++	public UserRouteInfo createUserRoute(RouteCategory category) {
++		return new UserRouteInfo(category);
++	}
+ 
+ 	public static class RouteInfo {
++		public static final int PLAYBACK_TYPE_LOCAL = 0;
++		public static final int PLAYBACK_TYPE_REMOTE = 1;
++		public static final int PLAYBACK_VOLUME_FIXED = 0;
++		public static final int PLAYBACK_VOLUME_VARIABLE = 1;
++		public static final int DEVICE_TYPE_UNKNOWN = 0;
++		public static final int DEVICE_TYPE_TV = 1;
++		public static final int DEVICE_TYPE_SPEAKER = 2;
++		public static final int DEVICE_TYPE_BLUETOOTH = 3;
++
++		final RouteCategory category;
++		CharSequence name = "";
++		CharSequence description;
++		int supportedTypes;
++		int playbackType = PLAYBACK_TYPE_LOCAL;
++		int playbackStream = AudioManager.STREAM_MUSIC;
++		int volume = 15;
++		int volumeMax = 15;
++		int volumeHandling = PLAYBACK_VOLUME_FIXED;
++		Object tag;
++
++		RouteInfo(RouteCategory category) {
++			this.category = category;
++		}
++
++		public RouteInfo() {
++			this(null);
++		}
++
++		public CharSequence getName() {
++			return name;
++		}
++
++		public CharSequence getName(Context context) {
++			return name;
++		}
++
++		public CharSequence getDescription() {
++			return description;
++		}
++
++		public CharSequence getStatus() {
++			return null;
++		}
++
++		public int getSupportedTypes() {
++			return supportedTypes;
++		}
++
++		public int getDeviceType() {
++			return DEVICE_TYPE_SPEAKER;
++		}
++
++		public RouteGroup getGroup() {
++			return null;
++		}
++
++		public RouteCategory getCategory() {
++			return category;
++		}
++
++		public Drawable getIconDrawable() {
++			return null;
++		}
++
++		public void setTag(Object tag) {
++			this.tag = tag;
++		}
++
++		public Object getTag() {
++			return tag;
++		}
++
++		public int getPlaybackType() {
++			return playbackType;
++		}
++
++		public int getPlaybackStream() {
++			return playbackStream;
++		}
++
++		public int getVolume() {
++			return volume;
++		}
++
++		public int getVolumeMax() {
++			return volumeMax;
++		}
++
++		public int getVolumeHandling() {
++			return volumeHandling;
++		}
++
++		public void requestSetVolume(int volume) {}
++
++		public void requestUpdateVolume(int direction) {}
++
+ 		public Display getPresentationDisplay() {
+ 			return new Display();
+ 		}
++
++		public boolean isEnabled() {
++			return true;
++		}
++
++		public boolean isConnecting() {
++			return false;
++		}
++
++		public boolean matchesTypes(int types) {
++			return (supportedTypes & types) != 0;
++		}
+ 	}
+ 
+-	public RouteInfo getSelectedRoute(int type) {
+-		return new RouteInfo();
++	public static class UserRouteInfo extends RouteInfo {
++		private VolumeCallback volumeCallback;
++		private RemoteControlClient remoteControlClient;
++
++		UserRouteInfo(RouteCategory category) {
++			super(category);
++			supportedTypes = ROUTE_TYPE_USER;
++		}
++
++		public void setName(CharSequence name) {
++			this.name = name;
++		}
++
++		public void setName(int resId) {}
++
++		public void setDescription(CharSequence description) {
++			this.description = description;
++		}
++
++		public void setStatus(CharSequence status) {}
++
++		public void setRemoteControlClient(RemoteControlClient rcc) {
++			remoteControlClient = rcc;
++		}
++
++		public RemoteControlClient getRemoteControlClient() {
++			return remoteControlClient;
++		}
++
++		public void setIconDrawable(Drawable icon) {}
++
++		public void setIconResource(int resId) {}
++
++		public void setVolumeCallback(VolumeCallback vcb) {
++			volumeCallback = vcb;
++		}
++
++		public void setPlaybackType(int type) {
++			playbackType = type;
++		}
++
++		public void setVolumeHandling(int volumeHandling) {
++			this.volumeHandling = volumeHandling;
++		}
++
++		public void setVolume(int volume) {
++			this.volume = volume;
++		}
++
++		public void setVolumeMax(int volumeMax) {
++			this.volumeMax = volumeMax;
++		}
++
++		public void setPlaybackStream(int stream) {
++			playbackStream = stream;
++		}
++
++		@Override
++		public void requestSetVolume(int volume) {
++			if (volumeCallback != null)
++				volumeCallback.onVolumeSetRequest(this, volume);
++		}
++
++		@Override
++		public void requestUpdateVolume(int direction) {
++			if (volumeCallback != null)
++				volumeCallback.onVolumeUpdateRequest(this, direction);
++		}
++	}
++
++	public static class RouteGroup extends RouteInfo {
++		RouteGroup(RouteCategory category) {
++			super(category);
++		}
++
++		public int getRouteCount() {
++			return 0;
++		}
++
++		public RouteInfo getRouteAt(int index) {
++			return null;
++		}
++	}
++
++	public static class RouteCategory {
++		final CharSequence name;
++		final int types;
++		final boolean groupable;
++
++		RouteCategory(CharSequence name, int types, boolean groupable) {
++			this.name = name;
++			this.types = types;
++			this.groupable = groupable;
++		}
++
++		public CharSequence getName() {
++			return name;
++		}
++
++		public CharSequence getName(Context context) {
++			return name;
++		}
++
++		public int getSupportedTypes() {
++			return types;
++		}
++
++		public boolean isGroupable() {
++			return groupable;
++		}
++
++		public boolean isSystem() {
++			return false;
++		}
++	}
++
++	public static abstract class Callback {
++		public abstract void onRouteSelected(MediaRouter router, int type, RouteInfo info);
++		public abstract void onRouteUnselected(MediaRouter router, int type, RouteInfo info);
++		public abstract void onRouteAdded(MediaRouter router, RouteInfo info);
++		public abstract void onRouteRemoved(MediaRouter router, RouteInfo info);
++		public abstract void onRouteChanged(MediaRouter router, RouteInfo info);
++		public abstract void onRouteGrouped(MediaRouter router, RouteInfo info, RouteGroup group, int index);
++		public abstract void onRouteUngrouped(MediaRouter router, RouteInfo info, RouteGroup group);
++		public abstract void onRouteVolumeChanged(MediaRouter router, RouteInfo info);
++		public void onRoutePresentationDisplayChanged(MediaRouter router, RouteInfo info) {}
++	}
++
++	public static class SimpleCallback extends Callback {
++		public void onRouteSelected(MediaRouter router, int type, RouteInfo info) {}
++		public void onRouteUnselected(MediaRouter router, int type, RouteInfo info) {}
++		public void onRouteAdded(MediaRouter router, RouteInfo info) {}
++		public void onRouteRemoved(MediaRouter router, RouteInfo info) {}
++		public void onRouteChanged(MediaRouter router, RouteInfo info) {}
++		public void onRouteGrouped(MediaRouter router, RouteInfo info, RouteGroup group, int index) {}
++		public void onRouteUngrouped(MediaRouter router, RouteInfo info, RouteGroup group) {}
++		public void onRouteVolumeChanged(MediaRouter router, RouteInfo info) {}
++	}
++
++	public static abstract class VolumeCallback {
++		public abstract void onVolumeUpdateRequest(RouteInfo info, int direction);
++		public abstract void onVolumeSetRequest(RouteInfo info, int volume);
+ 	}
+ }
+diff --git a/src/api-impl/android/media/RemoteControlClient.java b/src/api-impl/android/media/RemoteControlClient.java
+new file mode 100644
+index 0000000..b83aa4c
+--- /dev/null
++++ b/src/api-impl/android/media/RemoteControlClient.java
+@@ -0,0 +1,7 @@
++package android.media;
++
++import android.app.PendingIntent;
++
++public class RemoteControlClient {
++	public RemoteControlClient(PendingIntent mediaButtonIntent) {}
++}
+diff --git a/src/api-impl/meson.build b/src/api-impl/meson.build
+index a281dca..21b5e1f 100644
+--- a/src/api-impl/meson.build
++++ b/src/api-impl/meson.build
+@@ -366,6 +366,7 @@ srcs = [
+ 	'android/media/MediaPlayer.java',
+ 	'android/media/MediaRecorder.java',
+ 	'android/media/MediaRouter.java',
++	'android/media/RemoteControlClient.java',
+ 	'android/media/MediaScannerConnection.java',
+ 	'android/media/Ringtone.java',
+ 	'android/media/RingtoneManager.java',
+-- 
+2.56.1
+
