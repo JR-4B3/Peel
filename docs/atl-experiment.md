@@ -1,0 +1,30 @@
+# ATL Hi-Res Experiment
+
+Status: **Experimental — isolated on `exp/atl-hires`**. Waydroid remains the production hi-res backend on `main` until ATL matches or beats it on stability, bit-perfect playback, and sample-rate switching.
+
+## Goal
+
+Replace Peel's Waydroid container (~796 MB EROFS image, ~1.6 GB RAM while playing, root helper, Weston, `AudioFlinger`, `RateServe`, loudness-effect rebind workaround) with [Android Translation Layer (ATL)](https://gitlab.com/android_translation_layer/android_translation_layer) (~22 MB core stack, no container, no root, direct ALSA/PipeWire audio output).
+
+## Verified findings (Apple Music `5.1.0-beta`, `x86_64`)
+
+1. **Self-contained DRM:** `config.x86_64.apk` ships Apple's entire native stack (`libCoreFP.so`, `libCoreLSKD.so`, `libCoreADI.so`, `libstoreservicescore.so`, `libmediaplatform.so`, `libmedialibrarycore.so`, `libandroidappmusic.so`, `libCoreFoundation.so`, `libdispatch.so`, `libcurl.so`, `libxml2.so`). Across all 19 `.so` files, external Android dependencies are only `libc`, `libm`, `libdl`, `libz`, `libstdc++`, `liblog`, `libandroid`, `libOpenSLES`, and `libjnigraphics` — no Widevine, no `libmediandk`, no `libaaudio`, no `libbinder`.
+2. **Framework coverage:** Apple Music references 903 `android.*` framework classes (excluding bundled `androidx.*` / `android.support.*`); ATL `master` already implements 731 (~81%), including `AudioTrack`, `MediaSession` (MPRIS), `MediaCodec`, `WebView`, `AndroidKeyStore`, split-APK loading, and `gstub`.
+3. **Live boot proof (ATL + patches):**
+   - Adding `bionic___strlcpy_chk` and `bionic___memchr_chk` to `bionic_translation` allows `libmediaplatform.so`, `libCoreADI.so`, `libCoreFP.so`, `libCoreLSKD.so`, `libstoreservicescore.so`, `libdaapkit.so`, and `libmedialibrarycore.so` to link without `LINKER_DIE_AT_RUNTIME=1` (`libandroidappmusic.so` also needs `__register_atfork`, tracked in upstream `bionic_translation!21`).
+   - Replacing ATL's placeholder `"_totally_an_androidID"` in `Settings.Secure.getString(..., "android_id")` with a persistent per-app 16-char lowercase hex ID eliminates `KDSetAndroidID() ERROR status: -42650` and `storeservicescore::FairPlayConfig::config() ERROR status: -45001`.
+   - `AppleMusicApplication.onCreate()` completes cleanly and launches `SplashActivity`.
+
+## Upstream patches
+
+| Repo | Patch | Status |
+| --- | --- | --- |
+| `bionic_translation` | `libc-chk.c: implement __strlcpy_chk and __memchr_chk` (`libc/libc-chk.c` + `tests/expected_to_pass/{common,glibc_all_common}.txt`) | Signed off by Opus 5.5 High & Sol 6.2 XHigh; ready to file MR |
+| `bionic_translation` | `__register_atfork` | Already open upstream in `!21` (do not duplicate) |
+| `android_translation_layer` | `Settings.Secure: return a persistent random android_id` (`Settings.java`, `RandomAccessFile` + `FileLock`, interrupt-safe) | Signed off by Opus 5.5 High & Sol 6.2 XHigh; ready to file MR |
+
+## Next milestones (after upstream foundations land)
+
+1. Build ATL `master` native `libtranslation_layer_main.so` alongside `api-impl.jar` and test `SplashActivity` sign-in flow and `MediaPlaybackService` startup.
+2. Add 24-bit / float PCM format support (`ENCODING_PCM_FLOAT`, `ENCODING_PCM_24BIT_PACKED`, `ENCODING_PCM_32BIT`) and missing `AudioTrack` methods (`attachAuxEffect`, `setAuxEffectSendLevel`, `getRoutedDevice`) upstream to ATL's `AudioTrack.java` + `android_media_AudioTrack.c`.
+3. Verify bit-perfect 44.1–192 kHz ALAC output to PipeWire and compare memory/latency/stability against Waydroid before considering any switch on `main`.
