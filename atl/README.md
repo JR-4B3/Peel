@@ -11,6 +11,7 @@ This folder holds the patches and tools that run Apple Music under [Android Tran
   - 0003 grants install-time permissions such as `INTERNET`. It also holds the `postgen.py` edits (`Typeface.CustomFallbackBuilder.build()`, `RenderNode.beginRecording()`).
   - 0004 marks a working host network as validated and foreground. Without it Apple Music starts in offline mode.
   - 0005 makes stubs that return `Insets` return `Insets.NONE`. The Settings screen crashed on a null `Drawable.getOpticalInsets()`.
+  - 0006 answers AndroidX's Google credential request with "no credentials" when only ATL's fake Play Services exists. Without it, Apple Music's sign-in screen stays empty behind an invisible activity that waits forever.
 - `tools/dexgap.py` lists the `android.*` classes, methods and fields an APK uses that ATL's `api-impl.jar` lacks.
 - `tools/genstubs.py` writes Java stubs for those gaps into ATL's source tree, using `android.jar` (platform 35) for exact signatures.
 - `tools/postgen.py` holds hand fixes that must run after `genstubs.py`.
