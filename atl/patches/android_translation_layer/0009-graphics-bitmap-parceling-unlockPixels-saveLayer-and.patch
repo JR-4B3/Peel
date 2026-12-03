@@ -1,7 +1,7 @@
 From 7afa61064e3e848b30cc27e813cd677090b8dc7c Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
 Date: Thu, 3 Dec 2026 17:35:24 +0100
-Subject: [PATCH 09/17] graphics: bitmap parceling, unlockPixels, saveLayer and
+Subject: [PATCH 09/18] graphics: bitmap parceling, unlockPixels, saveLayer and
  software canvas
 
 - Bitmap parcels through an in-process weak table and reads back a copy.

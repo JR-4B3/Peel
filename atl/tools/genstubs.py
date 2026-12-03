@@ -159,7 +159,6 @@ def modifiers(acc, iface):
 
 # ---------- main ----------
 SKIP = {('Landroid/view/View;', 'draw(Landroid/graphics/Canvas;)V')}
-NONSTATIC_TARGETS = set()
 
 
 def main():
@@ -365,8 +364,6 @@ def main():
         k = queue.pop(); kcf = sdkcls(k)
         for p in ([kcf.super] if kcf.super else []) + kcf.ifaces: need_class('L' + p + ';')
         if '$' in k[1:-1]: need_class(outer_of(k))
-        for p in ([kcf.super] if kcf.super else []) + kcf.ifaces:
-            pass
 
     # ---- emit ----
     def ctor_body(c):
@@ -429,7 +426,6 @@ def main():
             if n == '<init>':
                 if is_nonstatic_inner(c) and ps: ps = ps[1:]
                 if cf.access & ACC_ENUM: continue
-                thr = cf.throws.get((n, dsc))
                 body = ctor_body(c)
                 args = ', '.join(f'{jtype(p)} a{k}' for k, p in enumerate(ps))
                 out.append(f'\tpublic {simple(c)}({args}) {{\n{body}\t}}')

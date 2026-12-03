@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Hand fixes applied on top of genstubs.py output. Run from ~/atl-hires."""
-import re
+"""Hand fixes applied on top of genstubs.py output. Run from the directory containing atl/."""
 
 SRC = 'atl/src/api-impl/'
 
@@ -22,7 +21,6 @@ def body(path, cls_sig, method_sig, new_body):
     i = s.index(cls_sig)
     j = s.index(method_sig, i)
     k = s.index('{', j) + 1
-    end = s.index('\n\t', k)
     depth, e = 1, k
     while depth:
         if s[e] == '{': depth += 1

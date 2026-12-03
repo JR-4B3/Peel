@@ -35,6 +35,7 @@ A matching ATL `master` build (native library and `api-impl.jar` from the same t
 - The cast button opens its dialog instead of aborting the app. Back closes a dialog, then collapses the full player, and on the first screen it leaves the app running (patch 0016).
 - Views no longer leak (patches 0013 and 0017). In a stress run of six rounds, each opening four albums and switching tabs 40 times, the number of live views stayed at 1,699 after every round. It used to grow by about 3,000 per round until the app aborted in round 5.
 - The Java heap needs 512 MB (`-X -Xmx512m`), because ExoPlayer buffers about 190 MB of a 192 kHz song.
+- Patch 0018 removes the temporary message queue and bitmap recycle diagnostics. The playback, view inspection and heap commands still use `ATL_MEDIA_CMD_FILE`.
 
 ## Hi-res plan
 

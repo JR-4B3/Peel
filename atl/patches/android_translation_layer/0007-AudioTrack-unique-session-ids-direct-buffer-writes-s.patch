@@ -1,7 +1,7 @@
 From c4cc8fb8eb0367b311530c80368ced3880d1dd02 Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
 Date: Thu, 3 Dec 2026 17:35:24 +0100
-Subject: [PATCH 07/17] AudioTrack: unique session ids, direct buffer writes,
+Subject: [PATCH 07/18] AudioTrack: unique session ids, direct buffer writes,
  safer volume scaling
 
 Every AudioTrack used session id 0. Apple Music keys its audio renderers by

@@ -1,7 +1,7 @@
 From bc5d64e6d889e56156ea734f54917641c49d8a6a Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
 Date: Thu, 3 Dec 2026 14:49:01 +0100
-Subject: [PATCH 02/17] WIP: generated framework stubs for Apple Music (Peel
+Subject: [PATCH 02/18] WIP: generated framework stubs for Apple Music (Peel
  genstubs.py)
 
 ---

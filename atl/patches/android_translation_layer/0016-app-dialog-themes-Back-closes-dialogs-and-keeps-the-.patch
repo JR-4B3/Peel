@@ -1,7 +1,7 @@
 From 72b6543b28c743589cd802f4bf81961c725b761f Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
 Date: Thu, 3 Dec 2026 22:45:44 +0100
-Subject: [PATCH 16/17] app: dialog themes, Back closes dialogs and keeps the
+Subject: [PATCH 16/18] app: dialog themes, Back closes dialogs and keeps the
  root activity
 
 - Dialog wraps its context in the theme it was given, or android:dialogTheme,

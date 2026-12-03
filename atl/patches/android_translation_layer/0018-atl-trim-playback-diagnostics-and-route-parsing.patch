@@ -1,0 +1,312 @@
+From cea059ed05857bc2e2f228581401a14c096c58c6 Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Fri, 4 Dec 2026 00:00:53 +0100
+Subject: [PATCH 18/18] atl: trim playback diagnostics and route parsing
+
+---
+ .../net/android_net_ConnectivityManager.c     |  21 ++--
+ src/api-impl/android/graphics/Bitmap.java     |   4 -
+ .../android/media/session/MediaSession.java   | 116 ++++++------------
+ 3 files changed, 46 insertions(+), 95 deletions(-)
+
+diff --git a/src/api-impl-jni/net/android_net_ConnectivityManager.c b/src/api-impl-jni/net/android_net_ConnectivityManager.c
+index 9f63ed0..3751043 100644
+--- a/src/api-impl-jni/net/android_net_ConnectivityManager.c
++++ b/src/api-impl-jni/net/android_net_ConnectivityManager.c
+@@ -1,6 +1,5 @@
+ #include <gio/gio.h>
+ #include <stdio.h>
+-#include <string.h>
+ 
+ #include "../defines.h"
+ #include "../util.h"
+@@ -14,17 +13,15 @@ static gboolean has_default_route(void)
+ 		return FALSE;
+ 	char line[256];
+ 	gboolean found = FALSE;
+-	if (fgets(line, sizeof(line), f)) {
+-		while (fgets(line, sizeof(line), f)) {
+-			char iface[64];
+-			unsigned long dest = 1, gw = 0;
+-			unsigned int flags = 0;
+-			if (sscanf(line, "%63s %lx %lx %x", iface, &dest, &gw, &flags) == 4) {
+-				if (dest == 0 && (flags & 1)) { /* RTF_UP default route */
+-					found = TRUE;
+-					break;
+-				}
+-			}
++	/* Skip the header. Destination and flags are hexadecimal. */
++	fgets(line, sizeof(line), f);
++	while (fgets(line, sizeof(line), f)) {
++		unsigned long dest;
++		unsigned int flags;
++		if (sscanf(line, "%*63s %lx %*s %x", &dest, &flags) == 2 &&
++				dest == 0 && (flags & 1)) {
++			found = TRUE;
++			break;
+ 		}
+ 	}
+ 	fclose(f);
+diff --git a/src/api-impl/android/graphics/Bitmap.java b/src/api-impl/android/graphics/Bitmap.java
+index 6805bf4..b962475 100644
+--- a/src/api-impl/android/graphics/Bitmap.java
++++ b/src/api-impl/android/graphics/Bitmap.java
+@@ -152,12 +152,8 @@ public final class Bitmap implements Parcelable {
+ 		}
+ 	}
+ 
+-	private static final boolean TRACE_RECYCLE = System.getenv("ATL_TRACE_RECYCLE") != null;
+-
+ 	@Export
+ 	public void recycle() {
+-		if (TRACE_RECYCLE)
+-			new Throwable("Bitmap.recycle " + this + " " + width + "x" + height).printStackTrace();
+ 		native_recycle(texture, snapshot);
+ 		texture = 0;
+ 		snapshot = 0;
+diff --git a/src/api-impl/android/media/session/MediaSession.java b/src/api-impl/android/media/session/MediaSession.java
+index ee586f1..c20d54f 100644
+--- a/src/api-impl/android/media/session/MediaSession.java
++++ b/src/api-impl/android/media/session/MediaSession.java
+@@ -278,39 +278,6 @@ public class MediaSession {
+ 		return null;
+ 	}
+ 
+-	private static String debugDumpQueue(String threadName) {
+-		StringBuilder sb = new StringBuilder();
+-		try {
+-			long now = android.os.SystemClock.uptimeMillis();
+-			sb.append("now ").append(now).append("\n");
+-			for (Thread t : Thread.getAllStackTraces().keySet()) {
+-				if (!t.getName().contains(threadName) || !(t instanceof android.os.HandlerThread))
+-					continue;
+-				Looper looper = ((android.os.HandlerThread)t).getLooper();
+-				Object q = field(looper, "mQueue");
+-				Object m = field(q, "mMessages");
+-				sb.append("thread ").append(t.getName()).append("\n");
+-				java.util.IdentityHashMap<Object, Boolean> seen = new java.util.IdentityHashMap<>();
+-				int n = 0;
+-				while (m != null && n++ < 50) {
+-					Object target = field(m, "target");
+-					sb.append("  msg what=").append(field(m, "what")).append(" when=").append(((Number)field(m, "when")).longValue() - now).append("ms target=").append(target).append(" cb=").append(field(m, "callback")).append("\n");
+-					if (target != null) {
+-						Object hc = field(target, "mCallback");
+-						if (hc != null && !seen.containsKey(hc)) {
+-							seen.put(hc, true);
+-							dumpObject(sb, hc, 2, "    ", seen);
+-						}
+-					}
+-					m = field(m, "next");
+-				}
+-			}
+-		} catch (Throwable e) {
+-			sb.append("failed: ").append(e).append("\n");
+-		}
+-		return sb.toString();
+-	}
+-
+ 	private static Object field(Object o, String name) throws Exception {
+ 		Class<?> c = o.getClass();
+ 		while (c != null) {
+@@ -363,40 +330,45 @@ public class MediaSession {
+ 		}
+ 	}
+ 
+-	private static final String DEBUG_CMD_FILE = System.getenv("ATL_MEDIA_CMD_FILE") == null || System.getenv("ATL_MEDIA_CMD_FILE").isEmpty() ? null : System.getenv("ATL_MEDIA_CMD_FILE");
++	private static final String DEBUG_CMD_FILE = System.getenv("ATL_MEDIA_CMD_FILE");
++
++	private static void writeDebugOutput(String suffix, String output) throws java.io.IOException {
++		try (java.io.FileWriter writer = new java.io.FileWriter(DEBUG_CMD_FILE + suffix)) {
++			writer.write(output);
++		}
++	}
+ 
+ 	private static synchronized void startDebugCommands() {
+-		final String path = System.getenv("ATL_MEDIA_CMD_FILE");
+-		if (path == null || debug_thread != null)
++		if (debug_thread != null)
+ 			return;
+ 		debug_thread = new Thread("ATL media commands") {
+ 			@Override
+ 			public void run() {
+-				java.io.File file = new java.io.File(path);
++				java.io.File file = new java.io.File(DEBUG_CMD_FILE);
+ 				while (true) {
+ 					try {
+ 						Thread.sleep(300);
+ 						if (!file.exists())
+ 							continue;
+-						java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(file));
+-						final String cmd = r.readLine();
+-						r.close();
++						final String cmd;
++						try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader(file))) {
++							String line = reader.readLine();
++							cmd = line == null ? null : line.trim();
++						}
+ 						file.delete();
+-						if (cmd != null && cmd.trim().equals("stacks")) {
++						if (cmd != null && cmd.equals("stacks")) {
+ 							StringBuilder sb = new StringBuilder("ATL thread dump\n");
+ 							for (java.util.Map.Entry<Thread, StackTraceElement[]> e : Thread.getAllStackTraces().entrySet()) {
+ 								sb.append("\"").append(e.getKey().getName()).append("\" ").append(e.getKey().getState()).append("\n");
+ 								for (StackTraceElement el : e.getValue())
+ 									sb.append("    at ").append(el).append("\n");
+ 							}
+-							java.io.FileWriter w = new java.io.FileWriter(path + ".stacks");
+-							w.write(sb.toString());
+-							w.close();
++							writeDebugOutput(".stacks", sb.toString());
+ 							continue;
+ 						}
+-						if (cmd != null && cmd.trim().startsWith("swipe ")) {
++						if (cmd != null && cmd.startsWith("swipe ")) {
+ 							/* "swipe x1 y1 x2 y2": drag over 300 ms */
+-							String[] a = cmd.trim().split(" ");
++							String[] a = cmd.split(" ");
+ 							final float x1 = Float.parseFloat(a[1]), y1 = Float.parseFloat(a[2]), x2 = Float.parseFloat(a[3]), y2 = Float.parseFloat(a[4]);
+ 							final Handler main = new Handler(Looper.getMainLooper());
+ 							final long t0 = android.os.SystemClock.uptimeMillis();
+@@ -416,18 +388,18 @@ public class MediaSession {
+ 							}
+ 							continue;
+ 						}
+-						if (cmd != null && cmd.trim().equals("hprof")) {
++						if (cmd != null && cmd.equals("hprof")) {
+ 							try {
+ 								Runtime.getRuntime().gc();
+ 								System.runFinalization();
+-								Class.forName("dalvik.system.VMDebug").getMethod("dumpHprofData", String.class).invoke(null, path + ".hprof");
++								Class.forName("dalvik.system.VMDebug").getMethod("dumpHprofData", String.class).invoke(null, DEBUG_CMD_FILE + ".hprof");
+ 								android.util.Slog.i("MediaSession", "debug hprof written");
+ 							} catch (Throwable e) {
+ 								e.printStackTrace();
+ 							}
+ 							continue;
+ 						}
+-						if (cmd != null && cmd.trim().equals("gc")) {
++						if (cmd != null && cmd.equals("gc")) {
+ 							int before = android.view.View.atl_live.get();
+ 							for (int i = 0; i < 3; i++) {
+ 								Runtime.getRuntime().gc();
+@@ -437,7 +409,7 @@ public class MediaSession {
+ 							    + ", heap " + (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / 1048576 + " MB");
+ 							continue;
+ 						}
+-						if (cmd != null && cmd.trim().equals("back")) {
++						if (cmd != null && cmd.equals("back")) {
+ 							new Handler(Looper.getMainLooper()).post(new Runnable() {
+ 								public void run() {
+ 									/* same path as the back arrow in the window title bar */
+@@ -446,10 +418,10 @@ public class MediaSession {
+ 							});
+ 							continue;
+ 						}
+-						if (cmd != null && (cmd.trim().equals("views") || cmd.trim().startsWith("click "))) {
++						if (cmd != null && (cmd.equals("views") || cmd.startsWith("click "))) {
+ 							/* "views" writes the visible view trees to <file>.views; "click <text>" clicks the
+ 							 * first view whose text or content description contains <text> */
+-							final String c = cmd.trim();
++							final String c = cmd;
+ 							new Handler(Looper.getMainLooper()).post(new Runnable() {
+ 								public void run() {
+ 									java.util.List<android.view.View> roots = debugRoots();
+@@ -460,9 +432,7 @@ public class MediaSession {
+ 											debugViews(r, 1, sb);
+ 										}
+ 										try {
+-											java.io.FileWriter w = new java.io.FileWriter(path + ".views");
+-											w.write(sb.toString());
+-											w.close();
++											writeDebugOutput(".views", sb.toString());
+ 										} catch (java.io.IOException e) {
+ 											e.printStackTrace();
+ 										}
+@@ -493,9 +463,9 @@ public class MediaSession {
+ 							});
+ 							continue;
+ 						}
+-						if (cmd != null && cmd.trim().startsWith("tap ")) {
++						if (cmd != null && cmd.startsWith("tap ")) {
+ 							/* "tap x y": inject a tap at window content coordinates (dp-scaled pixels as seen by the app) */
+-							String[] a = cmd.trim().split(" ");
++							String[] a = cmd.split(" ");
+ 							final float x = Float.parseFloat(a[1]), y = Float.parseFloat(a[2]);
+ 							new Handler(Looper.getMainLooper()).post(new Runnable() {
+ 								public void run() {
+@@ -513,24 +483,22 @@ public class MediaSession {
+ 							});
+ 							continue;
+ 						}
+-						if (cmd != null && cmd.trim().startsWith("res ")) {
++						if (cmd != null && cmd.startsWith("res ")) {
+ 							StringBuilder sb = new StringBuilder();
+ 							android.content.Context ctx = android.atl.ATLLoadedApp.getPrimaryApplication().getApplication();
+-							for (String id : cmd.trim().substring(4).split(" ")) {
++							for (String id : cmd.substring(4).split(" ")) {
+ 								try {
+ 									sb.append(id).append(" = ").append(ctx.getString(Integer.decode(id))).append("\n");
+ 								} catch (Throwable e) {
+ 									sb.append(id).append(" ! ").append(e).append("\n");
+ 								}
+ 							}
+-							java.io.FileWriter w = new java.io.FileWriter(path + ".res");
+-							w.write(sb.toString());
+-							w.close();
++							writeDebugOutput(".res", sb.toString());
+ 							continue;
+ 						}
+-						if (cmd != null && cmd.trim().startsWith("static ")) {
++						if (cmd != null && cmd.startsWith("static ")) {
+ 							/* "static <class> <method>": call a static no-arg or Context-arg method of an app class */
+-							String[] a = cmd.trim().split(" ");
++							String[] a = cmd.split(" ");
+ 							StringBuilder sb = new StringBuilder();
+ 							try {
+ 								android.content.Context ctx = android.atl.ATLLoadedApp.getPrimaryApplication().getApplication();
+@@ -556,21 +524,11 @@ public class MediaSession {
+ 								for (StackTraceElement el : e.getStackTrace())
+ 									sb.append("    at ").append(el).append("\n");
+ 							}
+-							java.io.FileWriter w = new java.io.FileWriter(path + ".static");
+-							w.write(sb.toString());
+-							w.close();
+-							continue;
+-						}
+-						if (cmd != null && cmd.trim().startsWith("dumpf ")) {
+-							java.io.FileWriter w = new java.io.FileWriter(path + ".dumpf");
+-							w.write(debugDumpPath(cmd.trim().substring(6).trim()));
+-							w.close();
++							writeDebugOutput(".static", sb.toString());
+ 							continue;
+ 						}
+-						if (cmd != null && cmd.trim().startsWith("dumpq ")) {
+-							java.io.FileWriter w = new java.io.FileWriter(path + ".dumpq");
+-							w.write(debugDumpQueue(cmd.trim().substring(6)));
+-							w.close();
++						if (cmd != null && cmd.startsWith("dumpf ")) {
++							writeDebugOutput(".dumpf", debugDumpPath(cmd.substring(6).trim()));
+ 							continue;
+ 						}
+ 						MediaSession s = debug_session;
+@@ -579,7 +537,7 @@ public class MediaSession {
+ 							continue;
+ 						s.postToCallback(new CallbackCall() {
+ 							public void run(Callback cb) {
+-								String c = cmd.trim();
++								String c = cmd;
+ 								if (c.equals("play")) cb.onPlay();
+ 								else if (c.equals("pause")) cb.onPause();
+ 								else if (c.equals("stop")) cb.onStop();
+@@ -602,7 +560,7 @@ public class MediaSession {
+ 
+ 	public void setCallback(Callback callback, Handler handler) {
+ 		this.callback = callback;
+-		if (callback != null && DEBUG_CMD_FILE != null) {
++		if (callback != null && DEBUG_CMD_FILE != null && !DEBUG_CMD_FILE.isEmpty()) {
+ 			debug_session = this;
+ 			startDebugCommands();
+ 		}
+-- 
+2.56.1
+
