@@ -19,9 +19,9 @@ Replace Peel's Waydroid container (~796 MB EROFS image, ~1.6 GB RAM while playin
 
 | Repo | Patch | Status |
 | --- | --- | --- |
-| `bionic_translation` | `libc-chk.c: implement __strlcpy_chk and __memchr_chk` (`libc/libc-chk.c` + `tests/expected_to_pass/{common,glibc_all_common}.txt`) | Signed off by Opus 5.5 High & Sol 6.2 XHigh; ready to file MR |
-| `bionic_translation` | `__register_atfork` | Already open upstream in `!21` (do not duplicate) |
-| `android_translation_layer` | `Settings.Secure: return a persistent random android_id` (`Settings.java`, `RandomAccessFile` + `FileLock`, interrupt-safe) | Signed off by Opus 5.5 High & Sol 6.2 XHigh; ready to file MR |
+| `bionic_translation` | `libc-chk.c: implement __strlcpy_chk and __memchr_chk` (`libc/libc-chk.c` + `tests/expected_to_pass/{common,glibc_all_common}.txt`) | Open: [bionic_translation!30](https://gitlab.com/android_translation_layer/bionic_translation/-/merge_requests/30) (signed off by Opus 5.5 High & Sol 6.2 XHigh) |
+| `bionic_translation` | `__register_atfork` | Already open upstream in [bionic_translation!21](https://gitlab.com/android_translation_layer/bionic_translation/-/merge_requests/21) (do not duplicate) |
+| `android_translation_layer` | `Settings.Secure: return a persistent random android_id` (`Settings.java`, `RandomAccessFile` + `FileLock`, interrupt-safe) | Open: [android_translation_layer!367](https://gitlab.com/android_translation_layer/android_translation_layer/-/merge_requests/367) (signed off by Opus 5.5 High & Sol 6.2 XHigh) |
 
 ## Next milestones (after upstream foundations land)
 
