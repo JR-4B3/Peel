@@ -22,6 +22,7 @@ This folder holds the patches and tools that run Apple Music under [Android Tran
   - 0014 adds the `views`, `click`, `back`, `gc`, `hprof`, `playid` and `playsearch` debug commands, and `class:` paths for `dumpf`.
   - 0015 fixes theming and layout. Activities get their manifest theme, and a `uiMode` probe from AppCompat no longer turns off dark mode for the whole `AssetManager`. `<include>` honours `android:visibility`. Views read alpha, elevation and translation from XML, and children draw and take touches in Z order. Window insets reach their listeners, `View.layout()` calls `onLayout()`, and `TextView` honours gravity and more HTML tags.
   - 0016 gives `Dialog` the theme it was created with, as Android does. The cast button in the full player opened a dialog whose layout needs that theme, and the app aborted. The back arrow in the title bar closes an open dialog first, and Escape closes a dialog. Back on the first screen no longer finishes the last activity, since that ends the process and stops the music. Android 12 and later also keep the root activity on Back.
+  - 0017 saves and restores the view hierarchy state by view ID, as Android does. ViewPager2 needs it to hand its page fragments to a recreated view. Without it, every visit to Library left a "Recently Added" page alive with its views, and after about 200 tab switches the app aborted.
 - `patches/art_standalone/` applies on top of `art_standalone` master (`381138f5`).
   - 0001 resumes wolfSSL TLS sessions on a copy of the cached session, keeps its own duplicate of the native session, and never frees a session while a read or write on it is running. Parallel cover and HLS segment downloads from one host shared a session object and crashed in native wolfSSL.
   - 0002 moves the signal that wakes threads blocked on a closed socket from `SIGRTMIN + 2` to `SIGRTMAX - 2`. musl reserves signal 34, so the handler was never installed and the first such close killed the process.
@@ -55,9 +56,11 @@ python3 postgen.py   # from the folder that holds atl/
 Extract `lib/x86_64/*.so` from `config.x86_64.apk` into `$ANDROID_APP_DATA_DIR/com.apple.android.music.apk_/lib/`, then start the base APK with its splits:
 
 ```sh
-ANDROID_APP_DATA_DIR=... android-translation-layer -w 1100 -h 800 \
+ANDROID_APP_DATA_DIR=... android-translation-layer -w 1100 -h 800 -X -Xmx512m \
     com.apple.android.music.apk config.xxhdpi.apk config.x86_64.apk
 ```
+
+`-X -Xmx512m` raises the Java heap limit from ART's default of 256 MB. Apple Music asks for a large heap, and ExoPlayer buffers about 190 MB of a 192 kHz/24-bit song. With 256 MB the app ran out of memory a few minutes after starting such a song.
 
 The welcome screen opens in its own small window.
 

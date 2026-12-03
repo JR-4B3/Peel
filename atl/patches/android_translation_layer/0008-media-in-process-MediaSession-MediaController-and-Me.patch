@@ -1,7 +1,7 @@
 From 5cb0c58bc0401270a60acc6328874236f02197f6 Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
 Date: Thu, 3 Dec 2026 17:35:24 +0100
-Subject: [PATCH 08/16] media: in-process MediaSession, MediaController and
+Subject: [PATCH 08/17] media: in-process MediaSession, MediaController and
  MediaBrowser
 
 Replace the stubs with working in-process implementations:

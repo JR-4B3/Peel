@@ -33,7 +33,8 @@ A matching ATL `master` build (native library and `api-impl.jar` from the same t
 - Settings no longer crash, and text no longer turns into blocks.
 - Dark mode, the mini player and the full player render (patch 0015). Small layout errors remain, such as slightly misaligned buttons.
 - The cast button opens its dialog instead of aborting the app. Back closes a dialog, then collapses the full player, and on the first screen it leaves the app running (patch 0016).
-- Views still leak when switching tabs. Patch 0013 removed most of the leak, but each visit to Library leaves its "Recently Added" page alive. After about 200 tab switches ART's weak reference table fills and the app aborts. The cause is under investigation.
+- Views no longer leak (patches 0013 and 0017). In a stress run of six rounds, each opening four albums and switching tabs 40 times, the number of live views stayed at 1,699 after every round. It used to grow by about 3,000 per round until the app aborted in round 5.
+- The Java heap needs 512 MB (`-X -Xmx512m`), because ExoPlayer buffers about 190 MB of a 192 kHz song.
 
 ## Hi-res plan
 
@@ -72,5 +73,4 @@ The run passed twice in a row. Only about 0.4% of the 24-bit samples fall on the
 
 1. Hi-res step 6, the comparison with Waydroid.
 2. Drive playback from Peel: `playFromMediaId` with a store ID plays a song, as the debug command `playid` does.
-3. Fix the Library page leak listed under Status.
-4. Replace generated stubs with real implementations where Apple Music needs behaviour, and send the generic ones upstream as focused MRs.
+3. Replace generated stubs with real implementations where Apple Music needs behaviour, and send the generic ones upstream as focused MRs.
