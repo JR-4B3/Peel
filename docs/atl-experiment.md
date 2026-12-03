@@ -27,13 +27,32 @@ Replace Peel's Waydroid container (~796 MB EROFS image, ~1.6 GB RAM while playin
 
 A matching ATL `master` build (native library and `api-impl.jar` from the same tree) with the patches in [atl/](../atl/README.md) runs Apple Music `5.1.0-beta` on an x86_64 Wayland desktop:
 
-- `SplashActivity`, the background services and the Compose main screen start without crashing.
-- Apple Music opens HTTPS connections to Apple's servers and shows its welcome and privacy screen.
-- Sign-in and playback are not tested yet.
+- Sign-in works and persists.
+- Library and album pages open. Pressing Play on an album plays audio through PipeWire. Pause, resume and next track work.
+- The stream is AAC at 44.1 kHz/16-bit, because the app's lossless setting is off by default (see the hi-res plan).
+- Rendering still has gaps: library covers are black, track titles and body text are nearly invisible, Home shows "You're Offline" although `N8.c.f()` reports a validated network, and the mini player does not show.
+
+## Hi-res plan
+
+Waydroid reached bit-perfect 96 and 192 kHz only after two fixes below the app: an audio HAL that opens the requested format instead of 48 kHz S16, and an audio policy that runs Android's mixer in float at 192 kHz (see `hires/docs/phase-one.md`). ATL has no Android mixer. Apple Music's `AudioTrack` goes straight to ATL, which writes to ALSA, and ALSA goes to PipeWire. The same fixes therefore land in one place, ATL's `AudioTrack`, and the output can follow each song's rate without a rate controller.
+
+What the app does today, from the decompiled player:
+
+- `MediaPlaybackPreferences.isLosslessEnabled()` reads `key_lossless_enabled`, default `false`. Without it, Wi-Fi quality is capped at `HIGH_QUALITY`, which is AAC. The setting is per app, not a device check.
+- `SVAudioRendererV2.initializeAudioSink()` configures ExoPlayer's `DefaultAudioSink` with `ENCODING_PCM_24BIT` when Apple's ALAC decoder reports 24 bits per channel. `DefaultAudioSink` converts high-resolution integer PCM to float when float output is supported, otherwise to 16-bit.
+- Sound Check is on (`soundCheckGain` 0.33 on the test track). Any gain other than 1.0 moves samples off the 24-bit grid.
+
+Steps:
+
+1. **Turn on lossless.** Set Lossless and Hi-Res Lossless in Settings > Audio Quality, or write `key_lossless_enabled` and the Wi-Fi quality preference directly. Turn off Sound Check, crossfade and EQ. Confirm with `dumpf ExoPlayerImplInternal renderers.0.inputFormat` that the track is `audio/alac` and with `.decoderOutputSampleRate` and `.bitsPerChannel` that the decoder outputs 24-bit at the source rate.
+2. **24-bit and float in ATL's `AudioTrack`.** Accept `ENCODING_PCM_FLOAT`, `ENCODING_PCM_24BIT_PACKED`, `ENCODING_PCM_32BIT` and `ENCODING_PCM_8BIT` in the constructor and `AudioTrack.Builder`. Open ALSA with the matching format (`FLOAT_LE`, `S24_3LE`, `S32_LE`) at the requested rate up to 192 kHz. Compute frame sizes from the encoding instead of the hardcoded 2 bytes. Add `write(float[])` and format-aware `write(ByteBuffer)`. Make `getMinBufferSize()` honour the encoding and rate. Skip volume scaling at unity, and scale in the right sample format otherwise.
+3. **Report the capability.** Check what `DefaultAudioSink.supportsOutput()` and `AudioCapabilities` see under ATL. Make `AudioManager.getDevices()`, `getProperty(PROPERTY_OUTPUT_SAMPLE_RATE)` and `AudioTrack.getNativeOutputSampleRate()` describe a float-capable output, so the sink picks float instead of converting to 16-bit.
+4. **Keep PipeWire from resampling.** Each ALSA stream from ATL becomes a PipeWire stream at the song's rate. Route it to the DAC (target node or `PIPEWIRE_NODE`), keep its volume at 100% and allow the DAC's rates in `default.clock.allowed-rates`, so the graph switches rate per song. Another stream on the same DAC at a different rate forces resampling, the same limit as on Waydroid.
+5. **Prove it.** Play "So What" (192 kHz/24-bit) and "Time" (96 kHz/24-bit) and capture the PipeWire stream. `hires/tests/grid.py` must put every sample on the 24-bit grid. Also log the format ATL opens ALSA with.
+6. **Compare with Waydroid.** Memory, start-up time, rate-switch gaps and stability over an album, before any change to `main`.
 
 ## Next milestones
 
-1. Sign in and start playback. Fix the gaps this exposes. Stubs in patch 0002 return defaults, so some gaps will show up as wrong behaviour instead of crashes.
-2. Add 24-bit and float PCM (`ENCODING_PCM_FLOAT`, `ENCODING_PCM_24BIT_PACKED`, `ENCODING_PCM_32BIT`) to ATL's `AudioTrack.java` and `android_media_AudioTrack.c`, which hardcode 16-bit output today. Until then, ATL playback is not hi-res.
-3. Verify bit-perfect 44.1 to 192 kHz ALAC output to PipeWire, and compare memory, latency and stability against Waydroid before considering any switch on `main`.
-4. Replace generated stubs with real implementations where Apple Music needs behaviour, and send the generic ones upstream as focused MRs.
+1. Hi-res, as above.
+2. Fix the rendering gaps listed under Status.
+3. Replace generated stubs with real implementations where Apple Music needs behaviour, and send the generic ones upstream as focused MRs.

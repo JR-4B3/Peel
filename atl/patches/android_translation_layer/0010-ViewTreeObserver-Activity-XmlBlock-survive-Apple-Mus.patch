@@ -1,0 +1,128 @@
+From c5728c729f9c9ed85aa3754c65a76978d16e6932 Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Thu, 3 Dec 2026 17:35:24 +0100
+Subject: [PATCH 10/10] ViewTreeObserver, Activity, XmlBlock: survive Apple
+ Music sign-in and back
+
+- ViewTreeObserver no longer exits the process when a widget has no frame
+  clock yet; it logs and skips the listener.
+- activity_close clears exceptions from onDestroy callbacks so the next JNI
+  call does not abort.
+- XmlBlock implements nativeGetText.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/api-impl-jni/app/android_app_Activity.c   | 11 ++++++--
+ .../content/android_content_res_XmlBlock.c    | 10 +++++++
+ .../views/android_view_ViewTreeObserver.c     | 26 ++++++++++++++-----
+ 3 files changed, 39 insertions(+), 8 deletions(-)
+
+diff --git a/src/api-impl-jni/app/android_app_Activity.c b/src/api-impl-jni/app/android_app_Activity.c
+index d2aa5d0..5456d90 100644
+--- a/src/api-impl-jni/app/android_app_Activity.c
++++ b/src/api-impl-jni/app/android_app_Activity.c
+@@ -35,14 +35,21 @@ static void activity_close(JNIEnv *env, jobject activity)
+ 	GtkStack *stack = GTK_STACK(gtk_window_get_child(window));
+ 	gtk_stack_remove(stack, decor_view);
+ 
++	/* ART's ExceptionDescribe leaves the exception pending. Clear it, so an exception thrown by
++	 * onDestroy doesn't reach the main loop and abort the next JNI call. AOSP would crash the app
++	 * here too, but ATL can't offer everything an app expects (e.g. Google Cast) and should survive. */
+ 	J__Activity__dispatchActivityPreDestroyed(env, activity);
+-	if ((*env)->ExceptionCheck(env))
++	if ((*env)->ExceptionCheck(env)) {
+ 		(*env)->ExceptionDescribe(env);
++		(*env)->ExceptionClear(env);
++	}
+ 
+ 	/* -- run the activity's onDestroy -- */
+ 	J__Activity__onDestroy(env, activity);
+-	if ((*env)->ExceptionCheck(env))
++	if ((*env)->ExceptionCheck(env)) {
+ 		(*env)->ExceptionDescribe(env);
++		(*env)->ExceptionClear(env);
++	}
+ }
+ 
+ static void activity_unfocus(JNIEnv *env, jobject activity)
+diff --git a/src/api-impl-jni/content/android_content_res_XmlBlock.c b/src/api-impl-jni/content/android_content_res_XmlBlock.c
+index 3279386..cf1dc9e 100644
+--- a/src/api-impl-jni/content/android_content_res_XmlBlock.c
++++ b/src/api-impl-jni/content/android_content_res_XmlBlock.c
+@@ -65,6 +65,16 @@ JNIEXPORT jstring JNICALL Java_android_content_res_XmlBlock_nativeGetName(JNIEnv
+ 	return Java_android_content_res_XmlBlock_nativeGetPooledString(env, this, parser_ptr, idx);
+ }
+ 
++/* The androidfw C API has no getTextID wrapper. struct ResXMLParser is the C++ android::ResXMLParser,
++ * so call the exported member function directly (Itanium C++ ABI: "this" is the first argument). */
++int32_t _ZNK7android12ResXMLParser9getTextIDEv(const struct ResXMLParser *parser);
++
++JNIEXPORT jint JNICALL Java_android_content_res_XmlBlock_nativeGetText(JNIEnv *env, jclass this, jlong parser_ptr)
++{
++	struct ResXMLParser *parser = (struct ResXMLParser *)_PTR(parser_ptr);
++	return _ZNK7android12ResXMLParser9getTextIDEv(parser);
++}
++
+ JNIEXPORT jint JNICALL Java_android_content_res_XmlBlock_nativeGetAttributeCount(JNIEnv *env, jobject this, jlong parser_ptr)
+ {
+ 	struct ResXMLParser *parser = (struct ResXMLParser *)_PTR(parser_ptr);
+diff --git a/src/api-impl-jni/views/android_view_ViewTreeObserver.c b/src/api-impl-jni/views/android_view_ViewTreeObserver.c
+index 199fbf4..8698764 100644
+--- a/src/api-impl-jni/views/android_view_ViewTreeObserver.c
++++ b/src/api-impl-jni/views/android_view_ViewTreeObserver.c
+@@ -40,6 +40,16 @@ JNIEXPORT void JNICALL Java_android_view_ViewTreeObserver_native_1set_1have_1glo
+ 	gulong signal_handle = _GET_LONG_FIELD(this, "onGlobalLayout_signal_handle");
+ 	GdkFrameClock *clock = gtk_widget_get_frame_clock(window);
+ 
++	/* An unrealized window (for example a closed Dialog) has no frame clock, so connecting fails
++	 * and the handle stays 0. Removing the listeners later must then be a no-op, not a fatal error. */
++	if (have_listeners == !!signal_handle)
++		return;
++	if (!clock) {
++		fprintf(stderr, "Java_android_view_ViewTreeObserver_native_1set_1have_1global_1layout_1listeners: window has no frame clock\n");
++		_SET_LONG_FIELD(this, "onGlobalLayout_signal_handle", 0);
++		return;
++	}
++
+ 	if (have_listeners && !signal_handle) {
+ 		/* GTKs own handler is always the first, so our handler gets called after all widgets have been measured and allocated */
+ 		signal_handle = g_signal_connect(G_OBJECT(clock), "layout", G_CALLBACK(on_global_layout_callback), _REF(this)); // FIXME: cleanup callback for _UNREF
+@@ -47,9 +57,6 @@ JNIEXPORT void JNICALL Java_android_view_ViewTreeObserver_native_1set_1have_1glo
+ 	} else if (!have_listeners && signal_handle) {
+ 		g_signal_handler_disconnect(G_OBJECT(clock), signal_handle);
+ 		_SET_LONG_FIELD(this, "onGlobalLayout_signal_handle", 0);
+-	} else {
+-		fprintf(stderr, "Java_android_view_ViewTreeObserver_native_1set_1have_1global_1layout_1listeners: invalid state: have_listeners: %d, signal_handle: 0x%016w64x\n", have_listeners, signal_handle);
+-		exit(1);
+ 	}
+ }
+ 
+@@ -65,6 +72,16 @@ JNIEXPORT void JNICALL Java_android_view_ViewTreeObserver_native_1set_1have_1pre
+ 	gulong signal_handle = _GET_LONG_FIELD(this, "onPreDraw_signal_handle");
+ 	GdkFrameClock *clock = gtk_widget_get_frame_clock(window);
+ 
++	/* An unrealized window (for example a closed Dialog) has no frame clock, so connecting fails
++	 * and the handle stays 0. Removing the listeners later must then be a no-op, not a fatal error. */
++	if (have_listeners == !!signal_handle)
++		return;
++	if (!clock) {
++		fprintf(stderr, "Java_android_view_ViewTreeObserver_native_1set_1have_1predraw_1listeners: window has no frame clock\n");
++		_SET_LONG_FIELD(this, "onPreDraw_signal_handle", 0);
++		return;
++	}
++
+ 	if (have_listeners && !signal_handle) {
+ 		/* Unlike AOSP, our hook gets invoked after all widgets have been drawn. */
+ 		/* Switching to ::layout would fix the timing, but we would miss frames where no layout was requested. */
+@@ -74,8 +91,5 @@ JNIEXPORT void JNICALL Java_android_view_ViewTreeObserver_native_1set_1have_1pre
+ 	} else if (!have_listeners && signal_handle) {
+ 		g_signal_handler_disconnect(G_OBJECT(clock), signal_handle);
+ 		_SET_LONG_FIELD(this, "onPreDraw_signal_handle", 0);
+-	} else {
+-		fprintf(stderr, "Java_android_view_ViewTreeObserver_native_1set_1have_1predraw_1listeners: invalid state: have_listeners: %d, signal_handle: 0x%016w64x\n", have_listeners, signal_handle);
+-		exit(1);
+ 	}
+ }
+-- 
+2.56.1
+

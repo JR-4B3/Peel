@@ -12,6 +12,10 @@ This folder holds the patches and tools that run Apple Music under [Android Tran
   - 0004 marks a working host network as validated and foreground. Without it Apple Music starts in offline mode.
   - 0005 makes stubs that return `Insets` return `Insets.NONE`. The Settings screen crashed on a null `Drawable.getOpticalInsets()`.
   - 0006 answers AndroidX's Google credential request with "no credentials" when only ATL's fake Play Services exists. Without it, Apple Music's sign-in screen stays empty behind an invisible activity that waits forever.
+  - 0007 gives every `AudioTrack` its own audio session id. Apple Music keys its audio renderers by session id. With ATL's constant 0, the native decoder called back into a disabled renderer and its thread exited, so playback stayed in "buffering". It also adds direct `ByteBuffer` writes, scales volume on a copy using the real channel count, and rejects writes after `release()`.
+  - 0008 replaces the media stubs with in-process `MediaSession`, `MediaController`, `MediaBrowser`, `MediaBrowserService`, `PlaybackState`, `MediaDescription`, `MediaMetadata` and `PlaybackParams`. It also contains a debug command reader that is off unless `ATL_MEDIA_CMD_FILE` is set (see below).
+  - 0009 fixes bitmap parceling, keeps bitmaps that native code locked from staying marked recycled, balances `Canvas.saveLayer`, and makes Compose draw without `RenderNode`.
+  - 0010 stops `ViewTreeObserver` from exiting the process, clears exceptions left by `onDestroy`, and implements `XmlBlock.nativeGetText`.
 - `tools/dexgap.py` lists the `android.*` classes, methods and fields an APK uses that ATL's `api-impl.jar` lacks.
 - `tools/genstubs.py` writes Java stubs for those gaps into ATL's source tree, using `android.jar` (platform 35) for exact signatures.
 - `tools/postgen.py` holds hand fixes that must run after `genstubs.py`.
@@ -47,3 +51,14 @@ ANDROID_APP_DATA_DIR=... android-translation-layer -w 1100 -h 800 \
 ```
 
 The welcome screen opens in its own small window.
+
+## Debug commands
+
+With `ATL_MEDIA_CMD_FILE=/some/file` set, ATL polls that file every 300 ms, runs the one command it holds and deletes it. Set `PIPEWIRE_NODE` to a null sink to test without sound.
+
+- `play`, `pause`, `stop`, `next`, `prev`, `custom <action>` go to the active media session.
+- `stacks` writes all Java thread stacks to `<file>.stacks`.
+- `dumpf <thread> <field.path> [depth|.method]` walks fields from the handler of the first message queued on a `HandlerThread` and dumps the object, or calls a no-argument method on it. `dumpf ExoPlayerImplInternal renderers.0.audioCodec.a .state` reads Apple's decoder state.
+- `static <class> <method>` calls a static app method that takes nothing or a `Context`.
+- `res <id> ...` prints string resources.
+- `tap x y` and `swipe x1 y1 x2 y2` send touches to the resumed activity, in window content coordinates.
