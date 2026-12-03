@@ -1,0 +1,655 @@
+From 970832cb8bfd2039aa9116f3c0dec2bd602366c9 Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Thu, 3 Dec 2026 20:25:05 +0100
+Subject: [PATCH 13/14] views: free views that leave the screen
+
+A few hundred screen changes filled ART's weak global reference table
+(51200 entries) and the app aborted. Views stayed alive for several
+reasons:
+
+- Wrapper widgets kept a floating reference. Sink it instead.
+- CompoundButton, CheckBox, RadioButton and SeekBar held their listeners
+  in global references. Keep them in Java fields.
+- Drawable held its callback strongly. Hold it weakly, as Android does.
+- A detached view got a new ViewTreeObserver on every call, so
+  listeners added while detached were never removed. Reuse one.
+- addOnAttachStateChangeListener() replaced the previous listener. Keep
+  a list, so every listener gets onViewDetachedFromWindow().
+- ViewGroup.removeViews() and removeViewsInLayout() were stubs.
+
+Dispose also clears the weak reference and canvas it releases, and
+View.native_get_window() no longer passes NULL to g_object_get_data()
+for a detached view. View.atl_live counts live views for debugging.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/api-impl-jni/views/android_view_View.c    |  6 +--
+ src/api-impl-jni/widgets/WrapperWidget.c      |  2 +
+ .../widgets/android_view_SurfaceView.c        |  2 +-
+ .../widgets/android_webkit_WebView.c          |  2 +-
+ .../widgets/android_widget_Button.c           |  2 +-
+ .../widgets/android_widget_CheckBox.c         | 21 ++++++---
+ .../widgets/android_widget_CompoundButton.c   | 21 ++++++---
+ .../widgets/android_widget_DatePicker.c       |  2 +-
+ .../widgets/android_widget_EditText.c         |  2 +-
+ .../widgets/android_widget_ImageButton.c      |  2 +-
+ .../widgets/android_widget_ImageView.c        |  2 +-
+ .../widgets/android_widget_Progressbar.c      |  2 +-
+ .../widgets/android_widget_RadioButton.c      | 21 ++++++---
+ .../widgets/android_widget_ScrollView.c       |  2 +-
+ .../widgets/android_widget_SeekBar.c          | 25 +++++++----
+ .../widgets/android_widget_Spinner.c          |  2 +-
+ .../widgets/android_widget_TextView.c         |  2 +-
+ .../widgets/android_widget_TimePicker.c       |  2 +-
+ .../android/graphics/drawable/Drawable.java   | 17 ++++---
+ src/api-impl/android/view/View.java           | 44 +++++++++++++------
+ src/api-impl/android/view/ViewGroup.java      |  9 +++-
+ .../android/widget/CompoundButton.java        |  4 ++
+ src/api-impl/android/widget/SeekBar.java      |  3 ++
+ 23 files changed, 132 insertions(+), 65 deletions(-)
+
+diff --git a/src/api-impl-jni/views/android_view_View.c b/src/api-impl-jni/views/android_view_View.c
+index 8ed7552..64b8f2a 100644
+--- a/src/api-impl-jni/views/android_view_View.c
++++ b/src/api-impl-jni/views/android_view_View.c
+@@ -623,7 +623,7 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1setVisibility(JNIEnv *env,
+ 
+ JNIEXPORT jlong JNICALL Java_android_view_View_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	WrapperWidget *wrapper = g_object_ref(WRAPPER_WIDGET(wrapper_widget_new()));
++	WrapperWidget *wrapper = WRAPPER_WIDGET(g_object_ref_sink(wrapper_widget_new()));
+ 	GtkWidget *widget = g_object_new(java_widget_get_type(), NULL);
+ 	gtk_widget_set_layout_manager(widget, android_layout_new(this));
+ 	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), widget);
+@@ -1026,8 +1026,8 @@ JNIEXPORT jboolean JNICALL Java_android_view_View_nativeIsAttachedToWindow(JNIEn
+ 
+ JNIEXPORT jobject JNICALL Java_android_view_View_native_1get_1window(JNIEnv *env, jobject this, jlong widget_ptr)
+ {
+-	GtkWidget *widget = GTK_WIDGET(_PTR(widget_ptr));
+-	return g_object_get_data(G_OBJECT(gtk_widget_get_root(widget)), "jobject");
++	GtkRoot *root = gtk_widget_get_root(GTK_WIDGET(_PTR(widget_ptr)));
++	return root ? g_object_get_data(G_OBJECT(root), "jobject") : NULL;
+ }
+ 
+ extern GtkWindow *window;
+diff --git a/src/api-impl-jni/widgets/WrapperWidget.c b/src/api-impl-jni/widgets/WrapperWidget.c
+index baa8d00..fce8be9 100644
+--- a/src/api-impl-jni/widgets/WrapperWidget.c
++++ b/src/api-impl-jni/widgets/WrapperWidget.c
+@@ -109,8 +109,10 @@ static void wrapper_widget_dispose(GObject *wrapper_widget)
+ 		(*wrapper->jvm)->GetEnv(wrapper->jvm, (void **)&env, JNI_VERSION_1_6);
+ 		if (wrapper->jobj)
+ 			_WEAK_UNREF(wrapper->jobj);
++		wrapper->jobj = NULL;
+ 		if (wrapper->canvas)
+ 			_UNREF(wrapper->canvas);
++		wrapper->canvas = NULL;
+ 	}
+ 	G_OBJECT_CLASS(wrapper_widget_parent_class)->dispose(wrapper_widget);
+ }
+diff --git a/src/api-impl-jni/widgets/android_view_SurfaceView.c b/src/api-impl-jni/widgets/android_view_SurfaceView.c
+index 11b6564..8a4f093 100644
+--- a/src/api-impl-jni/widgets/android_view_SurfaceView.c
++++ b/src/api-impl-jni/widgets/android_view_SurfaceView.c
+@@ -157,7 +157,7 @@ static void on_realize(GtkWidget *self, struct jni_callback_data *d)
+ 
+ JNIEXPORT jlong JNICALL Java_android_view_SurfaceView_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *dummy = surface_view_widget_new();
+ 	gtk_widget_set_name(dummy, "dummy widget for SurfaceView");
+ 	GtkWidget *graphics_offload = gtk_graphics_offload_new(dummy);
+diff --git a/src/api-impl-jni/widgets/android_webkit_WebView.c b/src/api-impl-jni/widgets/android_webkit_WebView.c
+index ef0513d..4c333c4 100644
+--- a/src/api-impl-jni/widgets/android_webkit_WebView.c
++++ b/src/api-impl-jni/widgets/android_webkit_WebView.c
+@@ -65,7 +65,7 @@ JNIEXPORT jlong JNICALL Java_android_webkit_WebView_native_1constructor(JNIEnv *
+ 	if (!getenv("ATL_UGLY_ENABLE_WEBVIEW"))
+ 		return Java_android_view_View_native_1constructor(env, this, context, attrs);
+ 
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *webview = webkit_web_view_new();
+ 	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), webview);
+ 	wrapper_widget_set_jobject(WRAPPER_WIDGET(wrapper), env, this);
+diff --git a/src/api-impl-jni/widgets/android_widget_Button.c b/src/api-impl-jni/widgets/android_widget_Button.c
+index 07c7605..bee0cdf 100644
+--- a/src/api-impl-jni/widgets/android_widget_Button.c
++++ b/src/api-impl-jni/widgets/android_widget_Button.c
+@@ -19,7 +19,7 @@ JNIEXPORT jlong JNICALL Java_android_widget_Button_native_1constructor(JNIEnv *e
+ {
+ 	const char *text = attribute_set_get_string(env, attrs, "text", NULL);
+ 
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *button = gtk_button_new();
+ 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+ 	gtk_button_set_child(GTK_BUTTON(button), box);
+diff --git a/src/api-impl-jni/widgets/android_widget_CheckBox.c b/src/api-impl-jni/widgets/android_widget_CheckBox.c
+index 52cec24..cbeb24f 100644
+--- a/src/api-impl-jni/widgets/android_widget_CheckBox.c
++++ b/src/api-impl-jni/widgets/android_widget_CheckBox.c
+@@ -13,7 +13,7 @@ static void on_checked_state_changed(GObject *self, GParamSpec *pspec, WrapperWi
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_CheckBox_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *button = gtk_check_button_new();
+ 	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), button);
+ 	wrapper_widget_set_jobject(WRAPPER_WIDGET(wrapper), env, this);
+@@ -31,12 +31,19 @@ JNIEXPORT jboolean JNICALL Java_android_widget_CheckBox_isChecked(JNIEnv *env, j
+ 	return gtk_check_button_get_active(GTK_CHECK_BUTTON(_PTR(_GET_LONG_FIELD(this, "widget"))));
+ }
+ 
+-static gboolean on_toggled(GtkCheckButton *self, jobject listener)
++/* the listener lives in a Java field: a global reference from here would keep it alive forever */
++static gboolean on_toggled(GtkCheckButton *self, gpointer user_data)
+ {
+ 	JNIEnv *env = get_jni_env();
+ 	WrapperWidget *wrapper = WRAPPER_WIDGET(gtk_widget_get_parent(GTK_WIDGET(self)));
+-	gboolean state = gtk_check_button_get_active(self);
+-	J__CompoundButton__OnCheckedChangeListener__onCheckedChanged(env, listener, wrapper->jobj, state);
++	jobject view = (*env)->NewLocalRef(env, wrapper->jobj);
++	if (!view)
++		return FALSE;
++	jobject listener = _GET_OBJ_FIELD(view, "atl_checked_listener", "Landroid/widget/CompoundButton$OnCheckedChangeListener;");
++	if (listener)
++		J__CompoundButton__OnCheckedChangeListener__onCheckedChanged(env, listener, view, gtk_check_button_get_active(self));
++	(*env)->DeleteLocalRef(env, listener);
++	(*env)->DeleteLocalRef(env, view);
+ 	return FALSE;
+ }
+ 
+@@ -44,9 +51,9 @@ JNIEXPORT void JNICALL Java_android_widget_CheckBox_setOnCheckedChangeListener(J
+ {
+ 	GtkCheckButton *button = GTK_CHECK_BUTTON(_PTR(_GET_LONG_FIELD(this, "widget")));
+ 	g_signal_handlers_disconnect_matched(button, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_toggled, NULL);
+-	if (listener) {
+-		g_signal_connect(button, "toggled", G_CALLBACK(on_toggled), _REF(listener));
+-	}
++	_SET_OBJ_FIELD(this, "atl_checked_listener", "Landroid/widget/CompoundButton$OnCheckedChangeListener;", listener);
++	if (listener)
++		g_signal_connect(button, "toggled", G_CALLBACK(on_toggled), NULL);
+ }
+ 
+ JNIEXPORT void JNICALL Java_android_widget_CheckBox_native_1setText(JNIEnv *env, jobject this, jlong widget_ptr, jstring text)
+diff --git a/src/api-impl-jni/widgets/android_widget_CompoundButton.c b/src/api-impl-jni/widgets/android_widget_CompoundButton.c
+index 730db24..609d67c 100644
+--- a/src/api-impl-jni/widgets/android_widget_CompoundButton.c
++++ b/src/api-impl-jni/widgets/android_widget_CompoundButton.c
+@@ -13,7 +13,7 @@ static void on_checked_state_changed(GObject *self, GParamSpec *pspec, WrapperWi
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_CompoundButton_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+ 	GtkWidget *label = gtk_label_new("");
+ 	gtk_widget_set_hexpand(label, TRUE);
+@@ -37,11 +37,19 @@ JNIEXPORT jboolean JNICALL Java_android_widget_CompoundButton_isChecked(JNIEnv *
+ 	return gtk_switch_get_active(GTK_SWITCH(gtk_widget_get_last_child(_PTR(_GET_LONG_FIELD(this, "widget")))));
+ }
+ 
+-static gboolean on_state_set(GtkSwitch *self, gboolean state, jobject listener)
++/* the listener lives in a Java field: a global reference from here would keep it alive forever */
++static gboolean on_state_set(GtkSwitch *self, gboolean state, gpointer user_data)
+ {
+ 	JNIEnv *env = get_jni_env();
+ 	WrapperWidget *wrapper = WRAPPER_WIDGET(gtk_widget_get_parent(gtk_widget_get_parent(GTK_WIDGET(self))));
+-	J__CompoundButton__OnCheckedChangeListener__onCheckedChanged(env, listener, wrapper->jobj, state);
++	jobject view = (*env)->NewLocalRef(env, wrapper->jobj);
++	if (!view)
++		return FALSE;
++	jobject listener = _GET_OBJ_FIELD(view, "atl_checked_listener", "Landroid/widget/CompoundButton$OnCheckedChangeListener;");
++	if (listener)
++		J__CompoundButton__OnCheckedChangeListener__onCheckedChanged(env, listener, view, state);
++	(*env)->DeleteLocalRef(env, listener);
++	(*env)->DeleteLocalRef(env, view);
+ 	return FALSE;
+ }
+ 
+@@ -50,10 +58,9 @@ JNIEXPORT void JNICALL Java_android_widget_CompoundButton_setOnCheckedChangeList
+ 	GtkSwitch *switcher = GTK_SWITCH(gtk_widget_get_last_child(_PTR(_GET_LONG_FIELD(this, "widget"))));
+ 
+ 	g_signal_handlers_disconnect_matched(switcher, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_state_set, NULL);
+-
+-	if (listener) {
+-		g_signal_connect(switcher, "state-set", G_CALLBACK(on_state_set), _REF(listener));
+-	}
++	_SET_OBJ_FIELD(this, "atl_checked_listener", "Landroid/widget/CompoundButton$OnCheckedChangeListener;", listener);
++	if (listener)
++		g_signal_connect(switcher, "state-set", G_CALLBACK(on_state_set), NULL);
+ }
+ 
+ JNIEXPORT void JNICALL Java_android_widget_CompoundButton_native_1setText(JNIEnv *env, jobject this, jlong widget_ptr, jstring text)
+diff --git a/src/api-impl-jni/widgets/android_widget_DatePicker.c b/src/api-impl-jni/widgets/android_widget_DatePicker.c
+index 0a8b7ce..ca687a7 100644
+--- a/src/api-impl-jni/widgets/android_widget_DatePicker.c
++++ b/src/api-impl-jni/widgets/android_widget_DatePicker.c
+@@ -9,7 +9,7 @@
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_DatePicker_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *calendar = gtk_calendar_new();
+ 
+ 	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), calendar);
+diff --git a/src/api-impl-jni/widgets/android_widget_EditText.c b/src/api-impl-jni/widgets/android_widget_EditText.c
+index af3cbf4..8e9ce9a 100644
+--- a/src/api-impl-jni/widgets/android_widget_EditText.c
++++ b/src/api-impl-jni/widgets/android_widget_EditText.c
+@@ -31,7 +31,7 @@ static void on_activate(GtkText *gtk_text)
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_EditText_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *gtk_text = gtk_text_new();
+ 	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), gtk_text);
+ 	wrapper_widget_set_jobject(WRAPPER_WIDGET(wrapper), env, this);
+diff --git a/src/api-impl-jni/widgets/android_widget_ImageButton.c b/src/api-impl-jni/widgets/android_widget_ImageButton.c
+index de0b6ea..aef67ff 100644
+--- a/src/api-impl-jni/widgets/android_widget_ImageButton.c
++++ b/src/api-impl-jni/widgets/android_widget_ImageButton.c
+@@ -9,7 +9,7 @@
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_ImageButton_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *button = gtk_button_new();
+ 	GtkWidget *image = gtk_picture_new_for_resource("/org/gtk/libgtk/icons/16x16/status/image-missing.png"); // show "broken image" icon
+ 	gtk_button_set_child(GTK_BUTTON(button), image);
+diff --git a/src/api-impl-jni/widgets/android_widget_ImageView.c b/src/api-impl-jni/widgets/android_widget_ImageView.c
+index 93753b9..bfa1485 100644
+--- a/src/api-impl-jni/widgets/android_widget_ImageView.c
++++ b/src/api-impl-jni/widgets/android_widget_ImageView.c
+@@ -18,7 +18,7 @@
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_ImageView_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *image = gtk_picture_new();
+ 	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), image);
+ 	wrapper_widget_set_jobject(WRAPPER_WIDGET(wrapper), env, this);
+diff --git a/src/api-impl-jni/widgets/android_widget_Progressbar.c b/src/api-impl-jni/widgets/android_widget_Progressbar.c
+index d63ac3a..8f72b8c 100644
+--- a/src/api-impl-jni/widgets/android_widget_Progressbar.c
++++ b/src/api-impl-jni/widgets/android_widget_Progressbar.c
+@@ -10,7 +10,7 @@
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_ProgressBar_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+ 	GtkWidget *progress_bar = gtk_progress_bar_new();
+ 	GtkWidget *spinner = gtk_spinner_new();
+diff --git a/src/api-impl-jni/widgets/android_widget_RadioButton.c b/src/api-impl-jni/widgets/android_widget_RadioButton.c
+index 2641acf..2b9bde7 100644
+--- a/src/api-impl-jni/widgets/android_widget_RadioButton.c
++++ b/src/api-impl-jni/widgets/android_widget_RadioButton.c
+@@ -13,7 +13,7 @@ static void on_checked_state_changed(GObject *self, GParamSpec *pspec, WrapperWi
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_RadioButton_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *button = gtk_check_button_new();
+ 	// set group to make it a radio button
+ 	gtk_check_button_set_group(GTK_CHECK_BUTTON(button), GTK_CHECK_BUTTON(gtk_check_button_new()));
+@@ -33,12 +33,19 @@ JNIEXPORT jboolean JNICALL Java_android_widget_RadioButton_isChecked(JNIEnv *env
+ 	return gtk_check_button_get_active(GTK_CHECK_BUTTON(_PTR(_GET_LONG_FIELD(this, "widget"))));
+ }
+ 
+-static gboolean on_toggled(GtkCheckButton *self, jobject listener)
++/* the listener lives in a Java field: a global reference from here would keep it alive forever */
++static gboolean on_toggled(GtkCheckButton *self, gpointer user_data)
+ {
+ 	JNIEnv *env = get_jni_env();
+ 	WrapperWidget *wrapper = WRAPPER_WIDGET(gtk_widget_get_parent(GTK_WIDGET(self)));
+-	gboolean state = gtk_check_button_get_active(self);
+-	J__CompoundButton__OnCheckedChangeListener__onCheckedChanged(env, listener, wrapper->jobj, state);
++	jobject view = (*env)->NewLocalRef(env, wrapper->jobj);
++	if (!view)
++		return FALSE;
++	jobject listener = _GET_OBJ_FIELD(view, "atl_checked_listener", "Landroid/widget/CompoundButton$OnCheckedChangeListener;");
++	if (listener)
++		J__CompoundButton__OnCheckedChangeListener__onCheckedChanged(env, listener, view, gtk_check_button_get_active(self));
++	(*env)->DeleteLocalRef(env, listener);
++	(*env)->DeleteLocalRef(env, view);
+ 	return FALSE;
+ }
+ 
+@@ -46,9 +53,9 @@ JNIEXPORT void JNICALL Java_android_widget_RadioButton_setOnCheckedChangeListene
+ {
+ 	GtkCheckButton *button = GTK_CHECK_BUTTON(_PTR(_GET_LONG_FIELD(this, "widget")));
+ 	g_signal_handlers_disconnect_matched(button, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_toggled, NULL);
+-	if (listener) {
+-		g_signal_connect(button, "toggled", G_CALLBACK(on_toggled), _REF(listener));
+-	}
++	_SET_OBJ_FIELD(this, "atl_checked_listener", "Landroid/widget/CompoundButton$OnCheckedChangeListener;", listener);
++	if (listener)
++		g_signal_connect(button, "toggled", G_CALLBACK(on_toggled), NULL);
+ }
+ 
+ JNIEXPORT void JNICALL Java_android_widget_RadioButton_setText(JNIEnv *env, jobject this, jstring text)
+diff --git a/src/api-impl-jni/widgets/android_widget_ScrollView.c b/src/api-impl-jni/widgets/android_widget_ScrollView.c
+index 78f5eb8..9b3deaa 100644
+--- a/src/api-impl-jni/widgets/android_widget_ScrollView.c
++++ b/src/api-impl-jni/widgets/android_widget_ScrollView.c
+@@ -9,7 +9,7 @@
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_ScrollView_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *scrolled_window = gtk_scrolled_window_new();
+ 	GtkWidget *viewport = gtk_viewport_new(NULL, NULL);
+ 	gtk_scrollable_set_vscroll_policy(GTK_SCROLLABLE(viewport), GTK_SCROLL_NATURAL);
+diff --git a/src/api-impl-jni/widgets/android_widget_SeekBar.c b/src/api-impl-jni/widgets/android_widget_SeekBar.c
+index 38f0804..5af7e00 100644
+--- a/src/api-impl-jni/widgets/android_widget_SeekBar.c
++++ b/src/api-impl-jni/widgets/android_widget_SeekBar.c
+@@ -11,7 +11,7 @@
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_SeekBar_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *scale = gtk_scale_new(GTK_ORIENTATION_HORIZONTAL, NULL);
+ 	gtk_range_set_range(GTK_RANGE(scale), 0, 100);
+ 	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), scale);
+@@ -32,22 +32,31 @@ JNIEXPORT void JNICALL Java_android_widget_SeekBar_native_1setProgress(JNIEnv *e
+ 	gtk_range_set_value(range, progress);
+ }
+ 
+-static void on_change_value(GtkRange *self, GtkScrollType *scroll, gdouble value, jobject listener)
++/* the listener lives in a Java field: a global reference from here would keep it alive forever */
++static void on_change_value(GtkRange *self, GtkScrollType *scroll, gdouble value, gpointer user_data)
+ {
+ 	JNIEnv *env = get_jni_env();
+ 	WrapperWidget *wrapper = WRAPPER_WIDGET(gtk_widget_get_parent(GTK_WIDGET(self)));
+-	J__SeekBar__OnSeekBarChangeListener__onStartTrackingTouch(env, listener, wrapper->jobj);
+-	J__SeekBar__OnSeekBarChangeListener__onProgressChanged(env, listener, wrapper->jobj, (int)value, TRUE);
+-	J__SeekBar__OnSeekBarChangeListener__onStopTrackingTouch(env, listener, wrapper->jobj);
++	jobject view = (*env)->NewLocalRef(env, wrapper->jobj);
++	if (!view)
++		return;
++	jobject listener = _GET_OBJ_FIELD(view, "atl_seekbar_listener", "Landroid/widget/SeekBar$OnSeekBarChangeListener;");
++	if (listener) {
++		J__SeekBar__OnSeekBarChangeListener__onStartTrackingTouch(env, listener, view);
++		J__SeekBar__OnSeekBarChangeListener__onProgressChanged(env, listener, view, (int)value, TRUE);
++		J__SeekBar__OnSeekBarChangeListener__onStopTrackingTouch(env, listener, view);
++	}
++	(*env)->DeleteLocalRef(env, listener);
++	(*env)->DeleteLocalRef(env, view);
+ }
+ 
+ JNIEXPORT void JNICALL Java_android_widget_SeekBar_setOnSeekBarChangeListener(JNIEnv *env, jobject this, jobject listener)
+ {
+ 	GtkRange *range = GTK_RANGE(_PTR(_GET_LONG_FIELD(this, "widget")));
+ 	g_signal_handlers_disconnect_matched(range, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, on_change_value, NULL);
+-	if (listener) {
+-		g_signal_connect(range, "change_value", G_CALLBACK(on_change_value), _REF(listener));
+-	}
++	_SET_OBJ_FIELD(this, "atl_seekbar_listener", "Landroid/widget/SeekBar$OnSeekBarChangeListener;", listener);
++	if (listener)
++		g_signal_connect(range, "change_value", G_CALLBACK(on_change_value), NULL);
+ }
+ 
+ JNIEXPORT jint JNICALL Java_android_widget_SeekBar_native_1getProgress(JNIEnv *env, jobject this, jlong widget_ptr)
+diff --git a/src/api-impl-jni/widgets/android_widget_Spinner.c b/src/api-impl-jni/widgets/android_widget_Spinner.c
+index f4ccfd4..fa764f9 100644
+--- a/src/api-impl-jni/widgets/android_widget_Spinner.c
++++ b/src/api-impl-jni/widgets/android_widget_Spinner.c
+@@ -62,7 +62,7 @@ static void bind_listitem_cb(GtkListItemFactory *factory, GtkListItem *list_item
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_Spinner_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	WrapperWidget *wrapper = g_object_ref(WRAPPER_WIDGET(wrapper_widget_new()));
++	WrapperWidget *wrapper = WRAPPER_WIDGET(g_object_ref_sink(wrapper_widget_new()));
+ 	wrapper_widget_set_jobject(wrapper, env, this);
+ 	GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
+ 	g_signal_connect(factory, "bind", G_CALLBACK(bind_listitem_cb), wrapper->jobj);
+diff --git a/src/api-impl-jni/widgets/android_widget_TextView.c b/src/api-impl-jni/widgets/android_widget_TextView.c
+index e59b652..7f23dce 100644
+--- a/src/api-impl-jni/widgets/android_widget_TextView.c
++++ b/src/api-impl-jni/widgets/android_widget_TextView.c
+@@ -21,7 +21,7 @@ JNIEXPORT jlong JNICALL Java_android_widget_TextView_native_1constructor(JNIEnv
+ 
+ 	//	_SET_OBJ_FIELD(this, "text", "Ljava/lang/String;", _JSTRING(text)); //TODO: sadly this might be needed, but it's not atm
+ 
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+ 	GtkWidget *label = gtk_label_new(text);
+ 	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+diff --git a/src/api-impl-jni/widgets/android_widget_TimePicker.c b/src/api-impl-jni/widgets/android_widget_TimePicker.c
+index 17f4260..5cac833 100644
+--- a/src/api-impl-jni/widgets/android_widget_TimePicker.c
++++ b/src/api-impl-jni/widgets/android_widget_TimePicker.c
+@@ -17,7 +17,7 @@ static gboolean transform_spin_txt_cb(GtkSpinButton *widget, gpointer user_data
+ 
+ JNIEXPORT jlong JNICALL Java_android_widget_TimePicker_native_1constructor(JNIEnv *env, jobject this, jobject context, jobject attrs)
+ {
+-	GtkWidget *wrapper = g_object_ref(wrapper_widget_new());
++	GtkWidget *wrapper = g_object_ref_sink(wrapper_widget_new());
+ 	GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+ 	gtk_widget_set_margin_start(vbox, 10);
+ 	gtk_widget_set_margin_top(vbox, 10);
+diff --git a/src/api-impl/android/graphics/drawable/Drawable.java b/src/api-impl/android/graphics/drawable/Drawable.java
+index 5da4972..44a647d 100644
+--- a/src/api-impl/android/graphics/drawable/Drawable.java
++++ b/src/api-impl/android/graphics/drawable/Drawable.java
+@@ -44,7 +44,9 @@ public class Drawable {
+ 	private int[] mStateSet = new int[0];
+ 	public long paintable;
+ 
+-	private Callback callback = null;
++	/* weak, as on Android: drawables are cached and shared, and a strong reference kept the
++	 * last view (and its whole window of views) that used a cached drawable alive */
++	private java.lang.ref.WeakReference<Callback> callback = null;
+ 
+ 	public Drawable() {
+ 		this.paintable = native_constructor();
+@@ -145,30 +147,33 @@ public class Drawable {
+ 	}
+ 
+ 	public void setCallback(Callback callback) {
+-		this.callback = callback;
++		this.callback = callback == null ? null : new java.lang.ref.WeakReference<Callback>(callback);
+ 	}
+ 
+ 	public Callback getCallback() {
+-		return this.callback;
++		return callback == null ? null : callback.get();
+ 	}
+ 
+ 	public void invalidateSelf() {
+ 		native_invalidate(paintable);
+ 
+ 		/* this shouldn't ever be needed with Gtk, but let's play it safe for now */
+-		if (this.callback != null) {
++		Callback callback = getCallback();
++		if (callback != null) {
+ 			callback.invalidateDrawable(this);
+ 		}
+ 	}
+ 
+ 	public void scheduleSelf(Runnable runnable, long time) {
+-		if (this.callback != null) {
++		Callback callback = getCallback();
++		if (callback != null) {
+ 			callback.scheduleDrawable(this, runnable, time);
+ 		}
+ 	}
+ 
+ 	public void unscheduleSelf(Runnable runnable) {
+-		if (this.callback != null) {
++		Callback callback = getCallback();
++		if (callback != null) {
+ 			callback.unscheduleDrawable(this, runnable);
+ 		}
+ 	}
+diff --git a/src/api-impl/android/view/View.java b/src/api-impl/android/view/View.java
+index 9ae60b7..91007f1 100644
+--- a/src/api-impl/android/view/View.java
++++ b/src/api-impl/android/view/View.java
+@@ -60,6 +60,11 @@ import java.util.concurrent.atomic.AtomicInteger;
+ class WindowId {}
+ 
+ public class View implements Drawable.Callback {
++	/* live View objects, for the "gc" debug command */
++	public static final java.util.concurrent.atomic.AtomicInteger atl_live = new java.util.concurrent.atomic.AtomicInteger();
++	{
++		atl_live.incrementAndGet();
++	}
+ 
+ 	// --- constants from android source
+ 
+@@ -1548,16 +1553,25 @@ public class View implements Drawable.Callback {
+ 	}
+ 
+ 	public native Window native_get_window(long widget);
++	/* the observer of the window this view was last attached to */
++	private ViewTreeObserver window_observer = null;
++
+ 	public ViewTreeObserver getViewTreeObserver() {
+ 		Window window = native_get_window(widget);
+ 		if (window != null) {
+ 			if (window.view_tree_observer == null)
+ 				window.view_tree_observer = new ViewTreeObserver(window);
+-			return window.view_tree_observer;
+-		} else {
++			window_observer = window.view_tree_observer;
++			return window_observer;
++		}
++		/* onDetachedFromWindow() runs after GTK has already removed the widget from the window.
++		 * Views remove their listeners there (CoordinatorLayout's OnPreDrawListener), so they must
++		 * get the window's observer back, or the listener and the whole detached page stay alive. */
++		if (window_observer != null)
++			return window_observer;
++		if (floating_observer == null)
+ 			floating_observer = new ViewTreeObserver(null);
+-			return floating_observer;
+-		}
++		return floating_observer;
+ 	}
+ 
+ 	protected void onFinishInflate() {}
+@@ -1732,7 +1746,9 @@ public class View implements Drawable.Callback {
+ 	}
+ 
+ 	public void addOnAttachStateChangeListener(OnAttachStateChangeListener l) {
+-		onAttachStateChangeListener = l;
++		if (onAttachStateChangeListeners == null)
++			onAttachStateChangeListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
++		onAttachStateChangeListeners.add(l);
+ 	}
+ 
+ 	public Context getContext() {
+@@ -2103,6 +2119,7 @@ public class View implements Drawable.Callback {
+ 	@SuppressWarnings("deprecation")
+ 	protected void finalize() throws Throwable {
+ 		try {
++			atl_live.decrementAndGet();
+ 			native_destructor(widget);
+ 		} finally {
+ 			super.finalize();
+@@ -2456,8 +2473,9 @@ public class View implements Drawable.Callback {
+ 
+ 	@Export
+ 	protected void onAttachedToWindow() {
+-		if (onAttachStateChangeListener != null) {
+-			onAttachStateChangeListener.onViewAttachedToWindow(this);
++		if (onAttachStateChangeListeners != null) {
++			for (OnAttachStateChangeListener l : onAttachStateChangeListeners)
++				l.onViewAttachedToWindow(this);
+ 		}
+ 		if (keepScreenOn)
+ 			native_keep_screen_on(widget, true);
+@@ -2469,8 +2487,9 @@ public class View implements Drawable.Callback {
+ 
+ 	@Export
+ 	protected void onDetachedFromWindow() {
+-		if (onAttachStateChangeListener != null) {
+-			onAttachStateChangeListener.onViewDetachedFromWindow(this);
++		if (onAttachStateChangeListeners != null) {
++			for (OnAttachStateChangeListener l : onAttachStateChangeListeners)
++				l.onViewDetachedFromWindow(this);
+ 		}
+ 		if (keepScreenOn)
+ 			native_keep_screen_on(widget, false);
+@@ -2523,11 +2542,10 @@ public class View implements Drawable.Callback {
+ 		}
+ 	}
+ 
+-	private OnAttachStateChangeListener onAttachStateChangeListener;
++	private java.util.concurrent.CopyOnWriteArrayList<OnAttachStateChangeListener> onAttachStateChangeListeners;
+ 	public void removeOnAttachStateChangeListener(OnAttachStateChangeListener listener) {
+-		if (onAttachStateChangeListener == listener) {
+-			onAttachStateChangeListener = null;
+-		}
++		if (onAttachStateChangeListeners != null)
++			onAttachStateChangeListeners.remove(listener);
+ 	}
+ 
+ 	@Export
+diff --git a/src/api-impl/android/view/ViewGroup.java b/src/api-impl/android/view/ViewGroup.java
+index e4c8d96..24e66ba 100644
+--- a/src/api-impl/android/view/ViewGroup.java
++++ b/src/api-impl/android/view/ViewGroup.java
+@@ -870,9 +870,14 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+ 	public android.view.PointerIcon onResolvePointerIcon(android.view.MotionEvent a0, int a1) {
+ 		return null;
+ 	}
+-	public void removeViews(int a0, int a1) {
++	public void removeViews(int start, int count) {
++		removeViewsInLayout(start, count);
++		requestLayout();
+ 	}
+-	public void removeViewsInLayout(int a0, int a1) {
++	/* the generated stubs did nothing, so the removed views stayed in the GTK tree for good */
++	public void removeViewsInLayout(int start, int count) {
++		for (int i = start + count - 1; i >= start; i--)
++			removeViewInternal(children.get(i));
+ 	}
+ 	public boolean requestChildRectangleOnScreen(android.view.View a0, android.graphics.Rect a1, boolean a2) {
+ 		return false;
+diff --git a/src/api-impl/android/widget/CompoundButton.java b/src/api-impl/android/widget/CompoundButton.java
+index a2f6169..70cae51 100644
+--- a/src/api-impl/android/widget/CompoundButton.java
++++ b/src/api-impl/android/widget/CompoundButton.java
+@@ -47,6 +47,10 @@ public abstract class CompoundButton extends Button implements Checkable {
+ 		public void onCheckedChanged(CompoundButton buttonView, boolean isChecked);
+ 	}
+ 
++	/* Set by native code and read by its signal handlers. A JNI global reference here kept the
++	 * listener, and through it whole fragments, alive forever. */
++	OnCheckedChangeListener atl_checked_listener;
++
+ 	public native void setOnCheckedChangeListener(OnCheckedChangeListener listener);
+ 
+ 	@Override
+diff --git a/src/api-impl/android/widget/SeekBar.java b/src/api-impl/android/widget/SeekBar.java
+index 70e6bf0..37dc182 100644
+--- a/src/api-impl/android/widget/SeekBar.java
++++ b/src/api-impl/android/widget/SeekBar.java
+@@ -34,6 +34,9 @@ public class SeekBar extends AbsSeekBar {
+ 		native_setProgress(widget, progress);
+ 	}
+ 
++	/* set by native code and read by its signal handler, see CompoundButton */
++	OnSeekBarChangeListener atl_seekbar_listener;
++
+ 	public native void setOnSeekBarChangeListener(final OnSeekBarChangeListener l);
+ 
+ 	@Override
+-- 
+2.56.1
+

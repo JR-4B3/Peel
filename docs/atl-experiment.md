@@ -29,8 +29,9 @@ A matching ATL `master` build (native library and `api-impl.jar` from the same t
 
 - Sign-in works and persists.
 - Library and album pages open. Pressing Play on an album plays audio through PipeWire. Pause, resume and next track work.
-- The stream is AAC at 44.1 kHz/16-bit, because the app's lossless setting is off by default (see the hi-res plan).
-- Rendering still has gaps: library covers are black, track titles and body text are nearly invisible, Home shows "You're Offline" although `N8.c.f()` reports a validated network, and the mini player does not show.
+- Hi-Res Lossless is bit-perfect at 44.1, 48, 96 and 192 kHz, and a USB audio interface follows each song's rate (see below).
+- Settings no longer crash, and text no longer turns into blocks. Patch 0013 fixes the view leaks that crashed the app after a few hundred screen changes. A full stress run after the last of those fixes is still to do.
+- Rendering still has gaps: some covers are black, some text is invisible, Home shows "You're Offline" although `N8.c.f()` reports a validated network, and the mini player does not show.
 
 ## Hi-res plan
 
@@ -42,7 +43,21 @@ What the app does today, from the decompiled player:
 - `SVAudioRendererV2.initializeAudioSink()` configures ExoPlayer's `DefaultAudioSink` with `ENCODING_PCM_24BIT` when Apple's ALAC decoder reports 24 bits per channel. `DefaultAudioSink` converts high-resolution integer PCM to float when float output is supported, otherwise to 16-bit.
 - Sound Check is on (`soundCheckGain` 0.33 on the test track). Any gain other than 1.0 moves samples off the 24-bit grid.
 
-Steps:
+Steps 1 to 5 are done. Step 3 needed no change: `DefaultAudioSink` already picks float for 24-bit ALAC under ATL. Measured on 2026-12-03 with the songs from `hires/tests/rate-switch.py`, started with `playid`, each stream captured for 3 seconds:
+
+| Song | Apple's stream | ATL opens ALSA | Output device | Samples exact? |
+| --- | --- | --- | --- | --- |
+| Daft Punk, "Get Lucky" (1445215790) | ALAC 44.1 kHz / 16-bit | S16_LE 44.1 kHz | 44.1 kHz | yes, all on the 16-bit grid |
+| Pink Floyd, "Time" (1065973706) | ALAC 96 kHz / 24-bit | FLOAT_LE 96 kHz | 96 kHz | yes, 575,487 of 575,487 on the 24-bit grid |
+| Eagles, "Hotel California" live (1521729317) | ALAC 48 kHz / 24-bit | FLOAT_LE 48 kHz | 48 kHz | yes, 287,744 of 287,744 |
+| Miles Davis, "So What" (268443097) | ALAC 192 kHz / 24-bit | FLOAT_LE 192 kHz | 192 kHz | yes, 1,151,483 of 1,151,483 |
+
+The run passed twice in a row. Only about 0.4% of the 24-bit samples fall on the 16-bit grid, so the audio is not truncated. Each song had one ATL stream, and the device switched rate between songs without another controller. What it needs:
+
+- Lossless on, Wi-Fi quality `HIGH_RES_LOSSLESS`, Sound Check off.
+- `key_is_bit_stream_switching_enabled=false` in `shared_prefs/com.apple.android.music.playback_preferences.xml`, written while the app is stopped. With switching on, ExoPlayer starts each song on AAC and moves to ALAC 10 to 20 seconds in.
+- `clock.allowed-rates` in PipeWire covering the device's rates, the stream and device volume at 100%, and no other stream on the device.
+- Patch 0011, so tracks the app never plays do not hold the device's rate.
 
 1. **Turn on lossless.** Set Lossless and Hi-Res Lossless in Settings > Audio Quality, or write `key_lossless_enabled` and the Wi-Fi quality preference directly. Turn off Sound Check, crossfade and EQ. Confirm with `dumpf ExoPlayerImplInternal renderers.0.inputFormat` that the track is `audio/alac` and with `.decoderOutputSampleRate` and `.bitsPerChannel` that the decoder outputs 24-bit at the source rate.
 2. **24-bit and float in ATL's `AudioTrack`.** Accept `ENCODING_PCM_FLOAT`, `ENCODING_PCM_24BIT_PACKED`, `ENCODING_PCM_32BIT` and `ENCODING_PCM_8BIT` in the constructor and `AudioTrack.Builder`. Open ALSA with the matching format (`FLOAT_LE`, `S24_3LE`, `S32_LE`) at the requested rate up to 192 kHz. Compute frame sizes from the encoding instead of the hardcoded 2 bytes. Add `write(float[])` and format-aware `write(ByteBuffer)`. Make `getMinBufferSize()` honour the encoding and rate. Skip volume scaling at unity, and scale in the right sample format otherwise.
@@ -53,6 +68,7 @@ Steps:
 
 ## Next milestones
 
-1. Hi-res, as above.
-2. Fix the rendering gaps listed under Status.
+1. Hi-res step 6, the comparison with Waydroid.
+2. Drive playback from Peel: `playFromMediaId` with a store ID plays a song, as the debug command `playid` does.
+3. Fix the rendering gaps listed under Status.
 3. Replace generated stubs with real implementations where Apple Music needs behaviour, and send the generic ones upstream as focused MRs.

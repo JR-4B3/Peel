@@ -1,0 +1,84 @@
+Subject: wolfssljni: resume TLS sessions on a copy of the cached session
+
+WolfSSLAuthStore keeps one WolfSSLImplementSSLSession per host and port.
+Resuming pointed that shared object at the new connection's WOLFSSL. When
+Apple Music downloads several covers from the same host at once, one thread
+read peer certificates through the session while another connection was
+mid-handshake on it, and the process crashed with SIGSEGV in native wolfSSL.
+
+Resume on a copy of the cached entry, and serialize cache lookups and
+inserts.
+
+Apply in the art_standalone tree with `git apply`.
+---
+diff --git a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java
+index 57538b8c..8aa420e2 100644
+--- a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java
++++ b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java
+@@ -281,7 +281,7 @@ public class WolfSSLAuthStore {
+      * @param clientMode if is client side then true
+      * @return a new or reused SSLSession on success, null on failure
+      */
+-    protected WolfSSLImplementSSLSession getSession(WolfSSLSession ssl,
++    protected synchronized WolfSSLImplementSSLSession getSession(WolfSSLSession ssl,
+         int port, String host, boolean clientMode) {
+ 
+         WolfSSLImplementSSLSession ses;
+@@ -315,6 +315,8 @@ public class WolfSSLAuthStore {
+         else {
+             WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+                     "session found in cache, trying to resume");
++            /* resume on a copy, other connections may still use the entry */
++            ses = new WolfSSLImplementSSLSession(ses);
+             ses.resume(ssl);
+         }
+         return ses;
+@@ -340,7 +342,7 @@ public class WolfSSLAuthStore {
+      * @param session the session to add to stored session map
+      * @return SSL_SUCCESS on success
+      */
+-    protected int addSession(WolfSSLImplementSSLSession session) {
++    protected synchronized int addSession(WolfSSLImplementSSLSession session) {
+         String toHash;
+         int    hashCode = 0;
+ 
+diff --git a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java
+index 08cd9b40..00c442a9 100644
+--- a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java
++++ b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java
+@@ -125,6 +125,35 @@ public class WolfSSLImplementSSLSession implements SSLSession {
+         accessed = new Date();
+     }
+ 
++    /**
++     * Copy a cached session for a new connection.
++     *
++     * The cache keeps one session object per host and port. Resuming used to
++     * point that shared object at the new connection's WOLFSSL, so a thread
++     * still reading its own session (peer certificates, cipher suite) read the
++     * other connection's WOLFSSL while that one was mid-handshake, and both
++     * threads wrote the same peer certificate.
++     *
++     * @param orig cached session to copy
++     */
++    protected WolfSSLImplementSSLSession(WolfSSLImplementSSLSession orig) {
++        synchronized (orig) {
++            this.port = orig.port;
++            this.host = orig.host;
++            this.authStore = orig.authStore;
++            this.ctx = orig.ctx;
++            this.valid = orig.valid;
++            this.side = orig.side;
++            this.fromTable = orig.fromTable;
++            this.sesPtr = orig.sesPtr;
++            this.creation = orig.creation;
++            if (orig.pseudoSessionID != null)
++                this.pseudoSessionID = orig.pseudoSessionID.clone();
++        }
++        this.binding = new HashMap<String, Object>();
++        this.accessed = new Date();
++    }
++
+     /**
+      * Get session ID for this session
+      *

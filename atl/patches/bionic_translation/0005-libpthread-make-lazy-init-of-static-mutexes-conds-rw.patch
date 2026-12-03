@@ -1,0 +1,101 @@
+From 55a03d0598edaa3eaf1b629b889af527a84457a4 Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Thu, 3 Dec 2026 20:25:05 +0100
+Subject: [PATCH] libpthread: make lazy init of static mutexes, conds, rwlocks
+ and semaphores atomic
+
+Bionic objects initialized statically (PTHREAD_MUTEX_INITIALIZER, which
+every std::mutex in libc++ uses) get their glibc/musl object on first
+use. Two threads that used the same object for the first time at once
+could both see it unmapped and map their own copy. One thread then
+locked one copy while the pointer ended up on the other, leaving a lock
+that nobody held and nobody could take.
+
+Serialize the lazy init behind one lock and check again under it. The
+init functions fill the new object before they publish its pointer, so
+a thread that sees the pointer without taking the lock also sees an
+initialized object.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pthread_wrapper/libpthread.c | 36 +++++++++++++++++++++++++++---------
+ 1 file changed, 27 insertions(+), 9 deletions(-)
+
+diff --git a/pthread_wrapper/libpthread.c b/pthread_wrapper/libpthread.c
+index b958205..d408341 100644
+--- a/pthread_wrapper/libpthread.c
++++ b/pthread_wrapper/libpthread.c
+@@ -137,7 +137,21 @@ struct bionic_pthread_cleanup_t {
+ #define IS_MAPPED(x) is_mapped(x->glibc, sizeof(*x))
+ 
+ // For handling static initialization.
+-#define INIT_IF_NOT_MAPPED(x, init) do { if (!IS_MAPPED(x)) init(x); } while(0)
++// Two threads can use the same statically initialized object for the first time at once. Both
++// would see it unmapped and map their own copy, and a thread could then lock one copy while the
++// pointer ends up on the other, leaving a mutex locked with no owner. Serialize the lazy init and
++// check again under the lock. The init functions publish the pointer only after filling it, so
++// a thread that sees it mapped without taking the lock also sees the initialized object.
++static pthread_mutex_t lazy_init_lock = PTHREAD_MUTEX_INITIALIZER;
++#define INIT_IF_NOT_MAPPED(x, init) do { \
++	if (!IS_MAPPED(x)) { \
++		pthread_mutex_lock(&lazy_init_lock); \
++		if (!IS_MAPPED(x)) \
++			init(x); \
++		pthread_mutex_unlock(&lazy_init_lock); \
++	} \
++} while(0)
++#define PUBLISH(x, p) __atomic_store_n(&(x)->glibc, (p), __ATOMIC_RELEASE)
+ 
+ static bool is_mapped(void *mem, const size_t sz)
+ {
+@@ -207,8 +221,9 @@ static void default_sem_init(bionic_sem_t *sem)
+ {
+ 	// Apparently some android apps (hearthstone) do not call sem_init()
+ 	assert(sem);
+-	sem->glibc = mmap(NULL, sizeof(*sem->glibc), PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+-	memset(sem->glibc, 0, sizeof(*sem->glibc));
++	void *p = mmap(NULL, sizeof(*sem->glibc), PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
++	memset(p, 0, sizeof(*sem->glibc));
++	PUBLISH(sem, p);
+ }
+ 
+ int bionic_sem_init(bionic_sem_t *sem, int pshared, unsigned int value)
+@@ -271,8 +286,9 @@ static void default_rwlock_init(bionic_rwlock_t *rwlock)
+ {
+ 	// Apparently some android apps/libs (Qt5) do not call pthread_rwlock_init()
+ 	assert(rwlock);
+-	rwlock->glibc = mmap(NULL, sizeof(*rwlock->glibc), PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+-	memset(rwlock->glibc, 0, sizeof(*rwlock->glibc));
++	void *p = mmap(NULL, sizeof(*rwlock->glibc), PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
++	memset(p, 0, sizeof(*rwlock->glibc));
++	PUBLISH(rwlock, p);
+ }
+ 
+ int bionic_pthread_rwlock_init(bionic_rwlock_t *restrict rwlock, const bionic_rwlockattr_t *restrict attr)
+@@ -464,8 +480,9 @@ static void default_pthread_mutex_init(bionic_mutex_t *mutex)
+ 		if (memcmp(&bionic_mutex_init_map[i].bionic, mutex, sizeof(*mutex)))
+ 			continue;
+ 
+-		mutex->glibc = mmap(NULL, sizeof(*mutex->glibc), PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+-		memcpy(mutex->glibc, &bionic_mutex_init_map[i].glibc, sizeof(bionic_mutex_init_map[i].glibc));
++		void *p = mmap(NULL, sizeof(*mutex->glibc), PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
++		memcpy(p, &bionic_mutex_init_map[i].glibc, sizeof(bionic_mutex_init_map[i].glibc));
++		PUBLISH(mutex, p);
+ 		return;
+ 	}
+ 
+@@ -555,8 +572,9 @@ int bionic_pthread_condattr_setclock(bionic_condattr_t *attr, clockid_t clock_id
+ static void default_pthread_cond_init(bionic_cond_t *cond)
+ {
+ 	assert(cond);
+-	cond->glibc = mmap(NULL, sizeof(*cond->glibc), PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+-	memset(cond->glibc, 0, sizeof(*cond->glibc));
++	void *p = mmap(NULL, sizeof(*cond->glibc), PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
++	memset(p, 0, sizeof(*cond->glibc));
++	PUBLISH(cond, p);
+ }
+ 
+ int bionic_pthread_cond_destroy(bionic_cond_t *cond)
+-- 
+2.56.1
+
