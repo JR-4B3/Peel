@@ -37,6 +37,14 @@ A matching ATL `master` build (native library and `api-impl.jar` from the same t
 - The Java heap needs 512 MB (`-X -Xmx512m`), because ExoPlayer buffers about 190 MB of a 192 kHz song.
 - Patch 0018 removes the temporary message queue and bitmap recycle diagnostics. The playback, view inspection and heap commands still use `ATL_MEDIA_CMD_FILE`.
 
+A code review on 2026-12-04 found races and leaks in the audio, TLS, dialog and media control code. Patches 0019 to 0023, `art_standalone` 0003 and the updated `bionic_translation` 0005 fix them. Tested after the fixes:
+
+- All four test songs stay bit-perfect, with one ALSA stream each.
+- Six seeks in a row during the 192 kHz song open six new tracks and close the old ones, with no write errors.
+- Pause and resume work from the debug commands and from `playerctl`. Over MPRIS, play-pause, previous, relative and absolute seeks work, and the metadata has title, artist, album, length and cover. A relative seek after 8 seconds of pause moves 5 seconds, not 13.
+- Back closes the cast dialog, twice in a row, and the dialog opens again each time.
+- The six-round stress run still holds the live views at about 1,700 after each round.
+
 ## Hi-res plan
 
 Waydroid reached bit-perfect 96 and 192 kHz only after two fixes below the app: an audio HAL that opens the requested format instead of 48 kHz S16, and an audio policy that runs Android's mixer in float at 192 kHz (see `hires/docs/phase-one.md`). ATL has no Android mixer. Apple Music's `AudioTrack` goes straight to ATL, which writes to ALSA, and ALSA goes to PipeWire. The same fixes therefore land in one place, ATL's `AudioTrack`, and the output can follow each song's rate without a rate controller.

@@ -24,9 +24,15 @@ This folder holds the patches and tools that run Apple Music under [Android Tran
   - 0016 gives `Dialog` the theme it was created with, as Android does. The cast button in the full player opened a dialog whose layout needs that theme, and the app aborted. The back arrow in the title bar closes an open dialog first, and Escape closes a dialog. Back on the first screen no longer finishes the last activity, since that ends the process and stops the music. Android 12 and later also keep the root activity on Back.
   - 0017 saves and restores the view hierarchy state by view ID, as Android does. ViewPager2 needs it to hand its page fragments to a recreated view. Without it, every visit to Library left a "Recently Added" page alive with its views, and after about 200 tab switches the app aborted.
   - 0018 drops the temporary message queue dump and bitmap recycle trace, shares the debug command output writer, and simplifies the startup route check.
+  - 0019 makes `AudioTrack` safe to release while another thread writes, and checks every ALSA setup step. A write to a device that is gone returns `ERROR_DEAD_OBJECT`, so ExoPlayer builds a new track instead of retrying the same buffer forever. Non-blocking writes no longer block, and `play()` no longer leaks a callback and three global references on every resume.
+  - 0020 fixes the desktop media controls (MPRIS). Play, Pause, Next and Previous all paused before, and a relative seek after a pause jumped too far. The bridge now publishes title, artist, album, length and cover from the session metadata, and adds the `seek` debug command.
+  - 0021 makes Back, Escape and the close button honour `setCancelable(false)`, closes the top dialog first, and frees a dialog's window once the `Dialog` is collected.
+  - 0022 makes `unregisterNetworkCallback()` work and delivers network events on the handler the app passed.
+  - 0023 makes `AdapterView` save and restore only its own state, as on Android. List rows share view IDs.
 - `patches/art_standalone/` applies on top of `art_standalone` master (`381138f5`).
   - 0001 resumes wolfSSL TLS sessions on a copy of the cached session, keeps its own duplicate of the native session, and never frees a session while a read or write on it is running. Parallel cover and HLS segment downloads from one host shared a session object and crashed in native wolfSSL.
   - 0002 moves the signal that wakes threads blocked on a closed socket from `SIGRTMIN + 2` to `SIGRTMAX - 2`. musl reserves signal 34, so the handler was never installed and the first such close killed the process.
+  - 0003 closes the socket and frees the TLS session even when the TLS shutdown times out. A read waiting on a socket that another thread closed now wakes within a second, and the wait works for descriptors above 1023. Getters can no longer use a session that another thread is freeing, and the session cache keeps the newest ticket for each host.
 - `tools/dexgap.py` lists the `android.*` classes, methods and fields an APK uses that ATL's `api-impl.jar` lacks.
 - `tools/genstubs.py` writes Java stubs for those gaps into ATL's source tree, using `android.jar` (platform 35) for exact signatures.
 - `tools/postgen.py` holds hand fixes that must run after `genstubs.py`.
@@ -69,7 +75,7 @@ The welcome screen opens in its own small window.
 
 With `ATL_MEDIA_CMD_FILE=/some/file` set, ATL polls that file every 300 ms, runs the one command it holds and deletes it. Set `PIPEWIRE_NODE` to a null sink to test without sound.
 
-- `play`, `pause`, `stop`, `next`, `prev`, `custom <action>` go to the active media session.
+- `play`, `pause`, `stop`, `next`, `prev`, `seek <ms>`, `custom <action>` go to the active media session.
 - `playid <store id>` and `playsearch <text>` call `onPlayFromMediaId()` and `onPlayFromSearch()`. Apple Music queues the song paused, so send `play` a few seconds later.
 - `stacks` writes all Java thread stacks to `<file>.stacks`.
 - `dumpf <thread> <field.path> [depth|.method]` walks fields from the handler of the first message queued on a `HandlerThread` and dumps the object, or calls a no-argument method on it. `dumpf ExoPlayerImplInternal renderers.0.audioCodec.a .state` reads Apple's decoder state. While audio plays, the player thread is busy and its queue is empty, so start at a live object instead: `dumpf class:com.apple.android.music.playback.renderer.SVAudioRendererV2#0 . 1` dumps the first live renderer (`#1` the second).

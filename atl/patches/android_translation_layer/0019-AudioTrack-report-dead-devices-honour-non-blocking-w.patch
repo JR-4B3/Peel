@@ -1,0 +1,662 @@
+From 8b4c2496d1690ff5ec0883867d4638af6f7c4480 Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Fri, 4 Dec 2026 00:27:47 +0100
+Subject: [PATCH 19/23] AudioTrack: report dead devices, honour non-blocking
+ writes, never close a PCM in use
+
+- release() could close the ALSA handle while another thread was inside a
+  write or position query with it. Writes, play, pause and position queries
+  now count themselves in, and release() closes the PCM only when the last
+  one leaves.
+- Opening and configuring ALSA checked nothing. A device that refused the
+  rate, format or channels left a half-configured handle behind. Now the
+  handle is published only when every step succeeds.
+- A write to a device that is gone returned 0 frames, so ExoPlayer retried
+  the same buffer forever. It now returns ERROR_DEAD_OBJECT after a failed
+  recovery, and ExoPlayer builds a new track. Underruns, suspends and
+  interrupts are recovered as before.
+- write(..., WRITE_NON_BLOCKING) blocked. It now writes only what fits in
+  the ALSA buffer and may return 0.
+- play() registered a new ALSA async handler with fresh global references on
+  every call, including each resume, and nothing freed them. It now registers
+  one per PCM, only for a position listener, and release() frees it.
+- getMinBufferSize() used an invalid handle when no device could be opened.
+  It now answers with 100 ms.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../audio/android_media_AudioTrack.c          | 171 +++++++++++-------
+ src/api-impl-jni/audio/audio.c                |  19 +-
+ src/api-impl-jni/audio/audio.h                |   3 +-
+ .../android_media_AudioTrack.h                |  24 ++-
+ src/api-impl/android/media/AudioTrack.java    | 110 ++++++++---
+ 5 files changed, 224 insertions(+), 103 deletions(-)
+
+diff --git a/src/api-impl-jni/audio/android_media_AudioTrack.c b/src/api-impl-jni/audio/android_media_AudioTrack.c
+index 2108800e..5c82bc63 100644
+--- a/src/api-impl-jni/audio/android_media_AudioTrack.c
++++ b/src/api-impl-jni/audio/android_media_AudioTrack.c
+@@ -51,16 +51,25 @@ JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1open(JNIEnv *env, j
+ 
+ 	int ret;
+ 
+-	/* Open the PCM device in playback mode */
++	/* On failure pcm_handle stays 0, and writes report ERROR_DEAD_OBJECT so the app can
++	 * create a new track. */
+ 	ret = snd_pcm_open(&pcm_handle, PCM_DEVICE, SND_PCM_STREAM_PLAYBACK, 0);
+-	if (ret < 0)
++	if (ret < 0) {
+ 		printf("ERROR: Can't open \"%s\" PCM device. %s\n", PCM_DEVICE, snd_strerror(ret));
++		return;
++	}
+ 
+ 	snd_pcm_format_t format = helper_alsa_format(audioFormat);
++	if (format == SND_PCM_FORMAT_UNKNOWN) {
++		snd_pcm_close(pcm_handle);
++		return;
++	}
+ 	int sample_bytes = snd_pcm_format_physical_width(format) / 8;
+ 
+ 	snd_pcm_hw_params_alloca(&params);
+-	helper_hw_params_init(pcm_handle, params, rate, channel_config, format, &channels);
++	ret = helper_hw_params_init(pcm_handle, params, rate, channel_config, format, &channels);
++	if (ret < 0)
++		goto fail;
+ 
+ 	/*--↓*/
+ 	snd_pcm_uframes_t buffer_size_as_uframes_t = buffer_size / channels / sample_bytes;
+@@ -74,29 +83,29 @@ JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1open(JNIEnv *env, j
+ 
+ 	/* Write parameters */
+ 	ret = snd_pcm_hw_params(pcm_handle, params);
+-	if (ret < 0)
++	if (ret < 0) {
+ 		printf("ERROR: Can't set harware parameters. %s\n", snd_strerror(ret));
+-
+-	//snd_pcm_hw_params_free (hw_params);
++		goto fail;
++	}
+ 
+ 	/*--↓*/
+ 	snd_pcm_uframes_t period_size;
+ 
+ 	ret = snd_pcm_hw_params_get_period_size(params, &period_size, 0);
+-	if (ret < 0)
++	if (ret < 0 || period_size == 0) {
+ 		printf("Error calling snd_pcm_hw_params_get_period_size: %s\n", snd_strerror(ret));
++		goto fail;
++	}
+ 
+ 	snd_pcm_sw_params_t *sw_params;
+ 
+-	snd_pcm_sw_params_malloc(&sw_params);
++	snd_pcm_sw_params_alloca(&sw_params);
+ 	snd_pcm_sw_params_current(pcm_handle, sw_params);
+ 
+ 	snd_pcm_sw_params_set_start_threshold(pcm_handle, sw_params, (buffer_size_as_uframes_t / period_size) * period_size);
+ 	snd_pcm_sw_params_set_avail_min(pcm_handle, sw_params, period_size);
+ 
+ 	snd_pcm_sw_params(pcm_handle, sw_params);
+-
+-	//snd_pcm_sw_params_free (sw_params);
+ 	/*--↑*/
+ 
+ 	/* Resume information */
+@@ -121,6 +130,11 @@ JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1open(JNIEnv *env, j
+ 	_SET_LONG_FIELD(this, "pcm_handle", _INTPTR(pcm_handle));
+ 	_SET_INT_FIELD(this, "channels", channels_out);
+ 	_SET_INT_FIELD(this, "period_time", period_time);
++	return;
++
++fail:
++	printf("AudioTrack: can't open ALSA for %d Hz, encoding %d: %s\n", rate, audioFormat, snd_strerror(ret));
++	snd_pcm_close(pcm_handle);
+ }
+ 
+ JNIEXPORT jint JNICALL Java_android_media_AudioTrack_getMinBufferSize(JNIEnv *env, jclass this_class, jint sampleRateInHz, jint channelConfig, jint audioFormat)
+@@ -131,30 +145,27 @@ JNIEXPORT jint JNICALL Java_android_media_AudioTrack_getMinBufferSize(JNIEnv *en
+ 	int ret;
+ 	unsigned int num_channels;
+ 
+-	ret = snd_pcm_open(&pcm_handle, PCM_DEVICE, SND_PCM_STREAM_PLAYBACK, 0);
+-	if (ret < 0)
+-		printf("Error calling snd_pcm_open: %s\n", snd_strerror(ret));
+-
+ 	snd_pcm_format_t format = helper_alsa_format(audioFormat);
+-	if (format == SND_PCM_FORMAT_UNKNOWN) {
+-		snd_pcm_close(pcm_handle);
++	if (format == SND_PCM_FORMAT_UNKNOWN)
+ 		return -2; /* AudioTrack.ERROR_BAD_VALUE */
+-	}
+ 	int sample_bytes = snd_pcm_format_physical_width(format) / 8;
+ 
+-	snd_pcm_hw_params_alloca(&params);
+-	helper_hw_params_init(pcm_handle, params, sampleRateInHz, channelConfig, format, &num_channels);
+-
+-	ret = snd_pcm_hw_params(pcm_handle, params);
+-	if (ret < 0)
+-		printf("Error calling snd_pcm_hw_params: %s\n", snd_strerror(ret));
++	ret = snd_pcm_open(&pcm_handle, PCM_DEVICE, SND_PCM_STREAM_PLAYBACK, 0);
++	if (ret < 0) {
++		printf("Error calling snd_pcm_open: %s\n", snd_strerror(ret));
++		pcm_handle = NULL;
++	}
+ 
+-	ret = snd_pcm_hw_params_get_period_size(params, &frames, 0);
+-	if (ret < 0)
+-		printf("Error calling snd_pcm_hw_params_get_period_size: %s\n", snd_strerror(ret));
++	snd_pcm_hw_params_alloca(&params);
++	if (!pcm_handle || helper_hw_params_init(pcm_handle, params, sampleRateInHz, channelConfig, format, &num_channels) < 0 ||
++	    snd_pcm_hw_params(pcm_handle, params) < 0 || snd_pcm_hw_params_get_period_size(params, &frames, 0) < 0) {
++		/* no usable device right now: answer with 100 ms, the track reports the error when it opens */
++		num_channels = channelConfig == 2 ? 1 : channelConfig == 3 || channelConfig == 12 ? 2 : channelConfig >= 4 ? __builtin_popcount(channelConfig) : 1;
++		frames = sampleRateInHz / 10;
++	}
+ 
+-	// TODO: snd_pcm_hw_params_free(params) causes segfault, is it not supposed to be called?
+-	snd_pcm_close(pcm_handle);
++	if (pcm_handle)
++		snd_pcm_close(pcm_handle);
+ 
+ 	_SET_STATIC_INT_FIELD(this_class, "frames", frames);
+ 	if ((*env)->ExceptionCheck(env))
+@@ -165,6 +176,7 @@ JNIEXPORT jint JNICALL Java_android_media_AudioTrack_getMinBufferSize(JNIEnv *en
+ }
+ 
+ struct jni_callback_data {
++	snd_async_handler_t *handler;
+ 	JavaVM *jvm;
+ 	jobject this;
+ 	jclass this_class;
+@@ -205,29 +217,28 @@ void periodic_update_callback(snd_async_handler_t *pcm_callback)
+ 
+ JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1play(JNIEnv *env, jobject this)
+ {
+-	jint period_time = _GET_INT_FIELD(this, "period_time");
+-
+-	// FIXME - this callback should probably be set up elsewhere
+-
+-	JavaVM *jvm;
+-	(*env)->GetJavaVM(env, &jvm);
+-
+-	struct jni_callback_data *callback_data = malloc(sizeof(struct jni_callback_data));
+-	callback_data->jvm = jvm;
+-	callback_data->this = _REF(this);
+-	callback_data->this_class = _REF(_CLASS(this));
+-	callback_data->listener = _REF(_GET_OBJ_FIELD(this, "periodic_update_listener", "Landroid/media/AudioTrack$OnPlaybackPositionUpdateListener;"));
+-	callback_data->period_time = period_time;
+-
+-	// microseconds to milliseconds
+-	//g_timeout_add (period_time / 1000, G_SOURCE_FUNC(helper_loop), callback_data);
+-
+-	/*--↓*/
+ 	snd_pcm_t *pcm_handle = _PTR(_GET_LONG_FIELD(this, "pcm_handle"));
++	jobject listener = _GET_OBJ_FIELD(this, "periodic_update_listener", "Landroid/media/AudioTrack$OnPlaybackPositionUpdateListener;");
++
++	/* Position notifications need an async handler. Register it once per PCM and only when
++	 * there is a listener. native_release frees it. */
++	if (listener && !_GET_LONG_FIELD(this, "callback_data")) {
++		struct jni_callback_data *callback_data = malloc(sizeof(struct jni_callback_data));
++		(*env)->GetJavaVM(env, &callback_data->jvm);
++		callback_data->this = _REF(this);
++		callback_data->this_class = _REF(_CLASS(this));
++		callback_data->listener = _REF(listener);
++		callback_data->period_time = _GET_INT_FIELD(this, "period_time");
++		if (snd_async_add_pcm_handler(&callback_data->handler, pcm_handle, periodic_update_callback, callback_data) < 0) {
++			_UNREF(callback_data->this);
++			_UNREF(callback_data->this_class);
++			_UNREF(callback_data->listener);
++			free(callback_data);
++		} else {
++			_SET_LONG_FIELD(this, "callback_data", _INTPTR(callback_data));
++		}
++	}
+ 
+-	snd_async_handler_t *pcm_callback;
+-
+-	snd_async_add_pcm_handler(&pcm_callback, pcm_handle, periodic_update_callback, callback_data);
+ 	snd_pcm_start(pcm_handle);
+ 	snd_pcm_pause(pcm_handle, FALSE);
+ 	/*--↑*/
+@@ -268,12 +279,30 @@ static void scale_samples(void *buf, int samples, snd_pcm_format_t format, float
+ 	}
+ }
+ 
+-/* returns frames written, or -3 (AudioTrack.ERROR_INVALID_OPERATION) after release() */
+-static int write_frames(snd_pcm_t *pcm_handle, const void *buffer, int frames_to_write, int channels, int encoding, float volume)
++#define ERROR_INVALID_OPERATION -3
++#define ERROR_DEAD_OBJECT -6
++
++/* Returns frames written, ERROR_INVALID_OPERATION without a PCM, or ERROR_DEAD_OBJECT when the
++ * device is gone, so the app creates a new track instead of retrying the same write forever.
++ * A non-blocking write only writes what fits and may return 0. */
++static int write_frames(snd_pcm_t *pcm_handle, const void *buffer, int frames_to_write, int channels, int encoding, float volume, jboolean blocking)
+ {
+ 	void *scaled = NULL;
+ 	if (!pcm_handle)
+-		return -3;
++		return ERROR_INVALID_OPERATION;
++	if (!blocking) {
++		snd_pcm_sframes_t avail = snd_pcm_avail_update(pcm_handle);
++		if (avail < 0 && snd_pcm_recover(pcm_handle, avail, 1) == 0)
++			avail = snd_pcm_avail_update(pcm_handle);
++		if (avail < 0) {
++			printf("ERROR. PCM device unavailable. %s\n", snd_strerror(avail));
++			return ERROR_DEAD_OBJECT;
++		}
++		if (avail < frames_to_write)
++			frames_to_write = avail;
++		if (frames_to_write == 0)
++			return 0;
++	}
+ 	if (volume != 1.f && frames_to_write > 0 && channels > 0) {
+ 		/* scale a copy: the samples belong to the caller. At unity the samples pass untouched. */
+ 		snd_pcm_format_t format = helper_alsa_format(encoding);
+@@ -286,48 +315,53 @@ static int write_frames(snd_pcm_t *pcm_handle, const void *buffer, int frames_to
+ 		}
+ 	}
+ 	snd_pcm_sframes_t frames_written = snd_pcm_writei(pcm_handle, buffer, frames_to_write);
+-	if (frames_written == -EPIPE) {
+-		printf("XRUN.\n");
+-		snd_pcm_recover(pcm_handle, frames_written, 0);
+-		frames_written = snd_pcm_writei(pcm_handle, buffer, frames_to_write);
+-		snd_pcm_start(pcm_handle);
++	if (frames_written < 0 && frames_written != -EAGAIN) {
++		/* underrun (-EPIPE), suspend (-ESTRPIPE) and interrupt (-EINTR) can be recovered */
++		if (frames_written == -EPIPE)
++			printf("XRUN.\n");
++		if (snd_pcm_recover(pcm_handle, frames_written, 1) == 0) {
++			frames_written = snd_pcm_writei(pcm_handle, buffer, frames_to_write);
++			snd_pcm_start(pcm_handle);
++		}
+ 	}
++	if (frames_written == -EAGAIN)
++		frames_written = 0;
+ 	if (frames_written < 0) {
+ 		printf("ERROR. Can't write to PCM device. %s\n", snd_strerror(frames_written));
+-		frames_written = 0;
++		frames_written = ERROR_DEAD_OBJECT;
+ 	}
+ 	free(scaled);
+ 	return frames_written;
+ }
+ 
+-JNIEXPORT jint JNICALL Java_android_media_AudioTrack_native_1write___3BIIF(JNIEnv *env, jobject this, jbyteArray audio_data, jint offset_in_bytes, jint frames_to_write, jfloat volume)
++JNIEXPORT jint JNICALL Java_android_media_AudioTrack_native_1write___3BIIFZ(JNIEnv *env, jobject this, jbyteArray audio_data, jint offset_in_bytes, jint frames_to_write, jfloat volume, jboolean blocking)
+ {
+ 	snd_pcm_t *pcm_handle = _PTR(_GET_LONG_FIELD(this, "pcm_handle"));
+ 
+ 	jbyte *buffer = _GET_BYTE_ARRAY_ELEMENTS(audio_data);
+-	snd_pcm_sframes_t frames_written = write_frames(pcm_handle, buffer + offset_in_bytes, frames_to_write, _GET_INT_FIELD(this, "channels"), _GET_INT_FIELD(this, "audioFormat"), volume);
++	snd_pcm_sframes_t frames_written = write_frames(pcm_handle, buffer + offset_in_bytes, frames_to_write, _GET_INT_FIELD(this, "channels"), _GET_INT_FIELD(this, "audioFormat"), volume, blocking);
+ 	_RELEASE_BYTE_ARRAY_ELEMENTS(audio_data, buffer);
+ 
+ 	return frames_written;
+ }
+ 
+-JNIEXPORT jint JNICALL Java_android_media_AudioTrack_native_1write___3SIIF(JNIEnv *env, jobject this, jshortArray audio_data, jint offset_in_shorts, jint frames_to_write, jfloat volume)
++JNIEXPORT jint JNICALL Java_android_media_AudioTrack_native_1write___3SIIFZ(JNIEnv *env, jobject this, jshortArray audio_data, jint offset_in_shorts, jint frames_to_write, jfloat volume, jboolean blocking)
+ {
+ 	snd_pcm_t *pcm_handle = _PTR(_GET_LONG_FIELD(this, "pcm_handle"));
+ 
+ 	jshort *buffer = (*env)->GetShortArrayElements(env, audio_data, NULL);
+-	snd_pcm_sframes_t frames_written = write_frames(pcm_handle, buffer + offset_in_shorts, frames_to_write, _GET_INT_FIELD(this, "channels"), _GET_INT_FIELD(this, "audioFormat"), volume);
++	snd_pcm_sframes_t frames_written = write_frames(pcm_handle, buffer + offset_in_shorts, frames_to_write, _GET_INT_FIELD(this, "channels"), _GET_INT_FIELD(this, "audioFormat"), volume, blocking);
+ 	(*env)->ReleaseShortArrayElements(env, audio_data, buffer, JNI_ABORT);
+ 
+ 	return frames_written;
+ }
+ 
+-JNIEXPORT jint JNICALL Java_android_media_AudioTrack_native_1write___3FIIF(JNIEnv *env, jobject this, jfloatArray audio_data, jint offset_in_floats, jint frames_to_write, jfloat volume)
++JNIEXPORT jint JNICALL Java_android_media_AudioTrack_native_1write___3FIIFZ(JNIEnv *env, jobject this, jfloatArray audio_data, jint offset_in_floats, jint frames_to_write, jfloat volume, jboolean blocking)
+ {
+ 	snd_pcm_t *pcm_handle = _PTR(_GET_LONG_FIELD(this, "pcm_handle"));
+ 
+ 	jfloat *buffer = (*env)->GetFloatArrayElements(env, audio_data, NULL);
+-	snd_pcm_sframes_t frames_written = write_frames(pcm_handle, buffer + offset_in_floats, frames_to_write, _GET_INT_FIELD(this, "channels"), _GET_INT_FIELD(this, "audioFormat"), volume);
++	snd_pcm_sframes_t frames_written = write_frames(pcm_handle, buffer + offset_in_floats, frames_to_write, _GET_INT_FIELD(this, "channels"), _GET_INT_FIELD(this, "audioFormat"), volume, blocking);
+ 	(*env)->ReleaseFloatArrayElements(env, audio_data, buffer, JNI_ABORT);
+ 
+ 	return frames_written;
+@@ -343,7 +377,16 @@ JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1pause(JNIEnv *env,
+ JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1release(JNIEnv *env, jobject this)
+ {
+ 	snd_pcm_t *pcm_handle = _PTR(_GET_LONG_FIELD(this, "pcm_handle"));
++	struct jni_callback_data *callback_data = _PTR(_GET_LONG_FIELD(this, "callback_data"));
+ 	_SET_LONG_FIELD(this, "pcm_handle", 0);
++	_SET_LONG_FIELD(this, "callback_data", 0);
++	if (callback_data) {
++		snd_async_del_handler(callback_data->handler);
++		_UNREF(callback_data->this);
++		_UNREF(callback_data->this_class);
++		_UNREF(callback_data->listener);
++		free(callback_data);
++	}
+ 	if (pcm_handle)
+ 		snd_pcm_close(pcm_handle);
+ }
+diff --git a/src/api-impl-jni/audio/audio.c b/src/api-impl-jni/audio/audio.c
+index 149e5052..62d577c1 100644
+--- a/src/api-impl-jni/audio/audio.c
++++ b/src/api-impl-jni/audio/audio.c
+@@ -22,7 +22,7 @@ snd_pcm_format_t helper_alsa_format(int encoding)
+ 	}
+ }
+ 
+-void helper_hw_params_init(snd_pcm_t *pcm_handle, snd_pcm_hw_params_t *params, unsigned int rate, int channel_config, snd_pcm_format_t format, unsigned int *channels)
++int helper_hw_params_init(snd_pcm_t *pcm_handle, snd_pcm_hw_params_t *params, unsigned int rate, int channel_config, snd_pcm_format_t format, unsigned int *channels)
+ {
+ 	int ret;
+ 
+@@ -42,18 +42,27 @@ void helper_hw_params_init(snd_pcm_t *pcm_handle, snd_pcm_hw_params_t *params, u
+ 	snd_pcm_hw_params_any(pcm_handle, params);
+ 
+ 	ret = snd_pcm_hw_params_set_access(pcm_handle, params, SND_PCM_ACCESS_RW_INTERLEAVED);
+-	if (ret < 0)
++	if (ret < 0) {
+ 		printf("ERROR: Can't set interleaved mode. %s\n", snd_strerror(ret));
++		return ret;
++	}
+ 
+ 	ret = snd_pcm_hw_params_set_format(pcm_handle, params, format);
+-	if (ret < 0)
++	if (ret < 0) {
+ 		printf("ERROR: Can't set format. %s\n", snd_strerror(ret));
++		return ret;
++	}
+ 
+ 	ret = snd_pcm_hw_params_set_channels(pcm_handle, params, *channels);
+-	if (ret < 0)
++	if (ret < 0) {
+ 		printf("ERROR: Can't set channels number. %s\n", snd_strerror(ret));
++		return ret;
++	}
+ 
+ 	ret = snd_pcm_hw_params_set_rate_near(pcm_handle, params, &rate, 0);
+-	if (ret < 0)
++	if (ret < 0) {
+ 		printf("ERROR: Can't set rate. %s\n", snd_strerror(ret));
++		return ret;
++	}
++	return 0;
+ }
+diff --git a/src/api-impl-jni/audio/audio.h b/src/api-impl-jni/audio/audio.h
+index fe6aaa14..f2feb8b1 100644
+--- a/src/api-impl-jni/audio/audio.h
++++ b/src/api-impl-jni/audio/audio.h
+@@ -13,4 +13,5 @@
+ /* ALSA format for an Android PCM encoding, SND_PCM_FORMAT_UNKNOWN if not PCM */
+ snd_pcm_format_t helper_alsa_format(int encoding);
+ 
+-void helper_hw_params_init(snd_pcm_t *pcm_handle, snd_pcm_hw_params_t *params, unsigned int rate, int channel_config, snd_pcm_format_t format, unsigned int *channels);
++/* returns 0, or the first ALSA error for a setting the device cannot take */
++int helper_hw_params_init(snd_pcm_t *pcm_handle, snd_pcm_hw_params_t *params, unsigned int rate, int channel_config, snd_pcm_format_t format, unsigned int *channels);
+diff --git a/src/api-impl-jni/generated_headers/android_media_AudioTrack.h b/src/api-impl-jni/generated_headers/android_media_AudioTrack.h
+index 91469fe7..b4ae5a71 100644
+--- a/src/api-impl-jni/generated_headers/android_media_AudioTrack.h
++++ b/src/api-impl-jni/generated_headers/android_media_AudioTrack.h
+@@ -11,6 +11,12 @@ extern "C" {
+ #define android_media_AudioTrack_ERROR_BAD_VALUE -2L
+ #undef android_media_AudioTrack_ERROR_INVALID_OPERATION
+ #define android_media_AudioTrack_ERROR_INVALID_OPERATION -3L
++#undef android_media_AudioTrack_ERROR_DEAD_OBJECT
++#define android_media_AudioTrack_ERROR_DEAD_OBJECT -6L
++#undef android_media_AudioTrack_WRITE_BLOCKING
++#define android_media_AudioTrack_WRITE_BLOCKING 0L
++#undef android_media_AudioTrack_WRITE_NON_BLOCKING
++#define android_media_AudioTrack_WRITE_NON_BLOCKING 1L
+ #undef android_media_AudioTrack_PLAYSTATE_STOPPED
+ #define android_media_AudioTrack_PLAYSTATE_STOPPED 1L
+ #undef android_media_AudioTrack_PLAYSTATE_PAUSED
+@@ -60,26 +66,26 @@ JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1pause
+ /*
+  * Class:     android_media_AudioTrack
+  * Method:    native_write
+- * Signature: ([BIIF)I
++ * Signature: ([BIIFZ)I
+  */
+-JNIEXPORT jint JNICALL Java_android_media_AudioTrack_native_1write___3BIIF
+-  (JNIEnv *, jobject, jbyteArray, jint, jint, jfloat);
++JNIEXPORT jint JNICALL Java_android_media_AudioTrack_native_1write___3BIIFZ
++  (JNIEnv *, jobject, jbyteArray, jint, jint, jfloat, jboolean);
+ 
+ /*
+  * Class:     android_media_AudioTrack
+  * Method:    native_write
+- * Signature: ([SIIF)I
++ * Signature: ([SIIFZ)I
+  */
+-JNIEXPORT jint JNICALL Java_android_media_AudioTrack_native_1write___3SIIF
+-  (JNIEnv *, jobject, jshortArray, jint, jint, jfloat);
++JNIEXPORT jint JNICALL Java_android_media_AudioTrack_native_1write___3SIIFZ
++  (JNIEnv *, jobject, jshortArray, jint, jint, jfloat, jboolean);
+ 
+ /*
+  * Class:     android_media_AudioTrack
+  * Method:    native_write
+- * Signature: ([FIIF)I
++ * Signature: ([FIIFZ)I
+  */
+-JNIEXPORT jint JNICALL Java_android_media_AudioTrack_native_1write___3FIIF
+-  (JNIEnv *, jobject, jfloatArray, jint, jint, jfloat);
++JNIEXPORT jint JNICALL Java_android_media_AudioTrack_native_1write___3FIIFZ
++  (JNIEnv *, jobject, jfloatArray, jint, jint, jfloat, jboolean);
+ 
+ /*
+  * Class:     android_media_AudioTrack
+diff --git a/src/api-impl/android/media/AudioTrack.java b/src/api-impl/android/media/AudioTrack.java
+index 814e2c70..aa9f0c6c 100644
+--- a/src/api-impl/android/media/AudioTrack.java
++++ b/src/api-impl/android/media/AudioTrack.java
+@@ -13,6 +13,10 @@ public class AudioTrack {
+ 
+ 	public static final int ERROR_BAD_VALUE = -2; // basically EINVAL
+ 	public static final int ERROR_INVALID_OPERATION = -3;
++	public static final int ERROR_DEAD_OBJECT = -6;
++
++	public static final int WRITE_BLOCKING = 0;
++	public static final int WRITE_NON_BLOCKING = 1;
+ 
+ 	public static final int PLAYSTATE_STOPPED = 1;
+ 	public static final int PLAYSTATE_PAUSED = 2;
+@@ -31,8 +35,10 @@ public class AudioTrack {
+ 
+ 	// for native code's use
+ 	long pcm_handle;
++	long callback_data;
+ 	private boolean opened;
+ 	private boolean released;
++	private int inFlight; // native calls using pcm_handle right now
+ 	int channels;
+ 	int period_time;
+ 	private int frameSize; // bytes per frame, from the encoding and the channel count
+@@ -110,23 +116,42 @@ public class AudioTrack {
+ 		return this.frames;
+ 	}
+ 
+-	/* opens the ALSA device on first use, see native_constructor; false after release() */
+-	private synchronized boolean ensureOpen() {
++	/* Opens the ALSA device on first use (see native_constructor) and holds it for one native
++	 * call, so release() on another thread cannot close it in the middle of that call. Returns 0,
++	 * ERROR_INVALID_OPERATION after release(), or ERROR_DEAD_OBJECT if ALSA could not be opened. */
++	private synchronized int enter() {
+ 		if (released)
+-			return false;
++			return ERROR_INVALID_OPERATION;
+ 		if (!opened) {
+ 			native_open();
+ 			opened = true;
+ 		}
+-		return true;
++		if (pcm_handle == 0)
++			return ERROR_DEAD_OBJECT;
++		inFlight++;
++		return 0;
++	}
++
++	private synchronized void leave() {
++		if (--inFlight == 0 && released)
++			native_release();
+ 	}
+ 
+ 	public void play() {
+ 		System.out.println("calling AudioTrack.play()\n");
+-		if (!ensureOpen())
+-			throw new IllegalStateException("play() called on a released AudioTrack");
++		synchronized (this) {
++			if (released)
++				throw new IllegalStateException("play() called on a released AudioTrack");
++		}
+ 		playbackState = PLAYSTATE_PLAYING;
+-		native_play();
++		/* if ALSA failed to open, the next write reports ERROR_DEAD_OBJECT */
++		if (enter() == 0) {
++			try {
++				native_play();
++			} finally {
++				leave();
++			}
++		}
+ 	}
+ 
+ 	public void stop() {
+@@ -141,9 +166,13 @@ public class AudioTrack {
+ 	public void release() {
+ 		System.out.println("calling AudioTrack.release()\n");
+ 		synchronized (this) {
++			if (released)
++				return;
+ 			released = true;
++			/* otherwise the last call still using the device closes it */
++			if (inFlight == 0)
++				native_release();
+ 		}
+-		native_release();
+ 	}
+ 
+ 	public int getState() {
+@@ -151,6 +180,10 @@ public class AudioTrack {
+ 	}
+ 
+ 	public int write(byte[] audioData, int offsetInBytes, int sizeInBytes) {
++		return write(audioData, offsetInBytes, sizeInBytes, WRITE_BLOCKING);
++	}
++
++	public int write(byte[] audioData, int offsetInBytes, int sizeInBytes, int writeMode) {
+ 		/* sanity check the parameters before calling native_write */
+ 		if ((audioData == null)
+ 		    || (offsetInBytes < 0) || (sizeInBytes < 0)
+@@ -160,9 +193,14 @@ public class AudioTrack {
+ 		}
+ 
+ 		int framesToWrite = sizeInBytes / frameSize;
+-		if (!ensureOpen())
+-			return ERROR_INVALID_OPERATION;
+-		int ret = native_write(audioData, offsetInBytes, framesToWrite, volume);
++		int ret = enter();
++		if (ret != 0)
++			return ret;
++		try {
++			ret = native_write(audioData, offsetInBytes, framesToWrite, volume, writeMode == WRITE_BLOCKING);
++		} finally {
++			leave();
++		}
+ 		if (ret < 0)
+ 			return ret;
+ 		playbackHeadPosition += ret;
+@@ -176,13 +214,13 @@ public class AudioTrack {
+ 			return ERROR_BAD_VALUE;
+ 		int ret;
+ 		if (audioData.hasArray()) {
+-			ret = write(audioData.array(), audioData.arrayOffset() + audioData.position(), sizeInBytes);
++			ret = write(audioData.array(), audioData.arrayOffset() + audioData.position(), sizeInBytes, writeMode);
+ 		} else {
+ 			if (direct_copy == null || direct_copy.length < sizeInBytes)
+ 				direct_copy = new byte[sizeInBytes];
+ 			ByteBuffer view = audioData.duplicate();
+ 			view.get(direct_copy, 0, sizeInBytes);
+-			ret = write(direct_copy, 0, sizeInBytes);
++			ret = write(direct_copy, 0, sizeInBytes, writeMode);
+ 		}
+ 		if (ret > 0)
+ 			audioData.position(audioData.position() + ret);
+@@ -201,9 +239,14 @@ public class AudioTrack {
+ 			return ERROR_INVALID_OPERATION;
+ 
+ 		int framesToWrite = sizeInShorts / channels;
+-		if (!ensureOpen())
+-			return ERROR_INVALID_OPERATION;
+-		int ret = native_write(audioData, offsetInShorts, framesToWrite, volume);
++		int ret = enter();
++		if (ret != 0)
++			return ret;
++		try {
++			ret = native_write(audioData, offsetInShorts, framesToWrite, volume, true);
++		} finally {
++			leave();
++		}
+ 		if (ret < 0)
+ 			return ret;
+ 		playbackHeadPosition += ret;
+@@ -221,9 +264,14 @@ public class AudioTrack {
+ 			return ERROR_INVALID_OPERATION;
+ 
+ 		int framesToWrite = sizeInFloats / channels;
+-		if (!ensureOpen())
+-			return ERROR_INVALID_OPERATION;
+-		int ret = native_write(audioData, offsetInFloats, framesToWrite, volume);
++		int ret = enter();
++		if (ret != 0)
++			return ret;
++		try {
++			ret = native_write(audioData, offsetInFloats, framesToWrite, volume, writeMode == WRITE_BLOCKING);
++		} finally {
++			leave();
++		}
+ 		if (ret < 0)
+ 			return ret;
+ 		playbackHeadPosition += ret;
+@@ -258,11 +306,25 @@ public class AudioTrack {
+ 	public void pause() {
+ 		System.out.println("calling AudioTrack.pause()\n");
+ 		playbackState = PLAYSTATE_PAUSED;
+-		native_pause();
++		if (enter() == 0) {
++			try {
++				native_pause();
++			} finally {
++				leave();
++			}
++		}
+ 	}
+ 
+ 	public int getPlaybackHeadPosition() {
+-		return playbackHeadPosition - native_getPlaybackHeadPosition();
++		int delay = 0;
++		if (enter() == 0) {
++			try {
++				delay = native_getPlaybackHeadPosition();
++			} finally {
++				leave();
++			}
++		}
++		return playbackHeadPosition - delay;
+ 	}
+ 
+ 	public int setVolume(float volume) {
+@@ -277,9 +339,9 @@ public class AudioTrack {
+ 	private native int native_getPlaybackHeadPosition();
+ 	public native void native_play();
+ 	public native void native_pause();
+-	private native int native_write(byte[] audioData, int offsetInBytes, int framesToWrite, float volume);
+-	private native int native_write(short[] audioData, int offsetInShorts, int framesToWrite, float volume);
+-	private native int native_write(float[] audioData, int offsetInFloats, int framesToWrite, float volume);
++	private native int native_write(byte[] audioData, int offsetInBytes, int framesToWrite, float volume, boolean blocking);
++	private native int native_write(short[] audioData, int offsetInShorts, int framesToWrite, float volume, boolean blocking);
++	private native int native_write(float[] audioData, int offsetInFloats, int framesToWrite, float volume, boolean blocking);
+ 	public native void native_release();
+ 	private native void native_open();
+ 
+-- 
+2.56.1
+

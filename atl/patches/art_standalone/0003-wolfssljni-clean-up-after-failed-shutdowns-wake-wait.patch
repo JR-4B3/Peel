@@ -1,0 +1,1843 @@
+From d569a577947cff08da29982325906d0ad7e0b160 Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Fri, 4 Dec 2026 00:27:29 +0100
+Subject: [PATCH] wolfssljni: clean up after failed shutdowns, wake waits on
+ closed sockets
+
+- close() skipped freeSSL() and the socket close when the TLS shutdown
+  threw, for example on a timeout, and a second close() then returned
+  early. Both now run in finally blocks.
+- A read or handshake waited in select() on the socket descriptor, and
+  closing the Java socket from another thread did not wake it. The wait
+  now uses poll() in slices of at most a second and fails once the
+  descriptor was closed or names another file. poll() also works for
+  descriptors at FD_SETSIZE and above, where FD_SET wrote past the set.
+- Getters such as getVersion() and getPeerCertificate() checked "active"
+  and then used the native pointer without a lock, so a close on another
+  thread could free it in between. They now hold lifeLock, and
+  wolfSSL_free runs under the same lock. rehandshake() and
+  dtlsGotTimeout() do I/O and count themselves in like read and write.
+- Connections resume from a copy of the cached session, and addSession()
+  keeps the first entry for a host and port. The cache therefore kept the
+  first ticket even after it expired. A client connection that saves its
+  ticket on close now becomes the cached entry.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../native/com_wolfssl_WolfSSLSession.c       |  88 +-
+ .../src/java/com/wolfssl/WolfSSLSession.java  | 756 +++++++++++-------
+ .../provider/jsse/WolfSSLAuthStore.java       |  16 +
+ .../provider/jsse/WolfSSLEngineHelper.java    |   4 +
+ .../jsse/WolfSSLImplementSSLSession.java      |   5 +
+ .../wolfssl/provider/jsse/WolfSSLSocket.java  |  93 ++-
+ 6 files changed, 585 insertions(+), 377 deletions(-)
+
+diff --git a/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c b/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c
+index f1af180..c9109ec 100644
+--- a/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c
++++ b/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c
+@@ -22,6 +22,9 @@
+ #include <stdio.h>
+ #include <stdint.h>
+ #include <sys/time.h>
++#include <sys/stat.h>
++#include <poll.h>
++#include <errno.h>
+ 
+ #include <arpa/inet.h>
+ #include <wolfssl/options.h>
+@@ -560,57 +563,66 @@ enum {
+     WOLFJNI_ERROR_READY = -14
+ };
+ 
+-/* perform a select() call on underlying socket to wait for socket to be ready
+- * to read/write, or timeout. Note that we explicitly set the underlying
+- * socket descriptor to non-blocking so we can select() on it.
++/* Wait until the underlying socket is ready to read/write, or timeout. Note that we explicitly
++ * set the underlying socket descriptor to non-blocking so we can poll() on it.
+  *
+  * The Java socket timeout value representing no timeout is NULL, not 0 like
+  * C. We adjust for this when handling timeout_ms here. timeout_ms is in
+- * milliseconds. */
++ * milliseconds.
++ *
++ * Closing the Java socket from another thread does not wake a thread that waits here, so wait in
++ * slices of at most a second and fail once the descriptor was closed or now names another file.
++ * poll() rather than select() also works for descriptors at FD_SETSIZE and above. */
+ static int socketSelect(int sockfd, int timeout_ms, int rx)
+ {
+-    fd_set fds, errfds;
+-    fd_set* recvfds = NULL;
+-    fd_set* sendfds = NULL;
+-    int nfds = sockfd + 1;
++    struct pollfd pfd;
++    struct stat st0, st;
++    int waited = 0;
+     int result;
+-    struct timeval timeout;
+-
+-    timeout.tv_sec = timeout_ms / 1000;
+-    timeout.tv_usec = (timeout_ms % 1000) * 1000;
+ 
+-    FD_ZERO(&fds);
+-    FD_SET(sockfd, &fds);
+-    FD_ZERO(&errfds);
+-    FD_SET(sockfd, &errfds);
+-
+-    if (rx) {
+-        recvfds = &fds;
+-    } else {
+-        sendfds = &fds;
++    if (fstat(sockfd, &st0) != 0) {
++        return WOLFJNI_SELECT_FAIL;
+     }
+ 
+-    if (timeout_ms == 0) {
+-        result = select(nfds, recvfds, sendfds, &errfds, NULL);
+-    } else {
+-        result = select(nfds, recvfds, sendfds, &errfds, &timeout);
+-    }
++    for (;;) {
++        int slice = 1000;
++        if (timeout_ms > 0 && timeout_ms - waited < slice) {
++            slice = timeout_ms - waited;
++        }
+ 
+-    if (result == 0) {
+-        return WOLFJNI_TIMEOUT;
+-    } else if (result > 0) {
+-        if (FD_ISSET(sockfd, &fds)) {
+-            if (rx) {
+-                return WOLFJNI_RECV_READY;
+-            } else {
+-                return WOLFJNI_SEND_READY;
++        pfd.fd = sockfd;
++        pfd.events = (rx ? POLLIN : POLLOUT) | POLLPRI;
++        pfd.revents = 0;
++        result = poll(&pfd, 1, slice);
++
++        if (result > 0) {
++            if (pfd.revents & POLLNVAL) {
++                return WOLFJNI_SELECT_FAIL;
++            }
++            /* as with select(), a pending error or hangup counts as ready, and the
++             * following read or write reports it */
++            if (pfd.revents & ((rx ? POLLIN : POLLOUT) | POLLERR | POLLHUP)) {
++                return rx ? WOLFJNI_RECV_READY : WOLFJNI_SEND_READY;
+             }
+-        } else if (FD_ISSET(sockfd, &errfds)) {
+-            return WOLFJNI_ERROR_READY;
++            if (pfd.revents & POLLPRI) {
++                return WOLFJNI_ERROR_READY;
++            }
++            return WOLFJNI_SELECT_FAIL;
++        }
++        if (result < 0) {
++            /* a signal, such as the one that wakes threads blocked on a closed socket */
++            return WOLFJNI_SELECT_FAIL;
+         }
+-    }
+ 
+-    return WOLFJNI_SELECT_FAIL;
++        waited += slice;
++        if (timeout_ms > 0 && waited >= timeout_ms) {
++            return WOLFJNI_TIMEOUT;
++        }
++        if (fstat(sockfd, &st) != 0 || st.st_ino != st0.st_ino ||
++                st.st_dev != st0.st_dev) {
++            return WOLFJNI_SELECT_FAIL;
++        }
++    }
+ }
+ 
+ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_connect
+diff --git a/external/wolfssljni/src/java/com/wolfssl/WolfSSLSession.java b/external/wolfssljni/src/java/com/wolfssl/WolfSSLSession.java
+index cae6da6..2a69810 100644
+--- a/external/wolfssljni/src/java/com/wolfssl/WolfSSLSession.java
++++ b/external/wolfssljni/src/java/com/wolfssl/WolfSSLSession.java
+@@ -128,9 +128,9 @@ public class WolfSSLSession {
+                 ptrToFree = sslPtr;
+                 sslPtr = 0;
+             }
+-        }
+-        if (ptrToFree != 0) {
+-            freeSSL(ptrToFree);
++            if (ptrToFree != 0) {
++                freeSSL(ptrToFree);
++            }
+         }
+     }
+ 
+@@ -356,11 +356,13 @@ public class WolfSSLSession {
+      */
+     public int useCertificateFile(String file, int format)
+         throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return useCertificateFile(getSessionPtr(), file, format);
++            return useCertificateFile(getSessionPtr(), file, format);
++        }
+     }
+ 
+     /**
+@@ -390,11 +392,13 @@ public class WolfSSLSession {
+      */
+     public int usePrivateKeyFile(String file, int format)
+         throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return usePrivateKeyFile(getSessionPtr(), file, format);
++            return usePrivateKeyFile(getSessionPtr(), file, format);
++        }
+     }
+ 
+     /**
+@@ -419,11 +423,13 @@ public class WolfSSLSession {
+      */
+     public int useCertificateChainFile(String file)
+         throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return useCertificateChainFile(getSessionPtr(), file);
++            return useCertificateChainFile(getSessionPtr(), file);
++        }
+     }
+ 
+ 
+@@ -438,11 +444,13 @@ public class WolfSSLSession {
+      * @see    #getFd()
+      */
+     public int setFd(Socket sd) throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return setFd(getSessionPtr(), sd, 1);
++            return setFd(getSessionPtr(), sd, 1);
++        }
+     }
+ 
+     /**
+@@ -457,11 +465,13 @@ public class WolfSSLSession {
+      * @see    #getFd()
+      */
+     public int setFd(DatagramSocket sd) throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return setFd(getSessionPtr(), sd, 2);
++            return setFd(getSessionPtr(), sd, 2);
++        }
+     }
+ 
+     /**
+@@ -482,11 +492,13 @@ public class WolfSSLSession {
+      */
+     public void setUsingNonblock(int nonblock)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        setUsingNonblock(getSessionPtr(), nonblock);
++            setUsingNonblock(getSessionPtr(), nonblock);
++        }
+     }
+ 
+     /**
+@@ -506,11 +518,13 @@ public class WolfSSLSession {
+      */
+     public int getUsingNonblock()
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getUsingNonblock(getSessionPtr());
++            return getUsingNonblock(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -525,11 +539,13 @@ public class WolfSSLSession {
+      */
+     public int getFd()
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getFd(getSessionPtr());
++            return getFd(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -895,9 +911,9 @@ public class WolfSSLSession {
+                 ptrToFree = sslPtr;
+                 sslPtr = 0;
+             }
+-        }
+-        if (ptrToFree != 0) {
+-            freeSSL(ptrToFree);
++            if (ptrToFree != 0) {
++                freeSSL(ptrToFree);
++            }
+         }
+     }
+ 
+@@ -1040,11 +1056,13 @@ public class WolfSSLSession {
+      * @see    #getSession()
+      */
+     public int setSession(long session) throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return setSession(getSessionPtr(), session);
++            return setSession(getSessionPtr(), session);
++        }
+     }
+ 
+     /**
+@@ -1069,19 +1087,23 @@ public class WolfSSLSession {
+      * @see         #setSession(long)
+      */
+     public long getSession() throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getSession(getSessionPtr());
++            return getSession(getSessionPtr());
++        }
+     }
+ 
+     public int setSessionDup(long session) throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return setSessionDup(getSessionPtr(), session);
++            return setSessionDup(getSessionPtr(), session);
++        }
+     }
+ 
+     public long getSessionDup() throws IllegalStateException {
+@@ -1190,11 +1212,13 @@ public class WolfSSLSession {
+      * @see         #getSession(long)
+      */
+     public long setTimeout(long t) throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return setTimeout(getSessionPtr(), t);
++            return setTimeout(getSessionPtr(), t);
++        }
+     }
+ 
+     /**
+@@ -1206,11 +1230,13 @@ public class WolfSSLSession {
+      * @see         #getSession(long)
+      */
+     public long getTimeout() throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getTimeout(getSessionPtr());
++            return getTimeout(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -1237,11 +1263,13 @@ public class WolfSSLSession {
+      * @see    WolfSSLContext#setCipherList(String)
+      */
+     public int setCipherList(String list) throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return setCipherList(getSessionPtr(), list);
++            return setCipherList(getSessionPtr(), list);
++        }
+     }
+ 
+ 
+@@ -1266,11 +1294,13 @@ public class WolfSSLSession {
+      */
+     public int dtlsGetCurrentTimeout()
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return dtlsGetCurrentTimeout(getSessionPtr());
++            return dtlsGetCurrentTimeout(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -1295,10 +1325,12 @@ public class WolfSSLSession {
+     public int dtlsGotTimeout()
+         throws IllegalStateException, WolfSSLJNIException {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
+-
+-        return dtlsGotTimeout(getSessionPtr());
++        long ptr = acquireNative(false);
++        try {
++            return dtlsGotTimeout(ptr);
++        } finally {
++            releaseNative();
++        }
+     }
+ 
+     /**
+@@ -1315,11 +1347,13 @@ public class WolfSSLSession {
+      */
+     public int dtls()
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return dtls(getSessionPtr());
++            return dtls(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -1338,11 +1372,13 @@ public class WolfSSLSession {
+      */
+     public int dtlsSetPeer(InetSocketAddress peer)
+         throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return dtlsSetPeer(getSessionPtr(), peer);
++            return dtlsSetPeer(getSessionPtr(), peer);
++        }
+     }
+ 
+     /**
+@@ -1357,11 +1393,13 @@ public class WolfSSLSession {
+      * @see    #dtls()
+      */
+     public InetSocketAddress dtlsGetPeer() throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return dtlsGetPeer(getSessionPtr());
++            return dtlsGetPeer(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -1380,11 +1418,13 @@ public class WolfSSLSession {
+      */
+     public int sessionReused()
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return sessionReused(getSessionPtr());
++            return sessionReused(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -1397,11 +1437,13 @@ public class WolfSSLSession {
+      */
+     public int getPeerCertificateNum()
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getPeerCertificateNum(getSessionPtr());
++            return getPeerCertificateNum(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -1420,11 +1462,13 @@ public class WolfSSLSession {
+      */
+     public long getPeerCertificate(int index)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getPeerCertificate(getSessionPtr(), index);
++            return getPeerCertificate(getSessionPtr(), index);
++        }
+     }
+ 
+     /**
+@@ -1442,11 +1486,13 @@ public class WolfSSLSession {
+      */
+     public String getPeerX509Issuer(long x509)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getPeerX509Issuer(getSessionPtr(), x509);
++            return getPeerX509Issuer(getSessionPtr(), x509);
++        }
+     }
+ 
+     /**
+@@ -1464,11 +1510,13 @@ public class WolfSSLSession {
+      */
+     public String getPeerX509Subject(long x509)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getPeerX509Subject(getSessionPtr(), x509);
++            return getPeerX509Subject(getSessionPtr(), x509);
++        }
+     }
+ 
+     /**
+@@ -1490,11 +1538,13 @@ public class WolfSSLSession {
+      */
+     public String getPeerX509AltName(long x509)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getPeerX509AltName(getSessionPtr(), x509);
++            return getPeerX509AltName(getSessionPtr(), x509);
++        }
+     }
+ 
+     /**
+@@ -1510,11 +1560,13 @@ public class WolfSSLSession {
+      */
+     public String getVersion()
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getVersion(getSessionPtr());
++            return getVersion(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -1531,11 +1583,13 @@ public class WolfSSLSession {
+      */
+     public long getCurrentCipher()
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getCurrentCipher(getSessionPtr());
++            return getCurrentCipher(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -1555,11 +1609,13 @@ public class WolfSSLSession {
+      */
+     public int checkDomainName(String dn)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return checkDomainName(getSessionPtr(), dn);
++            return checkDomainName(getSessionPtr(), dn);
++        }
+     }
+ 
+     /**
+@@ -1580,11 +1636,13 @@ public class WolfSSLSession {
+      */
+     public int setTmpDH(byte[] p, int pSz, byte[] g, int gSz)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return setTmpDH(getSessionPtr(), p, pSz, g, gSz);
++            return setTmpDH(getSessionPtr(), p, pSz, g, gSz);
++        }
+     }
+ 
+     /**
+@@ -1608,11 +1666,13 @@ public class WolfSSLSession {
+      */
+     public int setTmpDHFile(String fname, int format)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return setTmpDHFile(getSessionPtr(), fname, format);
++            return setTmpDHFile(getSessionPtr(), fname, format);
++        }
+     }
+ 
+     /**
+@@ -1644,11 +1704,13 @@ public class WolfSSLSession {
+      */
+     public int useCertificateBuffer(byte[] in, long sz, int format)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return useCertificateBuffer(getSessionPtr(), in, sz, format);
++            return useCertificateBuffer(getSessionPtr(), in, sz, format);
++        }
+     }
+ 
+     /**
+@@ -1683,11 +1745,13 @@ public class WolfSSLSession {
+      */
+     public int usePrivateKeyBuffer(byte[] in, long sz, int format)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return usePrivateKeyBuffer(getSessionPtr(), in, sz, format);
++            return usePrivateKeyBuffer(getSessionPtr(), in, sz, format);
++        }
+     }
+ 
+     /**
+@@ -1722,11 +1786,13 @@ public class WolfSSLSession {
+      */
+     public int useCertificateChainBuffer(byte[] in, long sz)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return useCertificateChainBuffer(getSessionPtr(), in, sz);
++            return useCertificateChainBuffer(getSessionPtr(), in, sz);
++        }
+     }
+ 
+     /**
+@@ -1741,11 +1807,13 @@ public class WolfSSLSession {
+      */
+     public int setGroupMessages()
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return setGroupMessages(getSessionPtr());
++            return setGroupMessages(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -1853,11 +1921,13 @@ public class WolfSSLSession {
+      */
+     public int enableCRL(int options)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return enableCRL(getSessionPtr(), options);
++            return enableCRL(getSessionPtr(), options);
++        }
+     }
+ 
+     /**
+@@ -1879,11 +1949,13 @@ public class WolfSSLSession {
+      */
+     public int disableCRL()
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return disableCRL(getSessionPtr());
++            return disableCRL(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -1926,11 +1998,13 @@ public class WolfSSLSession {
+      */
+     public int loadCRL(String path, int type, int monitor)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return loadCRL(getSessionPtr(), path, type, monitor);
++            return loadCRL(getSessionPtr(), path, type, monitor);
++        }
+     }
+ 
+     /**
+@@ -1951,11 +2025,13 @@ public class WolfSSLSession {
+      */
+     public int setCRLCb(WolfSSLMissingCRLCallback cb)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return setCRLCb(getSessionPtr(), cb);
++            return setCRLCb(getSessionPtr(), cb);
++        }
+     }
+ 
+     /**
+@@ -1970,11 +2046,13 @@ public class WolfSSLSession {
+      */
+     public String cipherGetName()
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return cipherGetName(getSessionPtr());
++            return cipherGetName(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -1993,11 +2071,13 @@ public class WolfSSLSession {
+      */
+     public byte[] getMacSecret(int verify)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getMacSecret(getSessionPtr(), verify);
++            return getMacSecret(getSessionPtr(), verify);
++        }
+     }
+ 
+     /**
+@@ -2012,11 +2092,13 @@ public class WolfSSLSession {
+      */
+     public byte[] getClientWriteKey()
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getClientWriteKey(getSessionPtr());
++            return getClientWriteKey(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2033,11 +2115,13 @@ public class WolfSSLSession {
+      */
+     public byte[] getClientWriteIV()
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getClientWriteIV(getSessionPtr());
++            return getClientWriteIV(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2052,11 +2136,13 @@ public class WolfSSLSession {
+      */
+     public byte[] getServerWriteKey()
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getServerWriteKey(getSessionPtr());
++            return getServerWriteKey(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2073,11 +2159,13 @@ public class WolfSSLSession {
+      */
+     public byte[] getServerWriteIV()
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getServerWriteIV(getSessionPtr());
++            return getServerWriteIV(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2090,11 +2178,13 @@ public class WolfSSLSession {
+      * @see    #getServerWriteKey()
+      */
+     public int getKeySize() throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getKeySize(getSessionPtr());
++            return getKeySize(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2109,11 +2199,13 @@ public class WolfSSLSession {
+      * @see    #getServerWriteKey()
+      */
+     public int getSide() throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getSide(getSessionPtr());
++            return getSide(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2127,11 +2219,13 @@ public class WolfSSLSession {
+      * @see    #getSide()
+      */
+     public int isTLSv1_1() throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return isTLSv1_1(getSessionPtr());
++            return isTLSv1_1(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2152,11 +2246,13 @@ public class WolfSSLSession {
+      * @see    #getKeySize()
+      */
+     public int getBulkCipher() throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getBulkCipher(getSessionPtr());
++            return getBulkCipher(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2170,11 +2266,13 @@ public class WolfSSLSession {
+      * @see    #getKeySize()
+      */
+     public int getCipherBlockSize() throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getCipherBlockSize(getSessionPtr());
++            return getCipherBlockSize(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2189,11 +2287,13 @@ public class WolfSSLSession {
+      * @see    #getKeySize()
+      */
+     public int getAeadMacSize() throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getAeadMacSize(getSessionPtr());
++            return getAeadMacSize(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2208,11 +2308,13 @@ public class WolfSSLSession {
+      * @see    #getHmacType()
+      */
+     public int getHmacSize() throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getHmacSize(getSessionPtr());
++            return getHmacSize(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2234,11 +2336,13 @@ public class WolfSSLSession {
+      *
+      */
+     public int getHmacType() throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getHmacType(getSessionPtr());
++            return getHmacType(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2256,11 +2360,13 @@ public class WolfSSLSession {
+      * @see    #getHmacType()
+      */
+     public int getCipherType() throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getCipherType(getSessionPtr());
++            return getCipherType(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2284,11 +2390,13 @@ public class WolfSSLSession {
+      */
+     public int setTlsHmacInner(byte[] inner, long sz, int content,
+             int verify) throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return setTlsHmacInner(getSessionPtr(), inner, sz, content, verify);
++            return setTlsHmacInner(getSessionPtr(), inner, sz, content, verify);
++        }
+     }
+ 
+     /**
+@@ -2340,12 +2448,14 @@ public class WolfSSLSession {
+      */
+     public void setEccSignCtx(Object ctx)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        eccSignCtx = ctx;
+-        setEccSignCtx(getSessionPtr());
++            eccSignCtx = ctx;
++            setEccSignCtx(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2359,12 +2469,14 @@ public class WolfSSLSession {
+      */
+     public void setEccVerifyCtx(Object ctx)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        eccVerifyCtx = ctx;
+-        setEccVerifyCtx(getSessionPtr());
++            eccVerifyCtx = ctx;
++            setEccVerifyCtx(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2379,12 +2491,14 @@ public class WolfSSLSession {
+      */
+     public void setEccSharedSecretCtx(Object ctx)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        eccSharedSecretCtx = ctx;
+-        setEccSharedSecretCtx(getSessionPtr());
++            eccSharedSecretCtx = ctx;
++            setEccSharedSecretCtx(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2398,12 +2512,14 @@ public class WolfSSLSession {
+      */
+     public void setRsaSignCtx(Object ctx)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        rsaSignCtx = ctx;
+-        setRsaSignCtx(getSessionPtr());
++            rsaSignCtx = ctx;
++            setRsaSignCtx(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2418,12 +2534,14 @@ public class WolfSSLSession {
+      */
+     public void setRsaVerifyCtx(Object ctx)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        rsaVerifyCtx = ctx;
+-        setRsaVerifyCtx(getSessionPtr());
++            rsaVerifyCtx = ctx;
++            setRsaVerifyCtx(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2438,12 +2556,14 @@ public class WolfSSLSession {
+      */
+     public void setRsaEncCtx(Object ctx)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        rsaEncCtx = ctx;
+-        setRsaEncCtx(getSessionPtr());
++            rsaEncCtx = ctx;
++            setRsaEncCtx(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2458,12 +2578,14 @@ public class WolfSSLSession {
+      */
+     public void setRsaDecCtx(Object ctx)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        rsaDecCtx = ctx;
+-        setRsaDecCtx(getSessionPtr());
++            rsaDecCtx = ctx;
++            setRsaDecCtx(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2499,15 +2621,17 @@ public class WolfSSLSession {
+      */
+     public void setPskClientCb(WolfSSLPskClientCallback callback)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        /* set PSK client callback */
+-        internPskClientCb = callback;
++            /* set PSK client callback */
++            internPskClientCb = callback;
+ 
+-        /* register internal callback with native library */
+-        setPskClientCb(getSessionPtr());
++            /* register internal callback with native library */
++            setPskClientCb(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2539,15 +2663,17 @@ public class WolfSSLSession {
+      */
+     public void setPskServerCb(WolfSSLPskServerCallback callback)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        /* set PSK server callback */
+-        internPskServerCb = callback;
++            /* set PSK server callback */
++            internPskServerCb = callback;
+ 
+-        /* register internal callback with native library */
+-        setPskServerCb(getSessionPtr());
++            /* register internal callback with native library */
++            setPskServerCb(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2564,11 +2690,13 @@ public class WolfSSLSession {
+      * @see    WolfSSLSession#usePskIdentityHint(String)
+      */
+     public String getPskIdentityHint() throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getPskIdentityHint(getSessionPtr());
++            return getPskIdentityHint(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2585,11 +2713,13 @@ public class WolfSSLSession {
+      * @see    WolfSSLSession#usePskIdentityHint(String)
+      */
+     public String getPskIdentity() {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getPskIdentity(getSessionPtr());
++            return getPskIdentity(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2608,11 +2738,13 @@ public class WolfSSLSession {
+      * @see    WolfSSLSession#getPskIdentity()
+      */
+     public int usePskIdentityHint(String hint) {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return usePskIdentityHint(getSessionPtr(), hint);
++            return usePskIdentityHint(getSessionPtr(), hint);
++        }
+     }
+ 
+     /**
+@@ -2622,9 +2754,11 @@ public class WolfSSLSession {
+      * @return true if the handshake is completed -- false if not.
+      */
+     public boolean handshakeDone() {
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
+-        return handshakeDone(getSessionPtr());
++        synchronized (lifeLock) {
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
++            return handshakeDone(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2633,9 +2767,11 @@ public class WolfSSLSession {
+      * @throws IllegalStateException WolfSSLContext has been freed
+      */
+     public void setConnectState() {
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
+-        setConnectState(getSessionPtr());
++        synchronized (lifeLock) {
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
++            setConnectState(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2644,9 +2780,11 @@ public class WolfSSLSession {
+      * @throws IllegalStateException WolfSSLContext has been freed\
+      */
+     public void setAcceptState() {
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
+-        setAcceptState(getSessionPtr());
++        synchronized (lifeLock) {
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
++            setAcceptState(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2685,11 +2823,13 @@ public class WolfSSLSession {
+      */
+     public void setVerify(int mode, WolfSSLVerifyCallback callback)
+         throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        setVerify(getSessionPtr(), mode, callback);
++            setVerify(getSessionPtr(), mode, callback);
++        }
+     }
+ 
+     /**
+@@ -2703,11 +2843,13 @@ public class WolfSSLSession {
+      */
+     public long setOptions(long op)
+             throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return setOptions(getSessionPtr(), op);
++            return setOptions(getSessionPtr(), op);
++        }
+     }
+ 
+ 
+@@ -2721,11 +2863,13 @@ public class WolfSSLSession {
+      */
+     public long getOptions()
+             throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return getOptions(getSessionPtr());
++            return getOptions(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2735,15 +2879,17 @@ public class WolfSSLSession {
+      * @return true if close_notify has been received, otherwise false
+      */
+     public boolean gotCloseNotify() {
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++        synchronized (lifeLock) {
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        int ret = gotCloseNotify(getSessionPtr());
++            int ret = gotCloseNotify(getSessionPtr());
+ 
+-        if (ret == 1) {
+-            return true;
+-        } else {
+-            return false;
++            if (ret == 1) {
++                return true;
++            } else {
++                return false;
++            }
+         }
+     }
+ 
+@@ -2769,14 +2915,16 @@ public class WolfSSLSession {
+      */
+     public void setIORecv(WolfSSLIORecvCallback callback)
+         throws IllegalStateException, WolfSSLJNIException {
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++        synchronized (lifeLock) {
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        /* set user I/O recv */
+-        internRecvSSLCb = callback;
++            /* set user I/O recv */
++            internRecvSSLCb = callback;
+ 
+-        /* register internal callback with native library */
+-        setSSLIORecv(getSessionPtr());
++            /* register internal callback with native library */
++            setSSLIORecv(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2801,15 +2949,17 @@ public class WolfSSLSession {
+      */
+     public void setIOSend(WolfSSLIOSendCallback callback)
+         throws IllegalStateException, WolfSSLJNIException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        /* set user I/O send */
+-        internSendSSLCb = callback;
++            /* set user I/O send */
++            internSendSSLCb = callback;
+ 
+-        /* register internal callback with native library */
+-        setSSLIOSend(getSessionPtr());
++            /* register internal callback with native library */
++            setSSLIOSend(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2825,15 +2975,17 @@ public class WolfSSLSession {
+      *         active
+      */
+     public int useSNI(byte type, byte[] data) throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        int ret;
++            int ret;
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        ret = useSNI(getSessionPtr(), type, data);
++            ret = useSNI(getSessionPtr(), type, data);
+ 
+-        return ret;
++            return ret;
++        }
+     }
+ 
+     /**
+@@ -2843,18 +2995,20 @@ public class WolfSSLSession {
+      * @throws IllegalStateException WolfSSLSession has been freed
+      */
+     public int useSessionTicket() throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        int ret;
++            int ret;
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        ret = useSessionTicket(getSessionPtr());
+-        if (ret == WolfSSL.SSL_SUCCESS) {
+-            this.sessionTicketsEnabled = true;
+-        }
++            ret = useSessionTicket(getSessionPtr());
++            if (ret == WolfSSL.SSL_SUCCESS) {
++                this.sessionTicketsEnabled = true;
++            }
+ 
+-        return ret;
++            return ret;
++        }
+     }
+ 
+     /**
+@@ -2887,11 +3041,13 @@ public class WolfSSLSession {
+      * @return WolfSSL.SSL_SUCCESS on success, otherwise negative on error.
+      */
+     public int useALPN(byte[] alpnProtos) throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return sslSetAlpnProtos(getSessionPtr(), alpnProtos);
++            return sslSetAlpnProtos(getSessionPtr(), alpnProtos);
++        }
+     }
+ 
+     /**
+@@ -2912,25 +3068,27 @@ public class WolfSSLSession {
+      *
+      */
+     public int useALPN(String[] protocols, int options) {
++        synchronized (lifeLock) {
+ 
+-        /* all protocols, comma delimited */
+-        StringBuilder allProtocols = new StringBuilder();
++            /* all protocols, comma delimited */
++            StringBuilder allProtocols = new StringBuilder();
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        if (protocols == null) {
+-            return WolfSSL.BAD_FUNC_ARG;
+-        }
++            if (protocols == null) {
++                return WolfSSL.BAD_FUNC_ARG;
++            }
+ 
+-        for (int i = 0; i < protocols.length; i++) {
+-            if (i != 0) {
+-                allProtocols.append(",");
++            for (int i = 0; i < protocols.length; i++) {
++                if (i != 0) {
++                    allProtocols.append(",");
++                }
++                allProtocols.append(protocols[i]);
+             }
+-            allProtocols.append(protocols[i]);
+-        }
+ 
+-        return useALPN(getSessionPtr(), allProtocols.toString(), options);
++            return useALPN(getSessionPtr(), allProtocols.toString(), options);
++        }
+     }
+ 
+     /**
+@@ -2940,11 +3098,13 @@ public class WolfSSLSession {
+      * @throws IllegalStateException WolfSSLSession has been freed
+      */
+     public byte[] getAlpnSelected() throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return sslGet0AlpnSelected(getSessionPtr());
++            return sslGet0AlpnSelected(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -2984,11 +3144,13 @@ public class WolfSSLSession {
+      * @throws IllegalStateException WolfSSLSession has been freed
+      */
+     public int useSecureRenegotiation() throws IllegalStateException {
++        synchronized (lifeLock) {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
++            if (this.active == false)
++                throw new IllegalStateException("Object has been freed");
+ 
+-        return useSecureRenegotiation(getSessionPtr());
++            return useSecureRenegotiation(getSessionPtr());
++        }
+     }
+ 
+     /**
+@@ -3034,10 +3196,12 @@ public class WolfSSLSession {
+      */
+     public int rehandshake() throws IllegalStateException {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
+-
+-        return rehandshake(getSessionPtr());
++        long ptr = acquireNative(false);
++        try {
++            return rehandshake(ptr);
++        } finally {
++            releaseNative();
++        }
+     }
+ 
+     /**
+@@ -3045,7 +3209,9 @@ public class WolfSSLSession {
+      * @return WolfSSL.SSL_SENT_SHUTDOWN or WolfSSL.SSL_RECEIVED_SHUTDOWN
+      */
+     public int getShutdown() {
+-        return getShutdown(getSessionPtr());
++        synchronized (lifeLock) {
++            return getShutdown(getSessionPtr());
++        }
+     }
+ 
+         /* this will be registered with native wolfSSL library */
+diff --git a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java
+index 554cd80..a851a87 100644
+--- a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java
++++ b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java
+@@ -372,6 +372,22 @@ public class WolfSSLAuthStore {
+     }
+ 
+ 
++    /**
++     * Make a session that just saved its ticket the cached entry for its host and port.
++     * Connections resume from copies of the cached entry, and addSession() keeps the first
++     * entry, so without this the cache would keep the first ticket even after it expired.
++     * @param session client session whose connection is closing
++     */
++    protected synchronized void updateSession(WolfSSLImplementSSLSession session) {
++        if (session.getPeerHost() == null || !session.hasSavedSession()) {
++            return;
++        }
++        int hashCode = session.getPeerHost().concat(Integer.toString(
++                       session.getPeerPort())).hashCode();
++        session.fromTable = true;
++        store.put(hashCode, session);
++    }
++
+     /**
+      * Internal function to return a list of all session ID's
+      * @param side server or client side to get list of ID's from
+diff --git a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLEngineHelper.java b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLEngineHelper.java
+index 3879c5d..07b5572 100644
+--- a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLEngineHelper.java
++++ b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLEngineHelper.java
+@@ -801,6 +801,10 @@ public class WolfSSLEngineHelper {
+     protected void saveSession() {
+         if (this.session != null && this.session.isValid()) {
+             this.session.setResume();
++            if (this.sessionCreation && this.session.getSide() ==
++                    WolfSSL.WOLFSSL_CLIENT_END) {
++                this.authStore.updateSession(this.session);
++            }
+         }
+     }
+ }
+diff --git a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java
+index f626041..aff893d 100644
+--- a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java
++++ b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java
+@@ -580,6 +580,11 @@ public class WolfSSLImplementSSLSession implements SSLSession {
+         }
+     }
+ 
++    /** @return true if setResume() saved a session to resume from */
++    protected synchronized boolean hasSavedSession() {
++        return this.sesPtr != 0;
++    }
++
+     /**
+      * Should be called on shutdown to save an owned copy of the session pointer
+      */
+diff --git a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLSocket.java b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLSocket.java
+index cf59ed4..45390ac 100644
+--- a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLSocket.java
++++ b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLSocket.java
+@@ -1486,59 +1486,64 @@ public class WolfSSLSocket extends SSLSocket {
+ 
+                 boolean canShutdownGracefully = (sslToClose != null) && sslToClose.beginClose();
+ 
+-                if (canShutdownGracefully) {
+-                    WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+-                            "shutting down SSL/TLS connection");
+-
+-                    if (this.getUseClientMode() == true ) {
+-                        EngineHelper.saveSession();
+-                    }
+-
+-                    synchronized (ioLock) {
++                /* The socket close and freeSSL() below run even when the TLS shutdown throws,
++                 * for example on a timeout. Otherwise both would stay open, and a second
++                 * close() returns early above. */
++                try {
++                    if (canShutdownGracefully) {
+                         WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+-                                         "thread got ioLock (shutdown)");
++                                "shutting down SSL/TLS connection");
+ 
+-                        if (this.socket != null) {
+-                            ret = sslToClose.shutdownSSL(this.socket.getSoTimeout());
+-                        } else {
+-                            ret = sslToClose.shutdownSSL(super.getSoTimeout());
++                        if (this.getUseClientMode() == true ) {
++                            EngineHelper.saveSession();
+                         }
+-                        WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+-                                "ssl.shutdownSSL() ret = " + ret);
+ 
+-                        WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+-                                         "thread exiting ioLock (shutdown)");
+-                    }
++                        synchronized (ioLock) {
++                            WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
++                                             "thread got ioLock (shutdown)");
+ 
+-                    sslToClose.freeSSL();
+-                }
++                            if (this.socket != null) {
++                                ret = sslToClose.shutdownSSL(this.socket.getSoTimeout());
++                            } else {
++                                ret = sslToClose.shutdownSSL(super.getSoTimeout());
++                            }
++                            WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
++                                    "ssl.shutdownSSL() ret = " + ret);
+ 
+-                if (this.autoClose) {
+-                    if (this.socket != null) {
+-                        this.socket.close();
+-                        WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+-                                "socket (external) closed: " + this.socket);
+-                    } else {
+-                        super.close();
+-                        WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+-                                "socket (super) closed: " + super.toString());
++                            WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
++                                             "thread exiting ioLock (shutdown)");
++                        }
+                     }
+-                } else {
+-                    if (this.socket != null) {
+-                        WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+-                                "socket (external) not closed, autoClose set to false");
+-                    } else {
+-                        WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+-                                "socket (super) not closed, autoClose set to false");
++                } finally {
++                    try {
++                        if (this.autoClose) {
++                            if (this.socket != null) {
++                                this.socket.close();
++                                WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
++                                        "socket (external) closed: " + this.socket);
++                            } else {
++                                super.close();
++                                WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
++                                        "socket (super) closed: " + super.toString());
++                            }
++                        } else {
++                            if (this.socket != null) {
++                                WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
++                                        "socket (external) not closed, autoClose set to false");
++                            } else {
++                                WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
++                                        "socket (super) not closed, autoClose set to false");
++                            }
++                        }
++                    } finally {
++                        /* After the socket close: if an I/O thread is inside wolfSSL_read/write,
++                         * the close wakes it, and freeSSL() defers wolfSSL_free until that
++                         * thread leaves native code. */
++                        if (sslToClose != null) {
++                            sslToClose.freeSSL();
++                        }
+                     }
+                 }
+-
+-                if (sslToClose != null && !canShutdownGracefully) {
+-                    /* An I/O thread was inside wolfSSL_read/write; closing the underlying
+-                     * socket above wakes it up, and freeSSL() defers wolfSSL_free until
+-                     * that thread exits native code. */
+-                    sslToClose.freeSSL();
+-                }
+             }
+ 
+         } catch (IllegalStateException e) {
+-- 
+2.56.1
+
