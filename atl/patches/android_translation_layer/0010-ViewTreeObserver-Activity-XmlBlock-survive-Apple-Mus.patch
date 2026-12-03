@@ -1,7 +1,7 @@
 From c5728c729f9c9ed85aa3754c65a76978d16e6932 Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
 Date: Thu, 3 Dec 2026 17:35:24 +0100
-Subject: [PATCH 10/10] ViewTreeObserver, Activity, XmlBlock: survive Apple
+Subject: [PATCH 10/16] ViewTreeObserver, Activity, XmlBlock: survive Apple
  Music sign-in and back
 
 - ViewTreeObserver no longer exits the process when a widget has no frame

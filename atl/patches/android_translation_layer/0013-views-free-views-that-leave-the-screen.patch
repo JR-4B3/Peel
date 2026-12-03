@@ -1,7 +1,7 @@
 From 970832cb8bfd2039aa9116f3c0dec2bd602366c9 Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
 Date: Thu, 3 Dec 2026 20:25:05 +0100
-Subject: [PATCH 13/14] views: free views that leave the screen
+Subject: [PATCH 13/16] views: free views that leave the screen
 
 A few hundred screen changes filled ART's weak global reference table
 (51200 entries) and the app aborted. Views stayed alive for several

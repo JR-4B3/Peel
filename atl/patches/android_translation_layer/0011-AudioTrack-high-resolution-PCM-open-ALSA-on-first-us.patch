@@ -1,7 +1,7 @@
 From a85b76f2421dc776d4cd916fd472cbd02089c2a6 Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
 Date: Thu, 3 Dec 2026 20:24:41 +0100
-Subject: [PATCH 11/14] AudioTrack: high-resolution PCM, open ALSA on first use
+Subject: [PATCH 11/16] AudioTrack: high-resolution PCM, open ALSA on first use
 
 Accept ENCODING_PCM_FLOAT, ENCODING_PCM_24BIT_PACKED, ENCODING_PCM_32BIT
 and ENCODING_PCM_8BIT. ALSA opens in the matching format (FLOAT_LE,

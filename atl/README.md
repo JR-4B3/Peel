@@ -20,7 +20,11 @@ This folder holds the patches and tools that run Apple Music under [Android Tran
   - 0012 makes `BitmapFactory` treat a stream exception (a dropped cover download) as a decode failure instead of aborting in JNI. It uploads bitmaps with a cairo renderer, because the GL renderer it used before turned text into coloured blocks after a few screen changes. `Bitmap.getPixel()` and partial `getPixels()` work. A partial read used to call `exit(1)`, and that exit hung in Apple's static destructors with a lock held, so every store request after it hung.
   - 0013 lets views that leave the screen be freed. Wrapper widgets no longer keep a floating reference. `CompoundButton`, `CheckBox`, `RadioButton` and `SeekBar` listeners live in Java fields instead of global references. `Drawable` holds its callback weakly, a detached view reuses one `ViewTreeObserver`, and `ViewGroup.removeViews` works. Before this, a few hundred tab switches filled ART's weak global reference table and the app aborted.
   - 0014 adds the `views`, `click`, `back`, `gc`, `hprof`, `playid` and `playsearch` debug commands, and `class:` paths for `dumpf`.
-- `patches/art_standalone/` applies on top of `art_standalone` master (`381138f5`). 0001 resumes wolfSSL TLS sessions on a copy of the cached session. Parallel cover downloads from one host shared a session object and crashed in native wolfSSL.
+  - 0015 fixes theming and layout. Activities get their manifest theme, and a `uiMode` probe from AppCompat no longer turns off dark mode for the whole `AssetManager`. `<include>` honours `android:visibility`. Views read alpha, elevation and translation from XML, and children draw and take touches in Z order. Window insets reach their listeners, `View.layout()` calls `onLayout()`, and `TextView` honours gravity and more HTML tags.
+  - 0016 gives `Dialog` the theme it was created with, as Android does. The cast button in the full player opened a dialog whose layout needs that theme, and the app aborted. The back arrow in the title bar closes an open dialog first, and Escape closes a dialog. Back on the first screen no longer finishes the last activity, since that ends the process and stops the music. Android 12 and later also keep the root activity on Back.
+- `patches/art_standalone/` applies on top of `art_standalone` master (`381138f5`).
+  - 0001 resumes wolfSSL TLS sessions on a copy of the cached session, keeps its own duplicate of the native session, and never frees a session while a read or write on it is running. Parallel cover and HLS segment downloads from one host shared a session object and crashed in native wolfSSL.
+  - 0002 moves the signal that wakes threads blocked on a closed socket from `SIGRTMIN + 2` to `SIGRTMAX - 2`. musl reserves signal 34, so the handler was never installed and the first such close killed the process.
 - `tools/dexgap.py` lists the `android.*` classes, methods and fields an APK uses that ATL's `api-impl.jar` lacks.
 - `tools/genstubs.py` writes Java stubs for those gaps into ATL's source tree, using `android.jar` (platform 35) for exact signatures.
 - `tools/postgen.py` holds hand fixes that must run after `genstubs.py`.
@@ -70,6 +74,6 @@ With `ATL_MEDIA_CMD_FILE=/some/file` set, ATL polls that file every 300 ms, runs
 - `tap x y` and `swipe x1 y1 x2 y2` send touches to the resumed activity, in window content coordinates.
 - `views` writes the view tree of the open popup, dialog and resumed activity to `<file>.views`: class, id, position, size, whether it is clickable, and its text.
 - `click <text>` clicks the view whose text or content description contains `<text>`. List rows go through `AdapterView.performItemClick`, other views through their nearest clickable ancestor.
-- `back` presses Back in the resumed activity.
+- `back` presses the back arrow in the window title bar.
 - `gc` runs the garbage collector three times and logs the number of live views and the heap size.
 - `hprof` writes a heap dump to `<file>.hprof`.

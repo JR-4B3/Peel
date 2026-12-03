@@ -30,8 +30,10 @@ A matching ATL `master` build (native library and `api-impl.jar` from the same t
 - Sign-in works and persists.
 - Library and album pages open. Pressing Play on an album plays audio through PipeWire. Pause, resume and next track work.
 - Hi-Res Lossless is bit-perfect at 44.1, 48, 96 and 192 kHz, and a USB audio interface follows each song's rate (see below).
-- Settings no longer crash, and text no longer turns into blocks. Patch 0013 fixes the view leaks that crashed the app after a few hundred screen changes. A full stress run after the last of those fixes is still to do.
-- Rendering still has gaps: some covers are black, some text is invisible, Home shows "You're Offline" although `N8.c.f()` reports a validated network, and the mini player does not show.
+- Settings no longer crash, and text no longer turns into blocks.
+- Dark mode, the mini player and the full player render (patch 0015). Small layout errors remain, such as slightly misaligned buttons.
+- The cast button opens its dialog instead of aborting the app. Back closes a dialog, then collapses the full player, and on the first screen it leaves the app running (patch 0016).
+- Views still leak when switching tabs. Patch 0013 removed most of the leak, but each visit to Library leaves its "Recently Added" page alive. After about 200 tab switches ART's weak reference table fills and the app aborts. The cause is under investigation.
 
 ## Hi-res plan
 
@@ -70,5 +72,5 @@ The run passed twice in a row. Only about 0.4% of the 24-bit samples fall on the
 
 1. Hi-res step 6, the comparison with Waydroid.
 2. Drive playback from Peel: `playFromMediaId` with a store ID plays a song, as the debug command `playid` does.
-3. Fix the rendering gaps listed under Status.
-3. Replace generated stubs with real implementations where Apple Music needs behaviour, and send the generic ones upstream as focused MRs.
+3. Fix the Library page leak listed under Status.
+4. Replace generated stubs with real implementations where Apple Music needs behaviour, and send the generic ones upstream as focused MRs.

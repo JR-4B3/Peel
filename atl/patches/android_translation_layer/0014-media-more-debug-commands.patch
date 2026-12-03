@@ -1,7 +1,7 @@
 From 6c8571d782ccf7b74dccbac7f458b21b5bf12c58 Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
 Date: Thu, 3 Dec 2026 20:25:05 +0100
-Subject: [PATCH 14/14] media: more debug commands
+Subject: [PATCH 14/16] media: more debug commands
 
 With ATL_MEDIA_CMD_FILE set: views, click, back, gc, hprof, and playid
 and playsearch, which call onPlayFromMediaId() and onPlayFromSearch() on

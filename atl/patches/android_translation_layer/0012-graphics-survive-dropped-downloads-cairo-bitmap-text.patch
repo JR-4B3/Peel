@@ -1,7 +1,7 @@
 From 5f7eee6965c961b901b2e2634c2e86a0bb96d5b8 Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
 Date: Thu, 3 Dec 2026 20:25:05 +0100
-Subject: [PATCH 12/14] graphics: survive dropped downloads, cairo bitmap
+Subject: [PATCH 12/16] graphics: survive dropped downloads, cairo bitmap
  textures, partial reads
 
 BitmapFactory: an exception from the Java input stream (a cover download

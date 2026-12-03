@@ -1,0 +1,136 @@
+From 72b6543b28c743589cd802f4bf81961c725b761f Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Thu, 3 Dec 2026 22:45:44 +0100
+Subject: [PATCH 16/16] app: dialog themes, Back closes dialogs and keeps the
+ root activity
+
+- Dialog wraps its context in the theme it was given, or android:dialogTheme,
+  as Android does. The androidx.mediarouter cast dialog inflates views that
+  use attributes from that theme and aborted the app without it.
+- The title bar back arrow closes an open dialog first. Escape closes a dialog.
+- Back on the task root no longer finishes it (Android 12 behaviour). Under
+  ATL, finishing the last activity ends the process and stops playback.
+- The debug command "back" goes through the title bar back arrow path.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/api-impl-jni/app/android_app_Activity.c    | 18 ++++++++++++++++++
+ src/api-impl-jni/app/android_app_Dialog.c      |  5 +++++
+ src/api-impl/android/app/Activity.java         |  7 +++++++
+ src/api-impl/android/app/Dialog.java           |  9 +++++++++
+ .../android/media/session/MediaSession.java    |  5 ++---
+ 5 files changed, 41 insertions(+), 3 deletions(-)
+
+diff --git a/src/api-impl-jni/app/android_app_Activity.c b/src/api-impl-jni/app/android_app_Activity.c
+index 5456d90..b2c1985 100644
+--- a/src/api-impl-jni/app/android_app_Activity.c
++++ b/src/api-impl-jni/app/android_app_Activity.c
+@@ -160,6 +160,18 @@ void current_activity_back_pressed(void)
+ {
+ 	JNIEnv *env = get_jni_env();
+ 
++	/* Back goes to an open dialog first, as on Android */
++	GListModel *toplevels = gtk_window_get_toplevels();
++	for (guint i = 0; i < g_list_model_get_n_items(toplevels); i++) {
++		GtkWindow *toplevel = g_list_model_get_item(toplevels, i);
++		gboolean is_dialog = toplevel != window && gtk_window_get_transient_for(toplevel) == window && gtk_widget_get_visible(GTK_WIDGET(toplevel));
++		g_object_unref(toplevel);
++		if (is_dialog) {
++			gtk_window_close(toplevel);
++			return;
++		}
++	}
++
+ 	jclass current_activity_class = (*env)->GetObjectClass(env, activity_current);
+ 	jmethodID current_activity_on_back_pressed_method_id = (*env)->GetMethodID(env, current_activity_class, "onBackPressed", "()V");
+ 	if ((*env)->ExceptionCheck(env))
+@@ -381,3 +393,9 @@ JNIEXPORT jboolean JNICALL Java_android_app_Activity_isTaskRoot(JNIEnv *env, job
+ 	// NULL means that we are currently creating the root activity, so no other activity can exist yet
+ 	return root_activity == NULL || (*env)->IsSameObject(env, this, root_activity);
+ }
++
++JNIEXPORT void JNICALL Java_android_app_Activity_nativeBackButton(JNIEnv *env, jclass clazz)
++{
++	if (activity_current)
++		current_activity_back_pressed();
++}
+diff --git a/src/api-impl-jni/app/android_app_Dialog.c b/src/api-impl-jni/app/android_app_Dialog.c
+index 3eb505c..731741e 100644
+--- a/src/api-impl-jni/app/android_app_Dialog.c
++++ b/src/api-impl-jni/app/android_app_Dialog.c
+@@ -58,6 +58,11 @@ JNIEXPORT jlong JNICALL Java_android_app_Dialog_nativeInit(JNIEnv *env, jobject
+ 	gtk_window_set_transient_for(GTK_WINDOW(dialog), window);
+ 	gtk_window_set_child(GTK_WINDOW(dialog), gtk_widget_get_parent(decor_view));
+ 	g_signal_connect(GTK_WINDOW(dialog), "close-request", G_CALLBACK(on_close_request), _REF(this));
++	/* Escape works like Back and closes the dialog */
++	GtkEventController *shortcuts = gtk_shortcut_controller_new();
++	gtk_shortcut_controller_add_shortcut(GTK_SHORTCUT_CONTROLLER(shortcuts),
++		gtk_shortcut_new(gtk_keyval_trigger_new(GDK_KEY_Escape, 0), gtk_named_action_new("window.close")));
++	gtk_widget_add_controller(dialog, shortcuts);
+ 	return _INTPTR(g_object_ref(dialog));
+ }
+ 
+diff --git a/src/api-impl/android/app/Activity.java b/src/api-impl/android/app/Activity.java
+index 087ad32..e6f962a 100644
+--- a/src/api-impl/android/app/Activity.java
++++ b/src/api-impl/android/app/Activity.java
+@@ -511,6 +511,11 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, La
+ 	@Export
+ 	public void onBackPressed() {
+ 		System.out.println("onBackPressed() called");
++		/* Since Android 12, Back on the root activity of a task moves the task to the
++		 * background instead of finishing it. Under ATL, finishing the last activity
++		 * ends the process, which also stops media playback. Keep the window. */
++		if (isTaskRoot())
++			return;
+ 		finish();
+ 	}
+ 
+@@ -582,6 +587,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, La
+ 	public void overridePendingTransition(int enterAnim, int exitAnim) {}
+ 
+ 	public native boolean isTaskRoot();
++	/* presses the back arrow in the window title bar, for the debug command "back" */
++	public static native void nativeBackButton();
+ 
+ 	public void postponeEnterTransition() {}
+ 
+diff --git a/src/api-impl/android/app/Dialog.java b/src/api-impl/android/app/Dialog.java
+index d48214d..14b3cce 100644
+--- a/src/api-impl/android/app/Dialog.java
++++ b/src/api-impl/android/app/Dialog.java
+@@ -36,6 +36,15 @@ public class Dialog implements Window.Callback, DialogInterface {
+ 	private OnShowListener onShowListener;
+ 
+ 	public Dialog(Context context, int themeResId) {
++		/* Like Android, run the dialog in its own theme. Without it, layouts that use
++		 * attributes from the dialog theme (androidx.mediarouter) fail to inflate. */
++		if (themeResId == 0) {
++			android.util.TypedValue value = new android.util.TypedValue();
++			if (context.getTheme().resolveAttribute(android.R.attr.dialogTheme, value, true))
++				themeResId = value.resourceId;
++		}
++		if (themeResId != 0)
++			context = new android.view.ContextThemeWrapper(context, themeResId);
+ 		this.context = context;
+ 		window = new Window(context, this);
+ 		nativePtr = nativeInit(window.getDecorView().widget);
+diff --git a/src/api-impl/android/media/session/MediaSession.java b/src/api-impl/android/media/session/MediaSession.java
+index ce1424a..ee586f1 100644
+--- a/src/api-impl/android/media/session/MediaSession.java
++++ b/src/api-impl/android/media/session/MediaSession.java
+@@ -440,9 +440,8 @@ public class MediaSession {
+ 						if (cmd != null && cmd.trim().equals("back")) {
+ 							new Handler(Looper.getMainLooper()).post(new Runnable() {
+ 								public void run() {
+-									android.app.Activity act = android.app.Activity.atl_resumed_activity;
+-									if (act != null)
+-										act.onBackPressed();
++									/* same path as the back arrow in the window title bar */
++									android.app.Activity.nativeBackButton();
+ 								}
+ 							});
+ 							continue;
+-- 
+2.56.1
+
