@@ -664,6 +664,7 @@ export async function runHiresHost() {
     // A changed queue Peel did not ask for, such as shuffle, shows within two seconds.
     if (resync && (current.item !== before.item || Date.now() - synced > 2000)) await sync();
     watchEnd(before, last, ids);
+    watchStart();
     watchStall();
     watchStreams();
     watchNote();
@@ -686,6 +687,19 @@ export async function runHiresHost() {
     if (at < 0 || at >= ids.indexOf(before.item!)) return;
     finished = { item: before.item!, at: current.item!, shown: { ...before, state: PAUSED, position: before.duration } };
     wanted = false;
+  }
+
+  // A play that reaches Apple while it still sets up a new queue can be undone: it starts the song,
+  // then pauses it once the queue is ready. So for 10 seconds after a new queue, a pause nobody
+  // asked for gets one more play.
+  let starting: { item: number; until: number } | undefined;
+  function watchStart() {
+    if (!starting) return;
+    if (Date.now() > starting.until || !wanted || current.item !== starting.item || current.state === PLAYING && (current.position ?? 0) > 0) { starting = undefined; return; }
+    if (busy || current.state !== PAUSED) return;
+    starting = undefined;
+    say(`Apple Music paused the new queue by itself, so it plays again: ${spot()}`);
+    void control.request("play").catch(() => {});
   }
 
   // The note of a recovery that worked ends with the entry it recovered: when another entry plays,
@@ -1011,6 +1025,7 @@ export async function runHiresHost() {
     // A new queue usually starts by itself, but not always after a pause.
     const running = (state: Control) => state.state === PLAYING || state.state === BUFFERING || state.state === CONNECTING;
     if (!running(current)) await step("play", running, "Apple Music did not start the song.");
+    starting = { item: current.item!, until: Date.now() + 10000 };
     const base = current.item! - start;
     order = playable.map((_, at) => base + at);
     playable.forEach((entry, at) => entries.set(base + at, { queueId: base + at, song: entry.song, added: marks.has(entry.at) }));

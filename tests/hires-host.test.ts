@@ -30,6 +30,8 @@ const android = {
   silent: 0,
   // A seek shows only after this many milliseconds, as a slow seek right after a restart.
   seekDelay: 0,
+  // The next play starts buffering, then Apple pauses by itself.
+  undoPlay: false,
   // Like Apple Music, the controller ignores a list or addition of more songs than limit, and its
   // queue answer lists only the playing entry and the next view - 1. The host's window is the
   // same size in these tests.
@@ -82,7 +84,7 @@ const silence = (times: number) => {
 };
 function reset() {
   // Queue IDs keep counting, as Apple's do: a new queue never reuses an old entry's ID.
-  Object.assign(android, { selected: 0, position: 0, state: 2, volume: 1, queue: [], partialAdd: false, splitAt: undefined, commands: [], stall: 0, restarts: 0, seekDelay: 0, noSessionUntil: 0,
+  Object.assign(android, { selected: 0, position: 0, state: 2, volume: 1, queue: [], partialAdd: false, splitAt: undefined, commands: [], stall: 0, restarts: 0, seekDelay: 0, undoPlay: false, noSessionUntil: 0,
     repeat: 0, shuffle: false, unshuffled: undefined, error: undefined, songRate: undefined, rateItem: undefined });
   silence(0); streamRate(96000); muteStream(false); noStream(false); oldStream();
   android.ignore.clear(); android.fail.clear(); android.dropAfter.clear(); android.drops.clear(); android.gone.clear();
@@ -101,7 +103,7 @@ function apply(name: string, args: string[]): unknown {
   switch (name) {
     case "ping": return { ok: true };
     case "queue": return { queue: android.queue.slice(android.selected, android.selected + android.view) };
-    case "list": if (args[1]!.split(",").length > android.limit) return undefined; android.queue = batchOf(args[1]!.split(",")); android.unshuffled = [...android.queue]; android.selected = Number(args[0]); android.position = 0; android.state = android.stall ? 6 : 3; break;
+    case "list": if (args[1]!.split(",").length > android.limit) return undefined; android.queue = batchOf(args[1]!.split(",")); android.unshuffled = [...android.queue]; android.selected = Number(args[0]); android.position = 0; android.state = android.stall ? 6 : android.undoPlay ? 2 : 3; break;
     case "restart": android.restarts++; android.restartedAt = Date.now(); android.stall = Math.max(0, android.stall - 1); silence(android.silent - 1); android.queue = []; android.selected = 0; android.state = 1; android.repeat = 0; android.shuffle = false; return { ok: true };
     case "repeat": android.repeat = Number(args[0]); break;
     // Shuffle reverses the songs after the playing one, and turning it off puts the order back.
@@ -141,7 +143,11 @@ function apply(name: string, args: string[]): unknown {
     case "volume": android.volume = Number(args[0]); break;
     case "pause": android.state = 2; break;
     case "stop": android.state = 1; break;
-    case "play": android.state = android.stall ? 6 : 3; break;
+    case "play":
+      android.state = android.stall ? 6 : 3;
+      // Apple undoes a play that came while it set up the new queue: it pauses a moment later.
+      if (android.undoPlay) { android.undoPlay = false; android.state = 6; setTimeout(() => { android.state = 2; }, 100); }
+      break;
     // A song that plays or buffers goes on with the next one, which buffers while a stall lasts.
     case "next": if (android.selected + 1 < android.queue.length) { android.selected++; android.position = 0; if (android.state === 3 || android.state === 6) android.state = android.stall ? 6 : 3; } break;
     case "previous": android.position = 0; break;
@@ -1178,6 +1184,19 @@ test.skipIf(!supported)("the state reports the rate of Apple Music's stream in P
   // The controller has not said which rate the song has, so the state names none.
   expect(state.playback.sampleRate).toBeUndefined();
 }, 20000);
+
+test.skipIf(!supported)("a new queue that Apple pauses by itself right after the play gets one more play", async () => {
+  android.state = 2;
+  android.undoPlay = true;
+  await play("541");
+  let state: any;
+  for (const end = Date.now() + 5000; Date.now() < end; await Bun.sleep(100)) {
+    state = (await send("/state")).body.playback;
+    if (android.state === 3) break;
+  }
+  expect(android.state).toBe(3);
+  expect(android.commands.filter(command => command === "play")).toHaveLength(2);
+});
 
 test.skipIf(!supported)("a newly started Apple Music gets autoplay off and the listener's volume before any other command", async () => {
   expect((await call("volume", 0.3)).status).toBe(200);

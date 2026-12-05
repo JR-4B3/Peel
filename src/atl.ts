@@ -8,7 +8,7 @@
 // state folder. GTK needs a Wayland display even without windows, so a headless Weston from the
 // runtime runs beside ATL.
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -164,7 +164,12 @@ function signal(proc: ChildProcess | number, name: NodeJS.Signals) {
   const pid = typeof proc === "number" ? proc : proc.pid!;
   for (const each of [...descendants(pid), pid]) { try { process.kill(each, name); } catch {} }
 }
-const killPlayer = () => { for (const child of children.keys()) signal(child, "SIGKILL"); };
+// Weston's sockets, which a killed Weston leaves behind.
+const sockets = new Set<string>();
+const killPlayer = () => {
+  for (const child of children.keys()) signal(child, "SIGKILL");
+  for (const socket of sockets) for (const file of [socket, `${socket}.lock`]) rmSync(file, { force: true });
+};
 process.on("exit", killPlayer);
 // A host ended by a signal runs no exit handlers, and the player would play on without it.
 let signalsHandled = false;
@@ -202,7 +207,8 @@ async function start(): Promise<Access> {
   const weston = child("weston", join(dirs.runtime, "bin", "weston"), ["--backend=headless", "--renderer=pixman", "--shell=kiosk-shell.so",
     `--socket=${display}`, "--width=1100", "--height=800", "--no-config", "--idle-time=0"],
     { env: { PATH: "/usr/bin:/bin", HOME: homedir(), XDG_RUNTIME_DIR: runtimeDir } }, "weston.log");
-  weston.once("exit", () => { for (const file of [socket, `${socket}.lock`]) rm(file, { force: true }).catch(() => {}); });
+  sockets.add(socket);
+  weston.once("exit", () => { sockets.delete(socket); for (const file of [socket, `${socket}.lock`]) rmSync(file, { force: true }); });
   for (const until = Date.now() + 10000; !existsSync(socket); await sleep(20)) {
     if (!alive(weston) || Date.now() > until) { signal(weston, "SIGKILL"); interrupted(); throw new Error(`The hi-res display did not start. See ${log("weston.log")}`); }
   }
