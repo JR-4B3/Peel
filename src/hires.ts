@@ -298,17 +298,25 @@ class Controller {
   private chain: Promise<unknown> = Promise.resolve();
   private access?: { host: string; port: number; key: string };
   error?: string;
+  // Commands every newly started Apple Music gets before any other, since it starts with its own
+  // defaults: after a restart, a crash or standby, it would play at full volume.
+  onStart?: () => string[];
+  private started = false;
 
   // Starts Apple Music when its control socket does not answer.
   private async connect() {
     if (this.socket) return;
     const command = hiresCommand();
+    let access: { host: string; port: number; key: string };
     if (command) {
       const run = Bun.spawn([...command, "controller"], { stdout: "pipe", stderr: "pipe" });
       const [output, failure, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
       if (code !== 0) throw new Error(failure.trim().split("\n").pop() || "The hi-res player did not start.");
-      this.access = JSON.parse(output.trim().split("\n").pop()!);
-    } else this.access = await atlController();
+      access = JSON.parse(output.trim().split("\n").pop()!);
+    } else access = await atlController();
+    // Each start of Apple Music has a new key.
+    if (access.key !== this.access?.key) this.started = true;
+    this.access = access;
     const generation = ++this.generation;
     const current = () => generation === this.generation;
     this.buffer = Buffer.alloc(0);
@@ -339,37 +347,43 @@ class Controller {
   // Sends one command and returns the controller's answer. A lost connection is made once more
   // for a command that is safe to repeat. Any other command throws Uncertain instead.
   request(command: string): Promise<any> {
-    const safe = repeatable.has(command.split(" ")[0]!);
-    const uncertain = () => new Uncertain(`Apple Music may not have received "${command.split(" ")[0]}".`);
-    // While Apple Music starts, waiting returns its no-session answer instead of throwing it.
-    const run = async (retry: boolean, waiting = false): Promise<any> => {
-      await this.connect();
-      const answer = await new Promise<string>((resolve, reject) => {
-        this.waiting.push(resolve);
-        this.socket!.write(`${this.access!.key} ${command}\n`);
-        setTimeout(() => reject(safe ? new Error("Apple Music did not answer.") : uncertain()), 10000).unref();
-      }).catch(error => { this.socket?.end(); this.drop(); throw error; });
-      const value = JSON.parse(answer);
-      if (value?.error === "closed" && !safe) throw uncertain();
-      if (value?.error === "closed" && retry) return run(false);
-      if (startingUp(value) && waiting) return value;
-      if (startingUp(value) && retry) {
-        // Apple Music's player is starting, which takes about a second after the socket answers.
-        // The command did nothing meanwhile, so it is asked again until the player takes it, for
-        // up to 15 seconds.
-        for (const end = Date.now() + 15000; Date.now() < end;) {
-          await sleep(100);
-          const again = await run(false, true);
-          if (!startingUp(again)) return again;
-        }
-        return run(false);
-      }
-      if (value?.error) throw new Error(startingUp(value) ? "Apple Music's player is not running." : value.error);
-      return value;
-    };
-    const result = this.chain.catch(() => {}).then(() => run(true));
+    const result = this.chain.catch(() => {}).then(() => this.exchange(command, true));
     this.chain = result;
     return result;
+  }
+
+  private async exchange(command: string, retry: boolean, waiting = false): Promise<any> {
+    const safe = repeatable.has(command.split(" ")[0]!);
+    const uncertain = () => new Uncertain(`Apple Music may not have received "${command.split(" ")[0]}".`);
+    await this.connect();
+    if (this.started) {
+      this.started = false;
+      try { for (const first of this.onStart?.() ?? []) await this.exchange(first, true); }
+      catch (error) { this.started = true; throw error; }
+    }
+    const answer = await new Promise<string>((resolve, reject) => {
+      this.waiting.push(resolve);
+      this.socket!.write(`${this.access!.key} ${command}\n`);
+      setTimeout(() => reject(safe ? new Error("Apple Music did not answer.") : uncertain()), 10000).unref();
+    }).catch(error => { this.socket?.end(); this.drop(); throw error; });
+    const value = JSON.parse(answer);
+    if (value?.error === "closed" && !safe) throw uncertain();
+    if (value?.error === "closed" && retry) return this.exchange(command, false);
+    // While Apple Music starts, waiting returns its no-session answer instead of throwing it.
+    if (startingUp(value) && waiting) return value;
+    if (startingUp(value) && retry) {
+      // Apple Music's player is starting, which takes about a second after the socket answers.
+      // The command did nothing meanwhile, so it is asked again until the player takes it, for
+      // up to 15 seconds.
+      for (const end = Date.now() + 15000; Date.now() < end;) {
+        await sleep(100);
+        const again = await this.exchange(command, false, true);
+        if (!startingUp(again)) return again;
+      }
+      return this.exchange(command, false);
+    }
+    if (value?.error) throw new Error(startingUp(value) ? "Apple Music's player is not running." : value.error);
+    return value;
   }
 
   // Starts Apple Music again. The host stops ATL itself, and the next request starts a new one:
@@ -415,6 +429,8 @@ export async function runHiresHost() {
   // version says this is the hi-res host. build says which code it runs (src/build.ts).
   const version = "hires", build = hostBuild();
   let volume = (() => { try { return JSON.parse(readFileSync(join(hiresHome, "volume.json"), "utf8")).volume ?? 1; } catch { return 1; } })();
+  // Peel plays only what was queued: Apple's autoplay would add similar songs at the end.
+  control.onStart = () => ["autoplay false", `volume ${muted ? 0 : volume}`];
   let repeat = 0, shuffle = false;
   // The whole queue in Apple Music's order, history included, and Peel's song for each entry.
   let order: number[] = [];
@@ -1538,7 +1554,10 @@ export async function runHiresHost() {
   });
   // Apple Music runs as the host's child, so it stops with the host. A Peel that asks the host to
   // quit while Peels still use it starts a newer host right after, which starts Apple Music again.
+  // Before Apple Music is ready, a stop must not wait behind its start, which can take minutes.
+  const stopStarting = async () => { if (hiresCommand()) await stopPlayer(); else await atlStop(); };
   const quit = async () => {
+    if (!ready) { await stopStarting(); process.exit(0); }
     await control.request("pause").catch(() => {});
     await stopPlayer();
     process.exit(0);
@@ -1551,6 +1570,7 @@ export async function runHiresHost() {
     if (owners.size || leaving) return;
     leaving = true;
     try {
+      if (!ready) { await stopStarting(); process.exit(0); }
       await control.request("pause").catch(() => {});
       if (owners.size) return;
       await stopPlayer();
@@ -1628,11 +1648,8 @@ export async function runHiresHost() {
   for (;;) {
     try {
       await control.request("ping");
-      // Peel plays only what was queued: Apple's autoplay would add similar songs at the end.
-      await control.request("autoplay false");
       await control.request("repeat 0");
       await control.request("shuffle 0");
-      await control.request(`volume ${volume}`);
       await read().catch(() => {});
       ready = true; control.error = undefined;
       break;

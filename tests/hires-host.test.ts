@@ -213,7 +213,9 @@ beforeAll(async () => {
   await writeFile(command, [
     "#!/bin/sh",
     `echo "$*" >> '${log}'`,
-    `[ "$1" = controller ] && printf '%s\\n' '{"host":"127.0.0.1","port":${controlPort},"key":"offline"}'`,
+    // The key changes when a test writes another into the key file, as for a new player.
+    `key=offline; [ -e '${join(temporary, "key")}' ] && read -r key < '${join(temporary, "key")}'`,
+    `[ "$1" = controller ] && printf '%s\\n' '{"host":"127.0.0.1","port":${controlPort},"key":"'$key'"}'`,
     `[ "$1 $2" = "session idle" ] && { trap "echo interrupted >> '${log}'; exit 0" USR1; echo waiting >> '${log}'; t=0.5; [ -e '${join(temporary, "idle-waits")}' ] && t=5; /bin/sleep $t & wait $!; echo stopped >> '${log}'; }`,
     "exit 0", "",
   ].join("\n"), { mode: 0o700 });
@@ -1176,6 +1178,28 @@ test.skipIf(!supported)("the state reports the rate of Apple Music's stream in P
   // The controller has not said which rate the song has, so the state names none.
   expect(state.playback.sampleRate).toBeUndefined();
 }, 20000);
+
+test.skipIf(!supported)("a newly started Apple Music gets autoplay off and the listener's volume before any other command", async () => {
+  expect((await call("volume", 0.3)).status).toBe(200);
+  await play("531");
+  try {
+    // Apple Music ends (a crash, or a restart) and the next connection reaches a new player,
+    // which starts at full volume with Apple's autoplay on.
+    writeFileSync(join(temporary, "key"), "second");
+    android.volume = 1;
+    android.commands.length = 0;
+    android.dropAfter.add("state");
+    await send("/state");
+    expect((await call("pause")).status).toBe(200);
+    const first = android.commands.findIndex(command => command === "autoplay false");
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(android.commands.slice(first, first + 2)).toEqual(["autoplay false", "volume 0.3"]);
+    expect(android.volume).toBe(0.3);
+  } finally {
+    rmSync(join(temporary, "key"), { force: true });
+    await call("volume", 1);
+  }
+});
 
 test.skipIf(!supported)("a rate read that finds no stream waits five seconds, and the next song still gets its rate", async () => {
   // At volume 0 the silence check stays off, so only the rate reads run pactl.

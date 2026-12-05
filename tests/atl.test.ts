@@ -4,7 +4,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applySettings, atlController, atlDirs, atlReady, playerElsewhere, signedIn } from "../src/atl";
+import { applySettings, atlController, atlDirs, atlStatus, atlReady, playerElsewhere, signedIn } from "../src/atl";
 
 const home = mkdtempSync(join(tmpdir(), "peel-atl-"));
 // Bun runs every test file in one process, so the folders go back afterwards.
@@ -39,6 +39,13 @@ test("the settings for bit-perfect hi-res replace the app's own values and keep 
   expect(readFileSync(playback, "utf8")).toBe(xml);
 });
 
+test("an empty preferences file, which Android writes as <map />, gets the settings too", async () => {
+  mkdirSync(prefs(), { recursive: true });
+  writeFileSync(join(prefs(), "preferences.xml"), "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map />\n");
+  await applySettings();
+  expect(readFileSync(join(prefs(), "preferences.xml"), "utf8")).toContain('<boolean name="key_sound_check" value="false" />');
+});
+
 test("Apple Music counts as signed in once it records an active subscription", async () => {
   expect(signedIn()).toBe(false);
   await applySettings();
@@ -61,6 +68,8 @@ test("a player that another process started counts until it ends, and a reused p
     expect(playerElsewhere()).toBe(false);
     writeFileSync(join(atlDirs().state, "player.json"), JSON.stringify([player.pid, other.pid]));
     expect(playerElsewhere()).toBe(true);
+    // peel --hires status shows it.
+    expect(atlStatus().running).toBe(player.pid);
     player.kill(); await player.exited;
     expect(playerElsewhere()).toBe(false);
   } finally { player.kill(); other.kill(); }

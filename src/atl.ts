@@ -8,7 +8,7 @@
 // state folder. GTK needs a Wayland display even without windows, so a headless Weston from the
 // runtime runs beside ATL.
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -46,7 +46,7 @@ export const runtimeInstalled = () => existsSync(join(atlDirs().runtime, "bin", 
 export const appleInstalled = () => !!apks();
 // Apple Music records an active subscription once the listener signed in.
 export function signedIn() {
-  try { return /<int name="subscription_status" value="1" \/>/.test(readFileSync(prefsFile(`${APPLE}.playback_preferences.xml`), "utf8")); } catch { return false; }
+  try { return /<int name="subscription_status" value="1"\s*\/>/.test(readFileSync(prefsFile(`${APPLE}.playback_preferences.xml`), "utf8")); } catch { return false; }
 }
 export const atlReady = () => process.platform === "linux" && runtimeInstalled() && appleInstalled() && signedIn();
 
@@ -68,9 +68,11 @@ export async function applySettings() {
   for (const [file, values] of Object.entries(SETTINGS)) {
     const path = prefsFile(file);
     let xml = existsSync(path) ? await readFile(path, "utf8") : "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n</map>\n";
+    // Android writes an empty map as <map />.
+    xml = xml.replace(/<map\s*\/>/, "<map>\n</map>");
     for (const [name, value] of Object.entries(values)) {
       const line = typeof value === "boolean" ? `<boolean name="${name}" value="${value}" />` : `<string name="${name}">${xmlEscape(value)}</string>`;
-      const existing = new RegExp(`<(boolean|string) name="${name}"(?: value="[^"]*" />|>[^<]*</string>)`);
+      const existing = new RegExp(`<(boolean|string) name="${name}"(?: value="[^"]*"\\s*/>|>[^<]*</string>)`);
       xml = existing.test(xml) ? xml.replace(existing, line) : xml.replace("</map>", `    ${line}\n</map>`);
     }
     await mkdir(join(path, ".."), { recursive: true, mode: 0o700 });
@@ -126,6 +128,12 @@ export function atlController(): Promise<Access> {
   return starting ??= start().finally(() => { starting = undefined; });
 }
 
+// Every Weston and ATL this process started that still runs, also while they start.
+const children = new Map<ChildProcess, "weston" | "atl">();
+// Counts the stops, so a start that a stop interrupted ends instead of going on.
+let stops = 0;
+let displays = 0;
+
 // The processes of the running player, so a host that ended without stopping them (killed, or
 // crashed) does not leave a second Apple Music playing beside the next one.
 const pidFile = () => join(atlDirs().state, "player.json");
@@ -136,14 +144,27 @@ function playerPids(): number[] {
   } catch { return []; }
 }
 function killLeftovers() {
-  for (const pid of playerPids()) { try { process.kill(pid, "SIGKILL"); } catch {} }
+  for (const pid of playerPids()) signal(pid, "SIGKILL");
 }
 // A player that another process, the host of an open Peel, started.
 export const playerElsewhere = () => !running && playerPids().length > 0;
 function refuseWhilePlaying() {
   if (playerElsewhere()) throw new Error("Hi-res plays in an open Peel. Close Peel, then run this again.");
 }
-const killPlayer = () => { running?.atl.kill("SIGKILL"); running?.weston.kill("SIGKILL"); };
+// A process and everything it started. ART starts dex2oat, which compiles the app, in a process
+// group of its own, so only its parent's list of children leads to it.
+function descendants(pid: number): number[] {
+  let tasks: string[] = [];
+  try { tasks = readdirSync(`/proc/${pid}/task`); } catch { return []; }
+  return tasks.flatMap(task => {
+    try { return readFileSync(`/proc/${pid}/task/${task}/children`, "utf8").split(" ").filter(Boolean).map(Number); } catch { return []; }
+  }).flatMap(child => [child, ...descendants(child)]);
+}
+function signal(proc: ChildProcess | number, name: NodeJS.Signals) {
+  const pid = typeof proc === "number" ? proc : proc.pid!;
+  for (const each of [...descendants(pid), pid]) { try { process.kill(each, name); } catch {} }
+}
+const killPlayer = () => { for (const child of children.keys()) signal(child, "SIGKILL"); };
 process.on("exit", killPlayer);
 // A host ended by a signal runs no exit handlers, and the player would play on without it.
 let signalsHandled = false;
@@ -153,8 +174,19 @@ function stopWithSignals() {
   for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130], ["SIGHUP", 129]] as const) process.once(signal, () => { killPlayer(); process.exit(code); });
 }
 
+function child(kind: "weston" | "atl", command: string, args: string[], options: Parameters<typeof spawn>[2], logName: string) {
+  const out = openSync(log(logName), "w");
+  const proc = spawn(command, args, { ...options, stdio: ["ignore", out, out] });
+  closeSync(out);
+  children.set(proc, kind);
+  proc.once("exit", () => children.delete(proc));
+  return proc;
+}
+
 async function start(): Promise<Access> {
   await atlStop();
+  const stop = stops;
+  const interrupted = () => { if (stops !== stop) throw new Error("The hi-res player was stopped while it started."); };
   killLeftovers();
   stopWithSignals();
   const dirs = atlDirs(), files = apks();
@@ -163,20 +195,21 @@ async function start(): Promise<Access> {
   if (!signedIn()) throw new Error("Apple Music is not signed in. Run: peel --hires signin");
   await Promise.all([dirs.state, dirs.cache, dirs.app].map(dir => mkdir(dir, { recursive: true, mode: 0o700 })));
   await applySettings();
+  interrupted();
   const runtimeDir = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid!()}`;
-  const display = `peel-hires-${process.pid}`;
-  const weston = spawn(join(dirs.runtime, "bin", "weston"), ["--backend=headless", "--renderer=pixman", "--shell=kiosk-shell.so",
-    `--socket=${display}`, "--width=1100", "--height=800", "--no-config", "--idle-time=0"], {
-    env: { PATH: "/usr/bin:/bin", HOME: homedir(), XDG_RUNTIME_DIR: runtimeDir },
-    stdio: ["ignore", openSync(log("weston.log"), "w"), "ignore"],
-  });
-  for (const until = Date.now() + 10000; !existsSync(join(runtimeDir, display)); await sleep(20)) {
-    if (!alive(weston) || Date.now() > until) { weston.kill("SIGKILL"); throw new Error(`The hi-res display did not start. See ${log("weston.log")}`); }
+  // A new name for each Weston, so a new one never meets the socket of one that was killed.
+  const display = `peel-hires-${process.pid}-${++displays}`, socket = join(runtimeDir, display);
+  const weston = child("weston", join(dirs.runtime, "bin", "weston"), ["--backend=headless", "--renderer=pixman", "--shell=kiosk-shell.so",
+    `--socket=${display}`, "--width=1100", "--height=800", "--no-config", "--idle-time=0"],
+    { env: { PATH: "/usr/bin:/bin", HOME: homedir(), XDG_RUNTIME_DIR: runtimeDir } }, "weston.log");
+  weston.once("exit", () => { for (const file of [socket, `${socket}.lock`]) rm(file, { force: true }).catch(() => {}); });
+  for (const until = Date.now() + 10000; !existsSync(socket); await sleep(20)) {
+    if (!alive(weston) || Date.now() > until) { signal(weston, "SIGKILL"); interrupted(); throw new Error(`The hi-res display did not start. See ${log("weston.log")}`); }
   }
   const access: Access = { host: "127.0.0.1", port: await freePort(), key: Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("hex") };
+  if (stops !== stop) { signal(weston, "SIGTERM"); interrupted(); }
   const keyFile = join(dirs.state, "control-key");
   writeFileSync(keyFile, access.key, { mode: 0o600 });
-  const out = openSync(log("atl.log"), "w");
   const env: Record<string, string> = {
     PATH: "/usr/bin:/bin", HOME: homedir(), XDG_RUNTIME_DIR: runtimeDir, WAYLAND_DISPLAY: display,
     ANDROID_APP_DATA_DIR: dirs.app, XDG_CACHE_HOME: dirs.cache, PEEL_CONTROL: `${access.port} ${keyFile}`, PEEL_PLAYBACK_SERVICE: SERVICE,
@@ -188,32 +221,33 @@ async function start(): Promise<Access> {
   };
   if (process.env.PEEL_HIRES_SINK) env.PIPEWIRE_NODE = process.env.PEEL_HIRES_SINK;
   // -Xmx512m: ExoPlayer buffers about 190 MB of a 192 kHz song, more than ART's default heap.
-  const atl = spawn(join(dirs.runtime, "bin", "android-translation-layer"), ["-X", "-Xmx512m", "--instrument", "android.media.session.PeelPlayback",
-    ...files.files.map(name => join(dirs.apk, name))], { cwd: dirs.apk, env, stdio: ["ignore", out, out] });
-  closeSync(out);
+  const atl = child("atl", join(dirs.runtime, "bin", "android-translation-layer"), ["-X", "-Xmx512m", "--instrument", "android.media.session.PeelPlayback",
+    ...files.files.map(name => join(dirs.apk, name))], { cwd: dirs.apk, env }, "atl.log");
   const current: Running = { weston, atl, access, display };
   running = current;
   writeFileSync(pidFile(), JSON.stringify([atl.pid, weston.pid]), { mode: 0o600 });
   // ATL and Weston live and end together.
-  atl.on("exit", () => { if (alive(weston)) weston.kill("SIGTERM"); if (running === current) running = undefined; });
-  weston.on("exit", () => { if (alive(atl)) atl.kill("SIGKILL"); if (running === current) running = undefined; });
+  atl.once("exit", () => { if (alive(weston)) signal(weston, "SIGTERM"); if (running === current) running = undefined; });
+  weston.once("exit", () => { if (alive(atl)) signal(atl, "SIGKILL"); if (running === current) running = undefined; });
   for (const until = Date.now() + 180000; ; await sleep(100)) {
+    interrupted();
     if (!alive(atl)) throw new Error(`Apple Music stopped while starting. See ${log("atl.log")}`);
     try { if ((await ask(access, "ping", 1000))?.ok) return access; } catch {}
     if (Date.now() > until) { await atlStop(); throw new Error(`Apple Music did not start within 3 minutes. See ${log("atl.log")}`); }
   }
 }
 
-// Stops ATL and Weston. ATL is killed: Apple's static destructors can hang in exit().
+// Stops ATL and Weston, also while they start. ATL is killed: Apple's static destructors can hang
+// in exit().
 export async function atlStop() {
-  const current = running;
+  stops++;
   running = undefined;
-  if (!current) return;
-  current.atl.kill("SIGKILL");
-  current.weston.kill("SIGTERM");
-  const ended = (child: ChildProcess) => alive(child) ? new Promise(resolve => child.once("exit", resolve)) : Promise.resolve();
-  await Promise.race([Promise.all([ended(current.atl), ended(current.weston)]), sleep(5000)]);
-  if (alive(current.weston)) current.weston.kill("SIGKILL");
+  const all = [...children];
+  if (!all.length) return;
+  for (const [proc, kind] of all) signal(proc, kind === "atl" ? "SIGKILL" : "SIGTERM");
+  const ended = (proc: ChildProcess) => alive(proc) ? new Promise(resolve => proc.once("exit", resolve)) : Promise.resolve();
+  await Promise.race([Promise.all(all.map(([proc]) => ended(proc))), sleep(5000)]);
+  for (const [proc] of all) if (alive(proc)) signal(proc, "SIGKILL");
 }
 
 // ---- Setup: runtime, Apple Music, sign-in ------------------------------------------------------
@@ -307,20 +341,27 @@ export async function signIn(say: (text: string) => void = console.log) {
   await atlStop();
   await Promise.all([dirs.state, dirs.cache, dirs.app].map(dir => mkdir(dir, { recursive: true, mode: 0o700 })));
   await applySettings();
-  say("Opening Apple Music. Sign in there; the window closes once your subscription shows as active.");
+  // Signed in already, the listener signs in again or switches accounts, and closes the window.
+  const again = signedIn();
+  say(again ? "Opening Apple Music. Sign in again there, then close its window." : "Opening Apple Music. Sign in there; the window closes once your subscription shows as active.");
   const env: Record<string, string> = { PATH: "/usr/bin:/bin", HOME: homedir(), ANDROID_APP_DATA_DIR: dirs.app, XDG_CACHE_HOME: dirs.cache, GSK_RENDERER: "cairo", GTK_A11Y: "none", DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent" };
   for (const name of ["XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "LANG"]) if (process.env[name]) env[name] = process.env[name]!;
   const out = openSync(log("signin.log"), "w");
   const app = spawn(join(dirs.runtime, "bin", "android-translation-layer"), ["-w", "1100", "-h", "800", "-X", "-Xmx512m", ...files.files.map(name => join(dirs.apk, name))],
     { cwd: dirs.apk, env, stdio: ["ignore", out, out] });
   closeSync(out);
+  const stop = () => { signal(app, "SIGKILL"); process.exit(130); };
+  process.once("SIGINT", stop).once("SIGTERM", stop);
   try {
     for (const until = Date.now() + 15 * 60000; ; await sleep(2000)) {
-      if (signedIn()) { await sleep(3000); say("Signed in."); return; }
-      if (!alive(app)) throw new Error("Apple Music closed before the sign-in finished. Run peel --hires signin again.");
-      if (Date.now() > until) throw new Error("Not signed in after 15 minutes.");
+      if (!again && signedIn()) { await sleep(3000); say("Signed in."); return; }
+      if (!alive(app)) {
+        if (again && signedIn()) { say("Signed in."); return; }
+        throw new Error("Apple Music closed before the sign-in finished. Run peel --hires signin again.");
+      }
+      if (!again && Date.now() > until) throw new Error("Not signed in after 15 minutes.");
     }
-  } finally { app.kill("SIGKILL"); }
+  } finally { process.off("SIGINT", stop).off("SIGTERM", stop); signal(app, "SIGKILL"); }
 }
 
 export async function atlSetup(say: (text: string) => void = console.log) {
@@ -336,6 +377,6 @@ export function atlStatus() {
   const dirs = atlDirs();
   return {
     runtime: runtimeInstalled() ? dirs.runtime : "missing", apple: apks()?.version ?? "missing", signedIn: signedIn(),
-    running: running && alive(running.atl) ? running.atl.pid : undefined, logs: dirs.state,
+    running: running && alive(running.atl) ? running.atl.pid : playerPids()[0], logs: dirs.state,
   };
 }

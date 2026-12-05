@@ -34,22 +34,22 @@ Subject: [PATCH 7/7] media: in-process MediaSession, MPRIS and Peel's control
   outside android.*.
 ---
  .../android_media_session_MediaSession.h      |   8 +-
- .../android_media_session_MediaSession.c      | 161 ++++---
+ .../android_media_session_MediaSession.c      | 161 +++++--
  .../android/media/MediaDescription.java       | 119 +++++-
  src/api-impl/android/media/MediaMetadata.java | 128 +++++-
  src/api-impl/android/media/MediaRouter.java   | 344 ++++++++++++++-
  .../android/media/PlaybackParams.java         |  76 ++++
  .../android/media/RemoteControlClient.java    |   7 +
  .../android/media/browse/MediaBrowser.java    | 291 +++++++++++++
- .../media/session/MediaController.java        | 257 +++++++++++-
- .../android/media/session/MediaSession.java   | 395 +++++++++++++++---
- .../android/media/session/PeelControl.java    | 264 ++++++++++++
+ .../media/session/MediaController.java        | 257 ++++++++++-
+ .../android/media/session/MediaSession.java   | 400 +++++++++++++++---
+ .../android/media/session/PeelControl.java    | 258 +++++++++++
  .../android/media/session/PeelPlayback.java   |  29 ++
  .../android/media/session/PlaybackState.java  | 293 +++++++++++--
  .../service/media/MediaBrowserService.java    | 100 ++++-
  src/api-impl/meson.build                      |   3 +
  src/main-executable/main.c                    |   3 +-
- 16 files changed, 2329 insertions(+), 149 deletions(-)
+ 16 files changed, 2328 insertions(+), 149 deletions(-)
  create mode 100644 src/api-impl/android/media/PlaybackParams.java
  create mode 100644 src/api-impl/android/media/RemoteControlClient.java
  create mode 100644 src/api-impl/android/media/browse/MediaBrowser.java
@@ -1659,7 +1659,7 @@ index 457462d6..46be0a69 100644
  	}
  }
 diff --git a/src/api-impl/android/media/session/MediaSession.java b/src/api-impl/android/media/session/MediaSession.java
-index d1ad72e2..67f4baba 100644
+index d1ad72e2..f483697b 100644
 --- a/src/api-impl/android/media/session/MediaSession.java
 +++ b/src/api-impl/android/media/session/MediaSession.java
 @@ -12,16 +12,93 @@ import android.media.MediaMetadata;
@@ -1758,7 +1758,7 @@ index d1ad72e2..67f4baba 100644
  		long id;
  		MediaDescription description;
  
-@@ -29,114 +106,334 @@ public class MediaSession {
+@@ -29,114 +106,339 @@ public class MediaSession {
  			this.description = description;
  			this.id = id;
  		}
@@ -1904,8 +1904,11 @@ index d1ad72e2..67f4baba 100644
 +
 +	public void setPlaybackState(final PlaybackState state) {
 +		playbackState = state;
-+		if (state != null)
-+			android.util.Slog.i("MediaSession", "playback state " + state.state + " position " + state.position);
++		// When the playing entry changed, for PeelControl's songRate.
++		if (state != null && state.getActiveQueueItemId() != activeItem) {
++			activeItem = state.getActiveQueueItemId();
++			activeSince = android.os.SystemClock.elapsedRealtime();
++		}
 +		updateMpris();
 +		notifyControllers(new ControllerCall() {
 +			@Override
@@ -1914,16 +1917,18 @@ index d1ad72e2..67f4baba 100644
 +			}
 +		});
 +	}
++
++	volatile long activeItem = Long.MIN_VALUE, activeSince;
++
++	PlaybackState getPlaybackState() {
++		return playbackState;
++	}
  
 -	public void setPlaybackState(PlaybackState state) {
 -		String title = null;
 -		String subTitle = null;
 -		String artUrl = null;
 -		if (queue != null)
-+	PlaybackState getPlaybackState() {
-+		return playbackState;
-+	}
-+
 +	/* Publish state and track to the desktop (MPRIS). The track comes from the session metadata,
 +	 * else from the active queue item. */
 +	private void updateMpris() {
@@ -1991,8 +1996,9 @@ index d1ad72e2..67f4baba 100644
 +
 +	List<QueueItem> getQueue() {
 +		return queue;
-+	}
-+
+ 	}
+ 
+-	public void release() {}
 +	public void setQueueTitle(final CharSequence title) {
 +		queueTitle = title;
 +		notifyControllers(new ControllerCall() {
@@ -2005,9 +2011,8 @@ index d1ad72e2..67f4baba 100644
 +
 +	CharSequence getQueueTitle() {
 +		return queueTitle;
- 	}
- 
--	public void release() {}
++	}
++
 +	public void setExtras(final Bundle extras) {
 +		this.extras = extras;
 +		notifyControllers(new ControllerCall() {
@@ -2070,23 +2075,23 @@ index d1ad72e2..67f4baba 100644
 +	ClassLoader callbackClassLoader() {
 +		Callback c = callback;
 +		return c != null ? c.getClass().getClassLoader() : getClass().getClassLoader();
-+	}
-+
+ 	}
+ 
+-	public void setRatingType(int ratingType) {}
 +	PendingIntent getSessionActivity() {
 +		return sessionActivity;
 +	}
 +
 +	public void setRatingType(int ratingType) {
 +		this.ratingType = ratingType;
- 	}
- 
--	public void setRatingType(int ratingType) {}
-+	int getRatingType() {
-+		return ratingType;
 +	}
  
 -	public void setQueueTitle(CharSequence title) {}
 -	protected native void nativeSetState(int state, long actions, long position, long updateTime, String title, String subTitle, String artUrl);
++	int getRatingType() {
++		return ratingType;
++	}
++
 +	protected native void nativeSetState(int state, long actions, long position, long updateTime, String title, String artist, String album, long duration, String artUrl);
  	protected native void nativeSetCallback(Callback callback);
  
@@ -2142,10 +2147,10 @@ index d1ad72e2..67f4baba 100644
  }
 diff --git a/src/api-impl/android/media/session/PeelControl.java b/src/api-impl/android/media/session/PeelControl.java
 new file mode 100644
-index 00000000..f576cbd8
+index 00000000..9fe1768b
 --- /dev/null
 +++ b/src/api-impl/android/media/session/PeelControl.java
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,258 @@
 +package android.media.session;
 +
 +import android.media.AudioTrack;
@@ -2357,8 +2362,6 @@ index 00000000..f576cbd8
 +		return json.append("]}").toString();
 +	}
 +
-+	private static long lastItem = Long.MIN_VALUE, itemSince;
-+
 +	private static String state(MediaController c) {
 +		PlaybackState state = c.getPlaybackState();
 +		MediaMetadata meta = c.getMetadata();
@@ -2385,13 +2388,9 @@ index 00000000..f576cbd8
 +		// when it opened around or after that entry started, or when no new track opened for a
 +		// while, as when the next song has the same format and plays on the same track.
 +		if (state != null) {
-+			long item = state.getActiveQueueItemId(), now = SystemClock.elapsedRealtime();
-+			if (item != lastItem) {
-+				lastItem = item;
-+				itemSince = now;
-+			}
++			long item = state.getActiveQueueItemId(), since = MediaSession.current != null ? MediaSession.current.activeSince : 0;
 +			int rate = AudioTrack.openRate;
-+			if (rate > 0 && (AudioTrack.openedAt >= itemSince - 500 || now - itemSince > 2500))
++			if (rate > 0 && (AudioTrack.openedAt >= since - 500 || SystemClock.elapsedRealtime() - since > 2500))
 +				json.append(json.length() > 1 ? "," : "").append("\"songRate\":").append(rate).append(",\"rateItem\":").append(item);
 +		}
 +		return json.append("}").toString();
