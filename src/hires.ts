@@ -372,6 +372,13 @@ class Controller {
     return result;
   }
 
+  // Starts Apple Music again. The host stops ATL itself, and the next request starts a new one:
+  // asked to quit, ATL would still answer for a moment, and the queue sent then would be lost.
+  // A stand-in controller restarts on its own command.
+  restart(): Promise<void> {
+    return hiresCommand() ? this.request("restart").then(() => {}) : this.exclusive(atlStop);
+  }
+
   // Runs task between requests: after those sent before it, and before any sent while it runs.
   // The task may stop Apple Music, so the connection is dropped after it and the next request
   // starts it again.
@@ -1460,7 +1467,7 @@ export async function runHiresHost() {
       const began = Date.now(), saved = methods.exportPlayback!() as Saved;
       let stage = "restart";
       try {
-        await control.request("restart");
+        await control.restart();
         // Apple Music starts again with the next command, and its session can take a few seconds.
         // A queue sent before it is there is lost.
         stage = "wait for Apple Music";

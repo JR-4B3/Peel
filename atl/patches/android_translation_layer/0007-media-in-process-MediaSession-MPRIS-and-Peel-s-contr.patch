@@ -43,13 +43,13 @@ Subject: [PATCH 7/7] media: in-process MediaSession, MPRIS and Peel's control
  .../android/media/browse/MediaBrowser.java    | 291 +++++++++++++
  .../media/session/MediaController.java        | 257 +++++++++++-
  .../android/media/session/MediaSession.java   | 395 +++++++++++++++---
- .../android/media/session/PeelControl.java    | 268 ++++++++++++
+ .../android/media/session/PeelControl.java    | 264 ++++++++++++
  .../android/media/session/PeelPlayback.java   |  29 ++
  .../android/media/session/PlaybackState.java  | 293 +++++++++++--
  .../service/media/MediaBrowserService.java    | 100 ++++-
  src/api-impl/meson.build                      |   3 +
  src/main-executable/main.c                    |   3 +-
- 16 files changed, 2333 insertions(+), 149 deletions(-)
+ 16 files changed, 2329 insertions(+), 149 deletions(-)
  create mode 100644 src/api-impl/android/media/PlaybackParams.java
  create mode 100644 src/api-impl/android/media/RemoteControlClient.java
  create mode 100644 src/api-impl/android/media/browse/MediaBrowser.java
@@ -2142,10 +2142,10 @@ index d1ad72e2..67f4baba 100644
  }
 diff --git a/src/api-impl/android/media/session/PeelControl.java b/src/api-impl/android/media/session/PeelControl.java
 new file mode 100644
-index 00000000..1ba82742
+index 00000000..f576cbd8
 --- /dev/null
 +++ b/src/api-impl/android/media/session/PeelControl.java
-@@ -0,0 +1,268 @@
+@@ -0,0 +1,264 @@
 +package android.media.session;
 +
 +import android.media.AudioTrack;
@@ -2264,10 +2264,6 @@ index 00000000..1ba82742
 +				Runtime rt = Runtime.getRuntime();
 +				return "{\"heap\":" + (rt.totalMemory() - rt.freeMemory()) / 1048576 + ",\"views\":" + android.view.View.atl_live.get() + "}";
 +			}
-+			case "restart":
-+				// The host starts the app again. exit() can hang in the app's static destructors.
-+				new Thread() { public void run() { SystemClock.sleep(200); Runtime.getRuntime().halt(0); } }.start();
-+				return "{\"ok\":true}";
 +		}
 +		MediaSession session = MediaSession.current;
 +		if (session == null)
