@@ -58,7 +58,7 @@ The run passed twice in a row. Only about 0.4% of the 24-bit samples fall on the
 - Lossless on, Wi-Fi quality `HIGH_RES_LOSSLESS`, Sound Check off.
 - `key_is_bit_stream_switching_enabled=false` in `shared_prefs/com.apple.android.music.playback_preferences.xml`, written while the app is stopped. With switching on, ExoPlayer starts each song on AAC and moves to ALAC 10 to 20 seconds in.
 - `clock.allowed-rates` in PipeWire covering the device's rates, the stream and device volume at 100%, and no other stream on the device.
-- Patch 0011, so tracks the app never plays do not hold the device's rate.
+- ATL patch 0006 (`AudioTrack`), which opens ALSA on a track's first write, so tracks the app never plays do not hold the device's rate.
 
 1. **Turn on lossless.** Set Lossless and Hi-Res Lossless in Settings > Audio Quality, or write `key_lossless_enabled` and the Wi-Fi quality preference directly. Turn off Sound Check, crossfade and EQ. Confirm with `dumpf ExoPlayerImplInternal renderers.0.inputFormat` that the track is `audio/alac` and with `.decoderOutputSampleRate` and `.bitsPerChannel` that the decoder outputs 24-bit at the source rate.
 2. **24-bit and float in ATL's `AudioTrack`.** Accept `ENCODING_PCM_FLOAT`, `ENCODING_PCM_24BIT_PACKED`, `ENCODING_PCM_32BIT` and `ENCODING_PCM_8BIT` in the constructor and `AudioTrack.Builder`. Open ALSA with the matching format (`FLOAT_LE`, `S24_3LE`, `S32_LE`) at the requested rate up to 192 kHz. Compute frame sizes from the encoding instead of the hardcoded 2 bytes. Add `write(float[])` and format-aware `write(ByteBuffer)`. Make `getMinBufferSize()` honour the encoding and rate. Skip volume scaling at unity, and scale in the right sample format otherwise.

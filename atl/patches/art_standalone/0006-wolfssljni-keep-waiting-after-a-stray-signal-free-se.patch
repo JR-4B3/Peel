@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Sat, 5 Dec 2026 14:40:27 +0100
+Subject: [PATCH 6/6] wolfssljni: keep waiting after a stray signal, free
+ sessions in finalize once
+
+poll() returning EINTR ended the wait with a failure, so any signal sent
+to a thread in a TLS read failed the connection. The wait now goes on
+unless the socket was closed, which the existing descriptor check
+catches. finalize() calls freeSSL(), which takes the lock and does
+nothing for a freed session, instead of checking and clearing the state
+without the lock.
+---
+ .../wolfssljni/native/com_wolfssl_WolfSSLSession.c | 14 ++++++++------
+ .../src/java/com/wolfssl/WolfSSLSession.java       |  8 ++------
+ 2 files changed, 10 insertions(+), 12 deletions(-)
+
+diff --git a/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c b/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c
+index c9109eca..f65af83c 100644
+--- a/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c
++++ b/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c
+@@ -609,15 +609,17 @@ static int socketSelect(int sockfd, int timeout_ms, int rx)
+             }
+             return WOLFJNI_SELECT_FAIL;
+         }
+-        if (result < 0) {
+-            /* a signal, such as the one that wakes threads blocked on a closed socket */
++        if (result < 0 && errno != EINTR) {
+             return WOLFJNI_SELECT_FAIL;
+         }
+-
+-        waited += slice;
+-        if (timeout_ms > 0 && waited >= timeout_ms) {
+-            return WOLFJNI_TIMEOUT;
++        if (result == 0) {
++            waited += slice;
++            if (timeout_ms > 0 && waited >= timeout_ms) {
++                return WOLFJNI_TIMEOUT;
++            }
+         }
++        /* a signal, such as the one that wakes threads blocked on a closed socket, only ends the
++         * wait if the socket was closed */
+         if (fstat(sockfd, &st) != 0 || st.st_ino != st0.st_ino ||
+                 st.st_dev != st0.st_dev) {
+             return WOLFJNI_SELECT_FAIL;
+diff --git a/external/wolfssljni/src/java/com/wolfssl/WolfSSLSession.java b/external/wolfssljni/src/java/com/wolfssl/WolfSSLSession.java
+index 2a69810c..fcf2a2ae 100644
+--- a/external/wolfssljni/src/java/com/wolfssl/WolfSSLSession.java
++++ b/external/wolfssljni/src/java/com/wolfssl/WolfSSLSession.java
+@@ -3243,12 +3243,8 @@ public class WolfSSLSession {
+     @Override
+     protected void finalize() throws Throwable
+     {
+-        if (this.active == true) {
+-            /* free resources, set state */
+-            this.freeSSL();
+-            this.active = false;
+-            this.sslPtr = 0;
+-        }
++        /* freeSSL() takes the lock and does nothing once the session is freed */
++        this.freeSSL();
+         super.finalize();
+     }
+ 

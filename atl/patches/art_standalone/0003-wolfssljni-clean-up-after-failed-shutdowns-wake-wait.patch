@@ -1,7 +1,7 @@
-From 88df9a84232c0c1139100681b2e4cdbd34e0b2eb Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
 Date: Sat, 5 Dec 2026 13:41:08 +0100
-Subject: [PATCH 3/4] wolfssljni: clean up after failed shutdowns, wake waits
+Subject: [PATCH 3/6] wolfssljni: clean up after failed shutdowns, wake waits
  on  closed sockets
 
 - close() skipped freeSSL() and the socket close when the TLS shutdown

@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Sat, 5 Dec 2026 14:40:27 +0100
+Subject: [PATCH 5/6] art: compile app oat files for their class loader context
+
+ART-standalone compiled each APK without a class loader context. Apple
+Music shares 14 classes with the framework jar, so at load time the
+recorded empty context did not match, ART logged "Found duplicate
+classes, falling back to extracting from APK" and ran the app from the
+interpreter and JIT on every start. Pass the loader's context to dex2oat,
+and compile again when a cached oat file records a different context.
+Resource-only APKs (no dex files) are skipped as before.
+
+Cold service start 14.5 s -> 1.3 s, warm audio start 4.0 s -> 1.8 s.
+---
+ art/runtime/oat_file_assistant.cc | 19 +++++++++++++++----
+ art/runtime/oat_file_assistant.h  |  5 ++++-
+ art/runtime/oat_file_manager.cc   |  2 +-
+ 3 files changed, 20 insertions(+), 6 deletions(-)
+
+diff --git a/art/runtime/oat_file_assistant.cc b/art/runtime/oat_file_assistant.cc
+index 8645ef12..5e893051 100644
+--- a/art/runtime/oat_file_assistant.cc
++++ b/art/runtime/oat_file_assistant.cc
+@@ -204,10 +204,18 @@ bool OatFileAssistant::IsUpToDate() {
+   return GetBestInfo().Status() == kOatUpToDate;
+ }
+ 
+-std::unique_ptr<OatFile> OatFileAssistant::GetBestOatFile() {
+-  // framework-res.apk contains no dex files.
+-  bool is_framework_res = dex_location_.compare(dex_location_.size() - (sizeof("framework-res.apk")-1), sizeof("framework-res.apk")-1, "framework-res.apk") == 0;
+-  if (!IsUpToDate() && !is_framework_res) {
++std::unique_ptr<OatFile> OatFileAssistant::GetBestOatFile(const ClassLoaderContext* context) {
++  // Resource-only APKs such as framework-res.apk and split APKs contain no dex files.
++  bool stale_context = false;
++  if (context != nullptr && IsUpToDate()) {
++    const OatFile* file = GetBestInfo().GetFile();
++    stale_context = file != nullptr &&
++        context->VerifyClassLoaderContextMatch(file->GetClassLoaderContext(),
++                                               /*verify_names=*/ true,
++                                               /*verify_checksums=*/ true) ==
++            ClassLoaderContext::VerificationResult::kMismatch;
++  }
++  if ((!IsUpToDate() || stale_context) && HasOriginalDexFiles()) {
+     // Compile the dex file.
+     std::vector<std::string> arg_vector;
+ 
+@@ -224,6 +232,9 @@ std::unique_ptr<OatFile> OatFileAssistant::GetBestOatFile() {
+     }
+ 
+     arg_vector.push_back(std::string("--boot-image=") + Runtime::Current()->GetImageLocation());
++    if (context != nullptr) {
++      arg_vector.push_back(std::string("--class-loader-context=") + context->EncodeContextForDex2oat(""));
++    }
+ 
+     std::string command_line(android::base::Join(arg_vector, ' '));
+     LOG(INFO) << "Compiling dex file: " << command_line;
+diff --git a/art/runtime/oat_file_assistant.h b/art/runtime/oat_file_assistant.h
+index 1f3f74f6..72c26912 100644
+--- a/art/runtime/oat_file_assistant.h
++++ b/art/runtime/oat_file_assistant.h
+@@ -159,7 +159,10 @@ class OatFileAssistant {
+   // After this call, no other methods of the OatFileAssistant should be
+   // called, because access to the loaded oat file has been taken away from
+   // the OatFileAssistant object.
+-  std::unique_ptr<OatFile> GetBestOatFile();
++  // When the best oat file is missing or out of date, it is compiled first. With a context, the
++  // oat file is compiled for that class loader context, and compiled again when its recorded
++  // context no longer matches, so the runtime can accept it without a duplicate class check.
++  std::unique_ptr<OatFile> GetBestOatFile(const ClassLoaderContext* context = nullptr);
+ 
+   // Returns a human readable description of the status of the code for the
+   // dex file. The returned description is for debugging purposes only.
+diff --git a/art/runtime/oat_file_manager.cc b/art/runtime/oat_file_manager.cc
+index 69870718..2884eb80 100644
+--- a/art/runtime/oat_file_manager.cc
++++ b/art/runtime/oat_file_manager.cc
+@@ -478,7 +478,7 @@ std::vector<std::unique_ptr<const DexFile>> OatFileManager::OpenDexFilesFromOat(
+                                       only_use_system_oat_files_);
+ 
+   // Get the oat file on disk.
+-  std::unique_ptr<const OatFile> oat_file(oat_file_assistant.GetBestOatFile().release());
++  std::unique_ptr<const OatFile> oat_file(oat_file_assistant.GetBestOatFile(context.get()).release());
+   VLOG(oat) << "OatFileAssistant(" << dex_location << ").GetBestOatFile()="
+             << reinterpret_cast<uintptr_t>(oat_file.get())
+             << " (executable=" << (oat_file != nullptr ? oat_file->IsExecutable() : false) << ")";

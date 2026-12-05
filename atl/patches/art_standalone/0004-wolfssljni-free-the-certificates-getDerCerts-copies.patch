@@ -1,7 +1,7 @@
-From 58362c3b71715b0744c73a4672b464b883443721 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
 Date: Sat, 5 Dec 2026 13:41:20 +0100
-Subject: [PATCH 4/4] wolfssljni: free the certificates getDerCerts() copies
+Subject: [PATCH 4/6] wolfssljni: free the certificates getDerCerts() copies
 
 wolfSSL_X509_STORE_GetCerts() returns a new stack of new X509 objects.
 X509_STORE_CTX_getDerCerts() freed only the stack with

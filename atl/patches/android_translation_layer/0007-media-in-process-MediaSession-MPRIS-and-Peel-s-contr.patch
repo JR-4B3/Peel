@@ -1,6 +1,6 @@
-From 00c464e56d712230ac2e7c632bd18027cfc544b7 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
-Date: Sat, 5 Dec 2026 13:40:39 +0100
+Date: Sat, 5 Dec 2026 14:41:17 +0100
 Subject: [PATCH 7/7] media: in-process MediaSession, MPRIS and Peel's control
  socket
 
@@ -8,40 +8,53 @@ Subject: [PATCH 7/7] media: in-process MediaSession, MPRIS and Peel's control
   no separate process. MediaBrowserService hands out a local binder.
 - MediaSession keeps state, queue, metadata and extras, and posts
   controller callbacks to their handlers. MediaSession.Token parcels as an
-  index. MediaController forwards transport controls and commands.
+  index, and release() frees its slot. MediaController forwards transport
+  controls and commands.
 - PlaybackState, MediaDescription, MediaMetadata and PlaybackParams hold
-  real values and parcel. MediaRouter has callbacks and user routes, and
+  real values and parcel. MediaRouter has user routes, and
   RemoteControlClient exists.
 - MPRIS: each action has its own handler and runs on the session's callback
   handler. The position advances only while playing. CanPlay and CanPause
   say whether the player can play at all. Title, artist, album, length and
   cover come from the session metadata, with the queue item as fallback.
+  The native side takes the session under a lock.
 - PeelControl: with PEEL_CONTROL="<port> <key file>", a thread listens on
   127.0.0.1 and serves Peel's line protocol (hires/android/control/
-  Control.java). Every line starts with the key. It drives the current
-  session: state, queue, play, pause, seek, skip, volume, play by store ID,
-  queue edits, shuffle, repeat, autoplay, and memory reports heap and live
-  views.
+  Control.java). Every line starts with the key, read within 5 seconds;
+  at most 8 clients connect at once. It drives the current session:
+  state, queue, play, pause, seek, skip, volume, play by store ID, queue
+  edits, shuffle, repeat, autoplay, and memory reports heap and live
+  views. state reports the rate of the open PCM with the queue item it
+  belongs to. Until the player publishes its first state, commands
+  answer "starting", since the app drops commands sent earlier.
+- PeelPlayback: started with --instrument android.media.session.PeelPlayback
+  and PEEL_PLAYBACK_SERVICE=<service class>, ATL creates no activity and
+  connects a MediaBrowser to that service. Only the playback service runs.
+  main.c needs the test runner jar only for instrumentation classes
+  outside android.*.
 ---
  .../android_media_session_MediaSession.h      |   8 +-
- .../android_media_session_MediaSession.c      | 148 +++++--
+ .../android_media_session_MediaSession.c      | 161 ++++---
  .../android/media/MediaDescription.java       | 119 +++++-
  src/api-impl/android/media/MediaMetadata.java | 128 +++++-
- src/api-impl/android/media/MediaRouter.java   | 349 +++++++++++++++-
+ src/api-impl/android/media/MediaRouter.java   | 344 ++++++++++++++-
  .../android/media/PlaybackParams.java         |  76 ++++
  .../android/media/RemoteControlClient.java    |   7 +
  .../android/media/browse/MediaBrowser.java    | 291 +++++++++++++
  .../media/session/MediaController.java        | 257 +++++++++++-
- .../android/media/session/MediaSession.java   | 385 +++++++++++++++---
- .../android/media/session/PeelControl.java    | 227 +++++++++++
+ .../android/media/session/MediaSession.java   | 395 +++++++++++++++---
+ .../android/media/session/PeelControl.java    | 271 ++++++++++++
+ .../android/media/session/PeelPlayback.java   |  29 ++
  .../android/media/session/PlaybackState.java  | 293 +++++++++++--
  .../service/media/MediaBrowserService.java    | 100 ++++-
- src/api-impl/meson.build                      |   2 +
- 14 files changed, 2245 insertions(+), 145 deletions(-)
+ src/api-impl/meson.build                      |   3 +
+ src/main-executable/main.c                    |   3 +-
+ 16 files changed, 2336 insertions(+), 149 deletions(-)
  create mode 100644 src/api-impl/android/media/PlaybackParams.java
  create mode 100644 src/api-impl/android/media/RemoteControlClient.java
  create mode 100644 src/api-impl/android/media/browse/MediaBrowser.java
  create mode 100644 src/api-impl/android/media/session/PeelControl.java
+ create mode 100644 src/api-impl/android/media/session/PeelPlayback.java
 
 diff --git a/src/api-impl-jni/generated_headers/android_media_session_MediaSession.h b/src/api-impl-jni/generated_headers/android_media_session_MediaSession.h
 index 8acb067a..47a90332 100644
@@ -68,16 +81,17 @@ index 8acb067a..47a90332 100644
  /*
   * Class:     android_media_session_MediaSession
 diff --git a/src/api-impl-jni/media/android_media_session_MediaSession.c b/src/api-impl-jni/media/android_media_session_MediaSession.c
-index 1cb56fdb..f26ff78c 100644
+index 1cb56fdb..575620d4 100644
 --- a/src/api-impl-jni/media/android_media_session_MediaSession.c
 +++ b/src/api-impl-jni/media/android_media_session_MediaSession.c
-@@ -9,45 +9,80 @@
+@@ -9,45 +9,85 @@
  #define MPRIS_OBJECT_NAME "/org/mpris/MediaPlayer2"
  
  MediaPlayer2Player *mpris_player = NULL;
 -static jobject callback = NULL;
 -static jlong last_position = 0; // playback_position - SystemClock.elapsedRealtime in ms
 +static jobject session = NULL; // the MediaSession whose callback gets MPRIS calls
++static GMutex session_lock; // session changes on app threads and is read on the main thread
 +/* While playing, the position is position_base + SystemClock.elapsedRealtime(). While paused, it
 + * is position_base. Both in ms. */
 +static jlong position_base = 0;
@@ -95,19 +109,23 @@ index 1cb56fdb..f26ff78c 100644
 -			J__MediaSession__Callback__onPause(env, callback);
 -		else
 -			J__MediaSession__Callback__onPlay(env, callback);
-+	if (!session)
-+		return;
 +	JNIEnv *env = get_jni_env();
-+	jclass session_class = (*env)->GetObjectClass(env, session);
++	g_mutex_lock(&session_lock);
++	jobject target = session ? (*env)->NewLocalRef(env, session) : NULL;
++	g_mutex_unlock(&session_lock);
++	if (!target)
++		return;
++	jclass session_class = (*env)->GetObjectClass(env, target);
 +	jmethodID method = (*env)->GetMethodID(env, session_class, "onMprisAction", "(IJ)V");
 +	if (method)
-+		(*env)->CallVoidMethod(env, session, method, action, arg);
++		(*env)->CallVoidMethod(env, target, method, action, arg);
 +	if ((*env)->ExceptionCheck(env)) {
 +		(*env)->ExceptionDescribe(env);
 +		(*env)->ExceptionClear(env);
  	}
 -	g_dbus_method_invocation_return_value(invocation, g_variant_new("()"));
 +	(*env)->DeleteLocalRef(env, session_class);
++	(*env)->DeleteLocalRef(env, target);
 +}
 +
 +static gboolean on_media_player_handle_play(MediaPlayer2Player *mpris_player, GDBusMethodInvocation *invocation, gpointer user_data)
@@ -173,7 +191,7 @@ index 1cb56fdb..f26ff78c 100644
  	media_player2_player_complete_set_position(mpris_player, invocation);
  	return TRUE;
  }
-@@ -57,18 +92,38 @@ static gboolean on_media_player_handle_set_position(MediaPlayer2Player *mpris_pl
+@@ -57,29 +97,55 @@ static gboolean on_media_player_handle_set_position(MediaPlayer2Player *mpris_pl
  #define ACTION_SKIP_TO_PREVIOUS (1 << 4)
  #define ACTION_SKIP_TO_NEXT     (1 << 5)
  #define ACTION_SEEK_TO          (1 << 8)
@@ -202,7 +220,7 @@ index 1cb56fdb..f26ff78c 100644
 -                                                                              jlong actions, jlong position, jlong update_time, jstring title_str, jstring artist_str, jstring art_url_str)
 +                                                                              jlong actions, jlong position, jlong update_time, jstring title_str, jstring artist_str, jstring album_str, jlong duration, jstring art_url_str)
  {
- 	const char *playback_states[] = {"None", "Stopped", "Paused", "Playing"};
+-	const char *playback_states[] = {"None", "Stopped", "Paused", "Playing"};
  	if (!mpris_player) {
  		mpris_player = media_player2_player_skeleton_new();
  		g_object_connect(mpris_player,
@@ -217,9 +235,13 @@ index 1cb56fdb..f26ff78c 100644
  		                 "signal::handle-play-pause", on_media_player_handle_play_pause, NULL,
  		                 "signal::handle-seek", on_media_player_handle_seek, NULL,
  		                 "signal::handle-set-position", on_media_player_handle_set_position, NULL,
-@@ -76,10 +131,14 @@ JNIEXPORT void JNICALL Java_android_media_session_MediaSession_nativeSetState(JN
+ 		                 NULL);
  	}
- 	media_player2_player_set_playback_status(mpris_player, playback_states[state < 4 ? state : 0]);
+-	media_player2_player_set_playback_status(mpris_player, playback_states[state < 4 ? state : 0]);
++	/* MPRIS knows Playing, Paused and Stopped. Buffering, connecting, fast forward, rewind and
++	 * skipping (3 to 6 and 8 to 11) count as playing, error (7) and none (0) as stopped. */
++	const char *status = state == 2 ? "Paused" : (state >= 3 && state <= 6) || (state >= 8 && state <= 11) ? "Playing" : "Stopped";
++	media_player2_player_set_playback_status(mpris_player, status);
  	media_player2_player_set_position(mpris_player, position * 1000);
 -	last_position = position - update_time;
 +	position_moving = state == 3; /* PlaybackState.STATE_PLAYING */
@@ -235,7 +257,7 @@ index 1cb56fdb..f26ff78c 100644
  	media_player2_player_set_can_seek(mpris_player, !!(actions & ACTION_SEEK_TO));
  	media_player2_player_set_can_go_next(mpris_player, !!(actions & ACTION_SKIP_TO_NEXT));
  	media_player2_player_set_can_go_previous(mpris_player, !!(actions & ACTION_SKIP_TO_PREVIOUS));
-@@ -87,25 +146,24 @@ JNIEXPORT void JNICALL Java_android_media_session_MediaSession_nativeSetState(JN
+@@ -87,25 +153,26 @@ JNIEXPORT void JNICALL Java_android_media_session_MediaSession_nativeSetState(JN
  	GVariantDict dict;
  	g_variant_dict_init(&dict, NULL);
  	g_variant_dict_insert(&dict, "mpris:trackid", "s", MPRIS_OBJECT_NAME "/Track/0");
@@ -267,6 +289,7 @@ index 1cb56fdb..f26ff78c 100644
  JNIEXPORT void JNICALL Java_android_media_session_MediaSession_nativeSetCallback(JNIEnv *env, jobject this, jobject new_callback)
  {
 -	callback = _REF(new_callback);
++	g_mutex_lock(&session_lock);
 +	if (new_callback) {
 +		if (session)
 +			_UNREF(session);
@@ -275,6 +298,7 @@ index 1cb56fdb..f26ff78c 100644
 +		_UNREF(session);
 +		session = NULL;
 +	}
++	g_mutex_unlock(&session_lock);
  }
 diff --git a/src/api-impl/android/media/MediaDescription.java b/src/api-impl/android/media/MediaDescription.java
 index 65e8023e..7e3347fa 100644
@@ -604,10 +628,10 @@ index 2c7f0af7..eda5a5fe 100644
  	}
  }
 diff --git a/src/api-impl/android/media/MediaRouter.java b/src/api-impl/android/media/MediaRouter.java
-index 2a7fb4f1..3efb5fc2 100644
+index 2a7fb4f1..69de4a78 100644
 --- a/src/api-impl/android/media/MediaRouter.java
 +++ b/src/api-impl/android/media/MediaRouter.java
-@@ -1,17 +1,362 @@
+@@ -1,17 +1,357 @@
  package android.media;
  
 +import android.content.Context;
@@ -629,7 +653,6 @@ index 2a7fb4f1..3efb5fc2 100644
 +	private final RouteCategory systemCategory = new RouteCategory("System", ROUTE_TYPE_LIVE_AUDIO, false);
 +	private final RouteInfo defaultRoute = new RouteInfo(systemCategory);
 +	private final List<RouteInfo> routes = new ArrayList<>();
-+	private final List<Callback> callbacks = new ArrayList<>();
 +	private RouteInfo selectedRoute;
 +
 +	public MediaRouter() {
@@ -651,14 +674,10 @@ index 2a7fb4f1..3efb5fc2 100644
 +		addCallback(types, cb, 0);
 +	}
 +
-+	public void addCallback(int types, Callback cb, int flags) {
-+		if (!callbacks.contains(cb))
-+			callbacks.add(cb);
-+	}
++	/* routes never change, so there is nothing to report */
++	public void addCallback(int types, Callback cb, int flags) {}
 +
-+	public void removeCallback(Callback cb) {
-+		callbacks.remove(cb);
-+	}
++	public void removeCallback(Callback cb) {}
 +
 +	public void selectRoute(int types, RouteInfo route) {
 +		if (route == null)
@@ -1640,10 +1659,10 @@ index 457462d6..46be0a69 100644
  	}
  }
 diff --git a/src/api-impl/android/media/session/MediaSession.java b/src/api-impl/android/media/session/MediaSession.java
-index d1ad72e2..a023ce61 100644
+index d1ad72e2..67f4baba 100644
 --- a/src/api-impl/android/media/session/MediaSession.java
 +++ b/src/api-impl/android/media/session/MediaSession.java
-@@ -12,16 +12,92 @@ import android.media.MediaMetadata;
+@@ -12,16 +12,93 @@ import android.media.MediaMetadata;
  import android.net.Uri;
  import android.os.Bundle;
  import android.os.Handler;
@@ -1660,22 +1679,24 @@ index d1ad72e2..a023ce61 100644
 + */
  public class MediaSession {
  
+-	private List<QueueItem> queue;
 +	public static final int FLAG_HANDLES_MEDIA_BUTTONS = 1;
 +	public static final int FLAG_HANDLES_TRANSPORT_CONTROLS = 2;
 +
 +	private final Token token = new Token(this);
 +	private final String tag;
- 	private List<QueueItem> queue;
-+	private CharSequence queueTitle;
-+	private PlaybackState playbackState;
-+	private MediaMetadata metadata;
-+	private Bundle extras;
-+	private int flags;
-+	private int ratingType;
-+	private boolean active;
-+	private PendingIntent sessionActivity;
-+	private Callback callback;
-+	private Handler callbackHandler;
++	/* written by the app's threads, read by controllers on others */
++	private volatile List<QueueItem> queue;
++	private volatile CharSequence queueTitle;
++	private volatile PlaybackState playbackState;
++	private volatile MediaMetadata metadata;
++	private volatile Bundle extras;
++	private volatile int flags;
++	private volatile int ratingType;
++	private volatile boolean active;
++	private volatile PendingIntent sessionActivity;
++	private volatile Callback callback;
++	private volatile Handler callbackHandler;
 +	static volatile MediaSession current;
 +	private final List<ControllerCallbackRecord> controllerCallbacks = new ArrayList<ControllerCallbackRecord>();
 +
@@ -1737,7 +1758,7 @@ index d1ad72e2..a023ce61 100644
  		long id;
  		MediaDescription description;
  
-@@ -29,114 +105,327 @@ public class MediaSession {
+@@ -29,114 +106,334 @@ public class MediaSession {
  			this.description = description;
  			this.id = id;
  		}
@@ -1893,16 +1914,16 @@ index d1ad72e2..a023ce61 100644
 +			}
 +		});
 +	}
-+
-+	PlaybackState getPlaybackState() {
-+		return playbackState;
-+	}
  
 -	public void setPlaybackState(PlaybackState state) {
 -		String title = null;
 -		String subTitle = null;
 -		String artUrl = null;
 -		if (queue != null)
++	PlaybackState getPlaybackState() {
++		return playbackState;
++	}
++
 +	/* Publish state and track to the desktop (MPRIS). The track comes from the session metadata,
 +	 * else from the active queue item. */
 +	private void updateMpris() {
@@ -1956,7 +1977,9 @@ index d1ad72e2..a023ce61 100644
 +	}
  
 -	public void setQueue(List<QueueItem> queue) {
-+	public void setQueue(final List<QueueItem> queue) {
++	public void setQueue(List<QueueItem> list) {
++		/* a copy, so readers on other threads never see the app change it */
++		final List<QueueItem> queue = list == null ? null : java.util.Collections.unmodifiableList(new ArrayList<QueueItem>(list));
  		this.queue = queue;
 +		notifyControllers(new ControllerCall() {
 +			@Override
@@ -1968,9 +1991,8 @@ index d1ad72e2..a023ce61 100644
 +
 +	List<QueueItem> getQueue() {
 +		return queue;
- 	}
- 
--	public void release() {}
++	}
++
 +	public void setQueueTitle(final CharSequence title) {
 +		queueTitle = title;
 +		notifyControllers(new ControllerCall() {
@@ -1983,8 +2005,9 @@ index d1ad72e2..a023ce61 100644
 +
 +	CharSequence getQueueTitle() {
 +		return queueTitle;
-+	}
-+
+ 	}
+ 
+-	public void release() {}
 +	public void setExtras(final Bundle extras) {
 +		this.extras = extras;
 +		notifyControllers(new ControllerCall() {
@@ -2014,6 +2037,11 @@ index d1ad72e2..a023ce61 100644
 +		active = false;
 +		if (current == this)
 +			current = null;
++		synchronized (Token.tokens) {
++			int index = Token.tokens.indexOf(token);
++			if (index >= 0)
++				Token.tokens.set(index, null); /* keep the other indexes */
++		}
 +		nativeSetCallback(null);
 +		notifyControllers(new ControllerCall() {
 +			@Override
@@ -2114,10 +2142,10 @@ index d1ad72e2..a023ce61 100644
  }
 diff --git a/src/api-impl/android/media/session/PeelControl.java b/src/api-impl/android/media/session/PeelControl.java
 new file mode 100644
-index 00000000..e55dd08f
+index 00000000..1bd7a9ba
 --- /dev/null
 +++ b/src/api-impl/android/media/session/PeelControl.java
-@@ -0,0 +1,227 @@
+@@ -0,0 +1,271 @@
 +package android.media.session;
 +
 +import android.media.AudioTrack;
@@ -2138,6 +2166,10 @@ index 00000000..e55dd08f
 + * session in this process. Every line starts with the key. */
 +final class PeelControl {
 +	private static final String PLAYBACK = "com.apple.android.music.playback.";
++	/* at most this many connections at a time, and a client has this long to send the key */
++	private static final int CLIENTS = 8;
++	private static final long KEY_MILLIS = 5000;
++	private static final java.util.concurrent.atomic.AtomicInteger clients = new java.util.concurrent.atomic.AtomicInteger();
 +	private static boolean started;
 +
 +	static synchronized void start() {
@@ -2145,18 +2177,34 @@ index 00000000..e55dd08f
 +		if (started || config == null)
 +			return;
 +		started = true;
-+		final String[] p = config.trim().split(" ");
++		final String[] p = config.trim().split(" ", 2);
 +		Thread thread = new Thread("Peel control") {
 +			public void run() {
-+				try (ServerSocket server = new ServerSocket(Integer.parseInt(p[0]), 4, InetAddress.getByName("127.0.0.1"))) {
-+					String key = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(p[1])), StandardCharsets.UTF_8).trim();
-+					System.err.println("Peel control listening " + p[0]);
-+					while (true) {
-+						final Socket socket = server.accept();
-+						final String k = key;
-+						Thread t = new Thread("Peel control client") { public void run() { serve(socket, k); } };
-+						t.setDaemon(true);
-+						t.start();
++				try {
++					final String key = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(p[1])), StandardCharsets.UTF_8).trim();
++					if (key.length() < 16)
++						throw new IllegalArgumentException("the key in " + p[1] + " is shorter than 16 characters");
++					try (ServerSocket server = new ServerSocket(Integer.parseInt(p[0]), CLIENTS, InetAddress.getByName("127.0.0.1"))) {
++						System.err.println("Peel control listening " + p[0]);
++						while (true) {
++							final Socket socket = server.accept();
++							if (clients.incrementAndGet() > CLIENTS) {
++								clients.decrementAndGet();
++								socket.close();
++								continue;
++							}
++							Thread t = new Thread("Peel control client") {
++								public void run() {
++									try {
++										serve(socket, key);
++									} finally {
++										clients.decrementAndGet();
++									}
++								}
++							};
++							t.setDaemon(true);
++							t.start();
++						}
 +					}
 +				} catch (Exception e) {
 +					System.err.println("Peel control stopped: " + e);
@@ -2167,13 +2215,14 @@ index 00000000..e55dd08f
 +		thread.start();
 +	}
 +
-+	private static String line(InputStream in) throws java.io.IOException {
++	/* deadline: System.nanoTime() by which the line must be complete, or 0 */
++	private static String line(InputStream in, long deadline) throws java.io.IOException {
 +		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
 +		for (int b; (b = in.read()) != '\n';) {
 +			if (b < 0)
 +				return bytes.size() > 0 ? bytes.toString("UTF-8") : null;
-+			if (bytes.size() >= 256 * 1024)
-+				throw new java.io.IOException("line too long");
++			if (bytes.size() >= 256 * 1024 || (deadline != 0 && System.nanoTime() > deadline))
++				throw new java.io.IOException("line too long or too slow");
 +			bytes.write(b);
 +		}
 +		return bytes.toString("UTF-8");
@@ -2182,10 +2231,11 @@ index 00000000..e55dd08f
 +	private static void serve(Socket socket, String key) {
 +		try (Socket s = socket) {
 +			s.setTcpNoDelay(true);
-+			s.setSoTimeout(5000);
++			s.setSoTimeout((int)KEY_MILLIS);
 +			InputStream in = new java.io.BufferedInputStream(s.getInputStream());
 +			OutputStream out = s.getOutputStream();
-+			for (String line; (line = line(in)) != null;) {
++			long deadline = System.nanoTime() + KEY_MILLIS * 1000000;
++			for (String line; (line = line(in, deadline)) != null; deadline = 0) {
 +				int space = line.indexOf(' ');
 +				if (space < 0 || !java.security.MessageDigest.isEqual(line.substring(0, space).getBytes(StandardCharsets.UTF_8), key.getBytes(StandardCharsets.UTF_8))) {
 +					out.write("{\"error\":\"key\"}\n".getBytes(StandardCharsets.UTF_8));
@@ -2226,6 +2276,9 @@ index 00000000..e55dd08f
 +		if (session == null)
 +			return "{\"error\":\"no-session\"}";
 +		MediaController c = new MediaController(null, session.getSessionToken());
++		// Apple's player publishes its first state once it is ready; it drops commands sent before.
++		if (c.getPlaybackState() == null)
++			return "{\"error\":\"starting\"}";
 +		MediaController.TransportControls t = c.getTransportControls();
 +		Bundle b = new Bundle();
 +		switch (name) {
@@ -2238,7 +2291,13 @@ index 00000000..e55dd08f
 +			case "previous": t.skipToPrevious(); break;
 +			case "seek": t.seekTo(Long.parseLong(arg)); break;
 +			// volume <0..1>: scales every track. Only 1 leaves the samples unchanged.
-+			case "volume": AudioTrack.master = Math.min(1f, Math.max(0f, Float.parseFloat(arg))); break;
++			case "volume": {
++				float volume = Float.parseFloat(arg);
++				if (!(volume >= 0 && volume <= 1))
++					return "{\"error\":\"volume must be 0 to 1\"}";
++				AudioTrack.master = volume;
++				break;
++			}
 +			case "uri": t.playFromUri(android.net.Uri.parse(arg), null); break;
 +			case "prepare-uri": t.prepareFromUri(android.net.Uri.parse(arg), null); break;
 +			case "id": t.playFromMediaId(arg, null); break;
@@ -2296,12 +2355,16 @@ index 00000000..e55dd08f
 +		if (items != null)
 +			for (int i = 0; i < items.size(); i++) {
 +				MediaSession.QueueItem item = items.get(i);
-+				json.append(i > 0 ? "," : "").append("{\"queueId\":").append(item.getQueueId())
++				if (item == null || item.getDescription() == null)
++					continue;
++				json.append(json.charAt(json.length() - 1) == '[' ? "" : ",").append("{\"queueId\":").append(item.getQueueId())
 +				    .append(",\"id\":").append(quote(String.valueOf(item.getDescription().getMediaId())))
 +				    .append(",\"title\":").append(quote(String.valueOf(item.getDescription().getTitle()))).append("}");
 +			}
 +		return json.append("]}").toString();
 +	}
++
++	private static long lastItem = Long.MIN_VALUE, itemSince;
 +
 +	private static String state(MediaController c) {
 +		PlaybackState state = c.getPlaybackState();
@@ -2325,10 +2388,19 @@ index 00000000..e55dd08f
 +			}
 +			json.append(json.length() > 1 ? "," : "").append("\"duration\":").append(meta.getLong(MediaMetadata.METADATA_KEY_DURATION));
 +		}
-+		// ALSA runs at the rate of the newest track, which is the playing song's own rate.
-+		if (AudioTrack.openRate > 0)
-+			json.append(json.length() > 1 ? "," : "").append("\"mixerRate\":").append(AudioTrack.openRate)
-+			    .append(",\"songRate\":").append(AudioTrack.openRate).append(",\"rateItem\":").append(state == null ? -1 : state.getActiveQueueItemId());
++		// The newest open track plays the song at its own rate. It belongs to the playing entry
++		// when it opened around or after that entry started, or when no new track opened for a
++		// while, as when the next song has the same format and plays on the same track.
++		if (state != null) {
++			long item = state.getActiveQueueItemId(), now = SystemClock.elapsedRealtime();
++			if (item != lastItem) {
++				lastItem = item;
++				itemSince = now;
++			}
++			int rate = AudioTrack.openRate;
++			if (rate > 0 && (AudioTrack.openedAt >= itemSince - 500 || now - itemSince > 2500))
++				json.append(json.length() > 1 ? "," : "").append("\"songRate\":").append(rate).append(",\"rateItem\":").append(item);
++		}
 +		return json.append("}").toString();
 +	}
 +
@@ -2343,6 +2415,41 @@ index 00000000..e55dd08f
 +				out.append(ch);
 +		}
 +		return out.append('"').toString();
++	}
++}
+diff --git a/src/api-impl/android/media/session/PeelPlayback.java b/src/api-impl/android/media/session/PeelPlayback.java
+new file mode 100644
+index 00000000..fde3fd04
+--- /dev/null
++++ b/src/api-impl/android/media/session/PeelPlayback.java
+@@ -0,0 +1,29 @@
++package android.media.session;
++
++import android.app.Instrumentation;
++import android.atl.ATLLoadedApp;
++import android.content.ComponentName;
++import android.content.Context;
++import android.media.browse.MediaBrowser;
++import android.os.Bundle;
++
++/* Started with --instrument android.media.session.PeelPlayback: runs the app's media browser
++ * service without any activity, so no screen is built. The service creates the app's media
++ * session, which PeelControl then drives. The service name comes from PEEL_PLAYBACK_SERVICE. */
++public class PeelPlayback extends Instrumentation {
++	private static MediaBrowser browser;
++
++	@Override
++	public void onCreate(Bundle arguments) {
++		PeelControl.start();
++		Context context = ATLLoadedApp.getPrimaryApplication().getApplication();
++		String service = System.getenv("PEEL_PLAYBACK_SERVICE");
++		browser = new MediaBrowser(context, new ComponentName(context.getPackageName(), service), new MediaBrowser.ConnectionCallback() {
++			@Override
++			public void onConnectionFailed() {
++				System.err.println("PeelPlayback: could not connect to " + service);
++			}
++		}, null);
++		browser.connect();
 +	}
 +}
 diff --git a/src/api-impl/android/media/session/PlaybackState.java b/src/api-impl/android/media/session/PlaybackState.java
@@ -2806,7 +2913,7 @@ index e386513f..fbcf0723 100644
 +	}
  }
 diff --git a/src/api-impl/meson.build b/src/api-impl/meson.build
-index be637b83..9ab85363 100644
+index be637b83..684bb607 100644
 --- a/src/api-impl/meson.build
 +++ b/src/api-impl/meson.build
 @@ -366,6 +366,7 @@ srcs = [
@@ -2817,11 +2924,26 @@ index be637b83..9ab85363 100644
  	'android/media/MediaScannerConnection.java',
  	'android/media/Ringtone.java',
  	'android/media/RingtoneManager.java',
-@@ -378,6 +379,7 @@ srcs = [
+@@ -378,6 +379,8 @@ srcs = [
  	'android/media/session/MediaController.java',
  	'android/media/session/MediaSession.java',
  	'android/media/session/MediaSessionManager.java',
 +	'android/media/session/PeelControl.java',
++	'android/media/session/PeelPlayback.java',
  	'android/media/session/PlaybackState.java',
  	'android/media/tv/TvInputManager.java',
  	'android/net/ConnectivityManager.java',
+diff --git a/src/main-executable/main.c b/src/main-executable/main.c
+index f88cbd51..b64a2330 100644
+--- a/src/main-executable/main.c
++++ b/src/main-executable/main.c
+@@ -424,7 +424,8 @@ static void open(GtkApplication *app, GFile **files, gint nfiles, const gchar *h
+ 	// check for jars and apks  in './' (if running from builddir), or in system install path
+ 	api_impl_jar = find_jar_or_die(API_IMPL_JAR_PATH_LOCAL, REL_API_IMPL_JAR_INSTALL_PATH, dex_install_dir);
+ 	framework_res_apk = find_jar_or_die(FRAMEWORK_RES_PATH_LOCAL, REL_FRAMEWORK_RES_INSTALL_PATH, dex_install_dir);
+-	if (d->apk_instrumentation_class)
++	/* the test runner is only needed for instrumentations from the app, not for framework ones */
++	if (d->apk_instrumentation_class && strncmp(d->apk_instrumentation_class, "android.", 8))
+ 		test_runner_jar = find_jar_or_die(TEST_RUNNER_JAR_PATH_LOCAL, REL_TEST_RUNNER_JAR_INSTALL_PATH, dex_install_dir);
+ 
+ 	char *api_impl_natives_dir = g_strdup_printf("%s/%s", dex_install_dir, REL_API_IMPL_NATIVES_INSTALL_PATH);

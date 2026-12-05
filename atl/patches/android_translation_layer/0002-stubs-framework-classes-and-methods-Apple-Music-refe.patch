@@ -1,4 +1,4 @@
-From a831accb0b78bc1f29a43c5d24061289298e9c11 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
 Date: Sat, 5 Dec 2026 13:40:38 +0100
 Subject: [PATCH 2/7] stubs: framework classes and methods Apple Music
@@ -22,12 +22,14 @@ needs to behave are implemented in the following patches.
  .../android/animation/ObjectAnimator.java     |   5 +
  .../animation/PropertyValuesHolder.java       |   5 +
  .../android/animation/TypeConverter.java      |  11 +
+ src/api-impl/android/app/Activity.java        |  55 ++++
  src/api-impl/android/app/ActivityManager.java |   5 +
  src/api-impl/android/app/ActivityOptions.java |   5 +
  src/api-impl/android/app/AlertDialog.java     |   8 +
  .../android/app/AppComponentFactory.java      |  23 ++
  src/api-impl/android/app/AppOpsManager.java   |  10 +
  .../android/app/ApplicationExitInfo.java      |  26 ++
+ src/api-impl/android/app/Dialog.java          |  37 +++
  src/api-impl/android/app/DialogFragment.java  |  15 +
  ...groundServiceStartNotAllowedException.java |  16 +
  src/api-impl/android/app/Fragment.java        |  11 +
@@ -43,6 +45,7 @@ needs to behave are implemented in the following patches.
  src/api-impl/android/app/Service.java         |  11 +
  .../app/ServiceStartNotAllowedException.java  |   7 +
  .../android/app/SharedElementCallback.java    |   6 +
+ src/api-impl/android/app/UiModeManager.java   |   4 +
  src/api-impl/android/app/job/JobInfo.java     |  17 +
  .../android/app/job/JobParameters.java        |  13 +
  .../android/app/job/JobServiceEngine.java     |  20 ++
@@ -65,6 +68,7 @@ needs to behave are implemented in the following patches.
  .../android/content/pm/PackageInstaller.java  |  18 ++
  .../android/content/pm/ResolveInfo.java       |   4 +
  .../android/content/res/Configuration.java    |   3 +
+ .../android/content/res/Resources.java        |  11 +
  .../android/content/res/TypedArray.java       |   5 +
  .../CreateCredentialException.java            |  10 +
  .../credentials/CreateCredentialRequest.java  |  30 ++
@@ -75,17 +79,21 @@ needs to behave are implemented in the following patches.
  .../credentials/GetCredentialException.java   |  10 +
  .../credentials/GetCredentialRequest.java     |  27 ++
  .../credentials/GetCredentialResponse.java    |  16 +
+ .../android/graphics/BitmapShader.java        |   4 +
  src/api-impl/android/graphics/Color.java      |  14 +
  src/api-impl/android/graphics/ColorSpace.java |  38 ++-
  src/api-impl/android/graphics/DrawFilter.java |   8 +
  .../android/graphics/ImageDecoder.java        |  58 ++++
  src/api-impl/android/graphics/NinePatch.java  |   8 +
+ src/api-impl/android/graphics/Paint.java      |  24 ++
  .../android/graphics/RadialGradient.java      |   4 +
  src/api-impl/android/graphics/Rect.java       |   3 +
  .../android/graphics/RenderEffect.java        |  14 +
+ src/api-impl/android/graphics/Shader.java     |   5 +
  .../android/graphics/SurfaceTexture.java      |   6 +
  .../drawable/AnimatedImageDrawable.java       |  36 +++
  .../drawable/AnimatedVectorDrawable.java      |   5 +
+ .../android/graphics/drawable/Drawable.java   |  34 ++
  .../graphics/drawable/GradientDrawable.java   |   4 +
  .../android/graphics/drawable/Icon.java       |  35 +++
  .../graphics/drawable/LayerDrawable.java      |  44 +++
@@ -99,6 +107,7 @@ needs to behave are implemented in the following patches.
  .../android/media/AudioAttributes.java        |   5 +
  .../android/media/AudioDeviceInfo.java        |   5 +
  .../android/media/AudioTimestamp.java         |   4 +
+ src/api-impl/android/media/AudioTrack.java    |  14 +
  src/api-impl/android/media/ExifInterface.java |   5 +
  src/api-impl/android/media/MediaCodec.java    |  30 ++
  .../android/media/MediaCodecInfo.java         |  16 +
@@ -121,6 +130,7 @@ needs to behave are implemented in the following patches.
  .../android/media/VolumeProvider.java         |  16 +
  .../android/media/audiofx/Equalizer.java      |  12 +
  .../media/session/MediaSessionManager.java    |  10 +
+ .../android/net/ConnectivityManager.java      |  11 +
  src/api-impl/android/net/Network.java         |   5 +
  .../android/net/NetworkCapabilities.java      |   8 +
  src/api-impl/android/net/NetworkRequest.java  |   5 +
@@ -168,6 +178,7 @@ needs to behave are implemented in the following patches.
  src/api-impl/android/text/Annotation.java     |   8 +
  src/api-impl/android/text/BoringLayout.java   |  19 +-
  .../text/GraphemeClusterSegmentFinder.java    |  23 ++
+ src/api-impl/android/text/Html.java           |   5 +
  src/api-impl/android/text/InputFilter.java    |  10 +
  src/api-impl/android/text/Layout.java         |  13 +
  .../android/text/PrecomputedText.java         |  62 ++++
@@ -225,6 +236,7 @@ needs to behave are implemented in the following patches.
  .../android/view/ViewPropertyAnimator.java    |   5 +
  src/api-impl/android/view/ViewStructure.java  | 144 +++++++++
  src/api-impl/android/view/Window.java         |  45 +++
+ .../android/view/WindowInsetsAnimation.java   |  32 ++
  .../android/view/WindowInsetsController.java  |  10 +
  src/api-impl/android/view/WindowManager.java  |  10 +
  src/api-impl/android/view/WindowMetrics.java  |  11 +
@@ -276,14 +288,17 @@ needs to behave are implemented in the following patches.
  .../android/webkit/WebViewClient.java         |  15 +
  src/api-impl/android/widget/AbsListView.java  |   7 +
  .../android/widget/CheckedTextView.java       |   6 +
+ .../android/widget/CompoundButton.java        |   9 +
  src/api-impl/android/widget/EditText.java     |   5 +
  src/api-impl/android/widget/GridView.java     |   5 +
  src/api-impl/android/widget/ImageView.java    |  14 +
  src/api-impl/android/widget/Magnifier.java    |  53 ++++
+ src/api-impl/android/widget/PopupWindow.java  |  15 +
  src/api-impl/android/widget/RatingBar.java    |   5 +
  src/api-impl/android/widget/RemoteViews.java  |  17 +
  src/api-impl/android/widget/SearchView.java   |  25 ++
  src/api-impl/android/widget/Spinner.java      |  27 ++
+ src/api-impl/android/widget/TextView.java     |  69 +++++
  .../android/widget/ThemedSpinnerAdapter.java  |   7 +
  src/api-impl/android/widget/Toolbar.java      |  17 +
  src/api-impl/android/window/BackEvent.java    |  23 ++
@@ -291,7 +306,7 @@ needs to behave are implemented in the following patches.
  .../android/window/OnBackInvokedCallback.java |   7 +
  .../window/OnBackInvokedDispatcher.java       |   9 +
  src/api-impl/meson.build                      | 131 ++++++++
- 282 files changed, 4741 insertions(+), 5 deletions(-)
+ 297 files changed, 5070 insertions(+), 5 deletions(-)
  create mode 100644 src/api-impl/android/accounts/AccountsException.java
  create mode 100644 src/api-impl/android/accounts/AuthenticatorException.java
  create mode 100644 src/api-impl/android/accounts/NetworkErrorException.java
@@ -637,6 +652,70 @@ index 00000000..4d16f071
 +		return null;
 +	}
 +}
+diff --git a/src/api-impl/android/app/Activity.java b/src/api-impl/android/app/Activity.java
+index 9c7d4b8e..6d8032ba 100644
+--- a/src/api-impl/android/app/Activity.java
++++ b/src/api-impl/android/app/Activity.java
+@@ -737,4 +737,59 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, La
+ 	public void setExitSharedElementCallback(SharedElementCallback callback) {}
+ 
+ 	public void setEnterSharedElementCallback(SharedElementCallback callback) {}
++
++// Generated by Peel genstubs.py
++	public void addContentView(android.view.View a0, android.view.ViewGroup.LayoutParams a1) {
++	}
++	public boolean dispatchKeyShortcutEvent(android.view.KeyEvent a0) {
++		return false;
++	}
++	public void dump(java.lang.String a0, java.io.FileDescriptor a1, java.io.PrintWriter a2, java.lang.String[] a3) {
++	}
++	public android.window.OnBackInvokedDispatcher getOnBackInvokedDispatcher() {
++		return null;
++	}
++	public boolean isLaunchedFromBubble() {
++		return false;
++	}
++	public boolean navigateUpTo(android.content.Intent a0) {
++		return false;
++	}
++	public void onCreateContextMenu(android.view.ContextMenu a0, android.view.View a1, android.view.ContextMenu.ContextMenuInfo a2) {
++	}
++	public android.view.View onCreateView(java.lang.String a0, android.content.Context a1, android.util.AttributeSet a2) {
++		return null;
++	}
++	public boolean onKeyUp(int a0, android.view.KeyEvent a1) {
++		return false;
++	}
++	public void onMultiWindowModeChanged(boolean a0, android.content.res.Configuration a1) {
++	}
++	public void onPictureInPictureModeChanged(boolean a0, android.content.res.Configuration a1) {
++	}
++	public void onRequestPermissionsResult(int a0, java.lang.String[] a1, int[] a2) {
++	}
++	public void onTrimMemory(int a0) {
++	}
++	public void openOptionsMenu() {
++	}
++	public android.view.DragAndDropPermissions requestDragAndDropPermissions(android.view.DragEvent a0) {
++		return null;
++	}
++	public boolean shouldUpRecreateTask(android.content.Intent a0) {
++		return false;
++	}
++	public void startIntentSenderForResult(android.content.IntentSender a0, int a1, android.content.Intent a2, int a3, int a4, int a5) throws android.content.IntentSender.SendIntentException {
++	}
++	public void startIntentSenderForResult(android.content.IntentSender a0, int a1, android.content.Intent a2, int a3, int a4, int a5, android.os.Bundle a6) throws android.content.IntentSender.SendIntentException {
++	}
++	protected void onRestoreInstanceState(android.os.Bundle a0) {
++	}
++	protected void onTitleChanged(java.lang.CharSequence a0, int a1) {
++	}
++	public android.media.session.MediaController getMediaController() {
++		return null;
++	}
++	public void setMediaController(android.media.session.MediaController a0) {
++	}
+ }
 diff --git a/src/api-impl/android/app/ActivityManager.java b/src/api-impl/android/app/ActivityManager.java
 index 4fe0d85c..fc7034fb 100644
 --- a/src/api-impl/android/app/ActivityManager.java
@@ -764,6 +843,52 @@ index 17e68030..8cff2209 100644
 +	}
 +	public java.io.InputStream getTraceInputStream() throws java.io.IOException {
 +		return null;
++	}
+ }
+diff --git a/src/api-impl/android/app/Dialog.java b/src/api-impl/android/app/Dialog.java
+index 507b9c0d..73ef94da 100644
+--- a/src/api-impl/android/app/Dialog.java
++++ b/src/api-impl/android/app/Dialog.java
+@@ -236,4 +236,41 @@ public class Dialog implements Window.Callback, DialogInterface {
+ 	public View getCurrentFocus() {
+ 		return null;
+ 	}
++
++// Generated by Peel genstubs.py
++	public void addContentView(android.view.View a0, android.view.ViewGroup.LayoutParams a1) {
++	}
++	public boolean dispatchKeyEvent(android.view.KeyEvent a0) {
++		return false;
++	}
++	public boolean dispatchTouchEvent(android.view.MotionEvent a0) {
++		return false;
++	}
++	public android.view.LayoutInflater getLayoutInflater() {
++		return null;
++	}
++	public android.window.OnBackInvokedDispatcher getOnBackInvokedDispatcher() {
++		return null;
++	}
++	public void onAttachedToWindow() {
++	}
++	public void onBackPressed() {
++	}
++	public void onDetachedFromWindow() {
++	}
++	public boolean onKeyDown(int a0, android.view.KeyEvent a1) {
++		return false;
++	}
++	public boolean onKeyUp(int a0, android.view.KeyEvent a1) {
++		return false;
++	}
++	public void onRestoreInstanceState(android.os.Bundle a0) {
++	}
++	public android.os.Bundle onSaveInstanceState() {
++		return null;
++	}
++	protected void onStart() {
++	}
++	protected void onStop() {
 +	}
  }
 diff --git a/src/api-impl/android/app/DialogFragment.java b/src/api-impl/android/app/DialogFragment.java
@@ -1190,6 +1315,19 @@ index 6edcbc22..11013eec 100644
 +		}
 +	}
  }
+diff --git a/src/api-impl/android/app/UiModeManager.java b/src/api-impl/android/app/UiModeManager.java
+index 92d565e1..f974fb51 100644
+--- a/src/api-impl/android/app/UiModeManager.java
++++ b/src/api-impl/android/app/UiModeManager.java
+@@ -12,4 +12,8 @@ public class UiModeManager {
+ 	public int getNightMode() {
+ 		return Context.sys_config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+ 	}
++
++// Generated by Peel genstubs.py
++	public static java.lang.String ACTION_ENTER_CAR_MODE;
++	public static java.lang.String ACTION_EXIT_CAR_MODE;
+ }
 diff --git a/src/api-impl/android/app/job/JobInfo.java b/src/api-impl/android/app/job/JobInfo.java
 index 19661252..4dee7bdc 100644
 --- a/src/api-impl/android/app/job/JobInfo.java
@@ -1609,6 +1747,26 @@ index 257bef62..1c5f1c9d 100644
 +// Generated by Peel genstubs.py
 +	public static android.os.Parcelable.Creator CREATOR;
  }
+diff --git a/src/api-impl/android/content/res/Resources.java b/src/api-impl/android/content/res/Resources.java
+index 0f7091fb..b07634ba 100644
+--- a/src/api-impl/android/content/res/Resources.java
++++ b/src/api-impl/android/content/res/Resources.java
+@@ -2551,4 +2551,15 @@ public class Resources {
+ 
+ 		return theme.obtainStyledAttributes(set, attrs, 0, 0);
+ 	}
++
++// Generated by Peel genstubs.py
++	public android.graphics.drawable.Drawable getDrawableForDensity(int a0, int a1, android.content.res.Resources.Theme a2) {
++		return null;
++	}
++	public float getFloat(int a0) {
++		return 0;
++	}
++	public android.graphics.Typeface getFont(int a0) throws android.content.res.Resources.NotFoundException {
++		return null;
++	}
+ }
 diff --git a/src/api-impl/android/content/res/TypedArray.java b/src/api-impl/android/content/res/TypedArray.java
 index 9a24c8a4..a107b8c4 100644
 --- a/src/api-impl/android/content/res/TypedArray.java
@@ -1847,6 +2005,19 @@ index 00000000..1ff6ba45
 +	public void writeToParcel(android.os.Parcel a0, int a1) {
 +	}
 +}
+diff --git a/src/api-impl/android/graphics/BitmapShader.java b/src/api-impl/android/graphics/BitmapShader.java
+index 79192ce8..cad7209e 100644
+--- a/src/api-impl/android/graphics/BitmapShader.java
++++ b/src/api-impl/android/graphics/BitmapShader.java
+@@ -9,4 +9,8 @@ public class BitmapShader extends Shader {
+ 	}
+ 
+ 	public void setLocalMatrix(Matrix matrix) {}
++
++// Generated by Peel genstubs.py
++	public void setFilterMode(int a0) {
++	}
+ }
 diff --git a/src/api-impl/android/graphics/Color.java b/src/api-impl/android/graphics/Color.java
 index e2ca0bbf..f60ed999 100644
 --- a/src/api-impl/android/graphics/Color.java
@@ -2015,6 +2186,39 @@ index 00000000..c3f0f7d6
 +		super();
 +	}
 +}
+diff --git a/src/api-impl/android/graphics/Paint.java b/src/api-impl/android/graphics/Paint.java
+index 61f5e8a0..ed55f86b 100644
+--- a/src/api-impl/android/graphics/Paint.java
++++ b/src/api-impl/android/graphics/Paint.java
+@@ -429,4 +429,28 @@ public class Paint {
+ 	private static native void native_set_text_align(long paint, int align);
+ 	private static native float native_get_font_metrics(long paint, FontMetrics metrics);
+ 	private static native int native_get_font_metrics_int(long paint, FontMetricsInt metrics);
++
++// Generated by Peel genstubs.py
++	public boolean equalsForTextMeasurement(android.graphics.Paint a0) {
++		return false;
++	}
++	public java.lang.String getFontFeatureSettings() {
++		return null;
++	}
++	public java.lang.String getFontVariationSettings() {
++		return null;
++	}
++	public void getTextBounds(java.lang.CharSequence a0, int a1, int a2, android.graphics.Rect a3) {
++	}
++	public android.os.LocaleList getTextLocales() {
++		return null;
++	}
++	public int getTextRunCursor(java.lang.CharSequence a0, int a1, int a2, boolean a3, int a4, int a5) {
++		return 0;
++	}
++	public boolean isElegantTextHeight() {
++		return false;
++	}
++	public void setTextLocales(android.os.LocaleList a0) {
++	}
+ }
 diff --git a/src/api-impl/android/graphics/RadialGradient.java b/src/api-impl/android/graphics/RadialGradient.java
 index d5ff7f47..a2a2892d 100644
 --- a/src/api-impl/android/graphics/RadialGradient.java
@@ -2060,6 +2264,20 @@ index 00000000..18918303
 +		return null;
 +	}
 +}
+diff --git a/src/api-impl/android/graphics/Shader.java b/src/api-impl/android/graphics/Shader.java
+index 37526c6a..d819404a 100644
+--- a/src/api-impl/android/graphics/Shader.java
++++ b/src/api-impl/android/graphics/Shader.java
+@@ -14,4 +14,9 @@ public class Shader {
+ 	public void setLocalMatrix(Matrix matrix) {}
+ 
+ 	protected void copyLocalMatrix(Shader dest) {}
++
++// Generated by Peel genstubs.py
++	public boolean getLocalMatrix(android.graphics.Matrix a0) {
++		return false;
++	}
+ }
 diff --git a/src/api-impl/android/graphics/SurfaceTexture.java b/src/api-impl/android/graphics/SurfaceTexture.java
 index 1be3b780..0b17ab2b 100644
 --- a/src/api-impl/android/graphics/SurfaceTexture.java
@@ -2129,6 +2347,49 @@ index 99322a7d..2dad0387 100644
 +// Generated by Peel genstubs.py
 +	public boolean isRunning() {
 +		return false;
++	}
+ }
+diff --git a/src/api-impl/android/graphics/drawable/Drawable.java b/src/api-impl/android/graphics/drawable/Drawable.java
+index dd556927..5da4972b 100644
+--- a/src/api-impl/android/graphics/drawable/Drawable.java
++++ b/src/api-impl/android/graphics/drawable/Drawable.java
+@@ -448,4 +448,38 @@ public class Drawable {
+ 	protected native void native_draw(long paintable, long snapshot, int width, int height);
+ 	protected native void native_ref(long paintable);
+ 	protected native void native_unref(long paintable);
++
++// Generated by Peel genstubs.py
++	public int getAlpha() {
++		return 0;
++	}
++	public android.graphics.Insets getOpticalInsets() {
++		return android.graphics.Insets.NONE;
++	}
++	public void getOutline(android.graphics.Outline a0) {
++	}
++	public android.graphics.Region getTransparentRegion() {
++		return null;
++	}
++	public void inflate(android.content.res.Resources a0, org.xmlpull.v1.XmlPullParser a1, android.util.AttributeSet a2) throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {
++	}
++	public void inflate(android.content.res.Resources a0, org.xmlpull.v1.XmlPullParser a1, android.util.AttributeSet a2, android.content.res.Resources.Theme a3) throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {
++	}
++	public boolean onLayoutDirectionChanged(int a0) {
++		return false;
++	}
++	public void setTintBlendMode(android.graphics.BlendMode a0) {
++	}
++	protected boolean onLevelChange(int a0) {
++		return false;
++	}
++	public static android.graphics.drawable.Drawable createFromStream(java.io.InputStream a0, java.lang.String a1) {
++		return null;
++	}
++	public static int resolveOpacity(int a0, int a1) {
++		return 0;
++	}
++	public int getOpacity() {
++		return 0;
 +	}
  }
 diff --git a/src/api-impl/android/graphics/drawable/GradientDrawable.java b/src/api-impl/android/graphics/drawable/GradientDrawable.java
@@ -2448,6 +2709,29 @@ index b968bc44..825996dc 100644
 +// Generated by Peel genstubs.py
 +	public long framePosition;
 +	public long nanoTime;
+ }
+diff --git a/src/api-impl/android/media/AudioTrack.java b/src/api-impl/android/media/AudioTrack.java
+index c0faa793..c7d79464 100644
+--- a/src/api-impl/android/media/AudioTrack.java
++++ b/src/api-impl/android/media/AudioTrack.java
+@@ -222,4 +222,18 @@ public class AudioTrack {
+ 			return this;
+ 		}
+ 	}
++
++// Generated by Peel genstubs.py
++	public int attachAuxEffect(int a0) {
++		return 0;
++	}
++	public android.media.AudioDeviceInfo getRoutedDevice() {
++		return null;
++	}
++	public int setAuxEffectSendLevel(float a0) {
++		return 0;
++	}
++	public int write(java.nio.ByteBuffer audioData, int sizeInBytes, int writeMode, long timestamp) {
++		return write(audioData, sizeInBytes, writeMode);
++	}
  }
 diff --git a/src/api-impl/android/media/ExifInterface.java b/src/api-impl/android/media/ExifInterface.java
 index 20e9525a..71f86cd8 100644
@@ -3140,6 +3424,33 @@ index 3eb0d4bc..c5c4ea75 100644
 +		public RemoteUserInfo(java.lang.String a0, int a1, int a2) {
 +			super();
 +		}
++	}
+ }
+diff --git a/src/api-impl/android/net/ConnectivityManager.java b/src/api-impl/android/net/ConnectivityManager.java
+index dd9dd7e7..d5661989 100644
+--- a/src/api-impl/android/net/ConnectivityManager.java
++++ b/src/api-impl/android/net/ConnectivityManager.java
+@@ -13,6 +13,10 @@ public class ConnectivityManager {
+ 
+ 		@Export
+ 		public void onLost(Network network) {}
++	
++	// Generated by Peel genstubs.py
++		public void onCapabilitiesChanged(android.net.Network a0, android.net.NetworkCapabilities a1) {
++		}
+ 	}
+ 
+ 	public NetworkInfo getNetworkInfo(int networkType) {
+@@ -66,4 +70,11 @@ public class ConnectivityManager {
+ 	public ProxyInfo getDefaultProxy() { return null; }
+ 
+ 	public LinkProperties getLinkProperties(Network network) { return null; }
++
++// Generated by Peel genstubs.py
++	public int getRestrictBackgroundStatus() {
++		return 0;
++	}
++	public void requestNetwork(android.net.NetworkRequest a0, android.net.ConnectivityManager.NetworkCallback a1, android.os.Handler a2, int a3) {
 +	}
  }
 diff --git a/src/api-impl/android/net/Network.java b/src/api-impl/android/net/Network.java
@@ -4029,6 +4340,20 @@ index 00000000..e8d36748
 +		return 0;
 +	}
 +}
+diff --git a/src/api-impl/android/text/Html.java b/src/api-impl/android/text/Html.java
+index 1745539f..cb37b2f9 100644
+--- a/src/api-impl/android/text/Html.java
++++ b/src/api-impl/android/text/Html.java
+@@ -54,4 +54,9 @@ public class Html {
+ 		 */
+ 		public void handleTag(boolean opening, String tag, Editable output, XMLReader xmlReader);
+ 	}
++
++// Generated by Peel genstubs.py
++	public static java.lang.String toHtml(android.text.Spanned a0, int a1) {
++		return null;
++	}
+ }
 diff --git a/src/api-impl/android/text/InputFilter.java b/src/api-impl/android/text/InputFilter.java
 index 095ee322..5424586a 100644
 --- a/src/api-impl/android/text/InputFilter.java
@@ -5503,6 +5828,47 @@ index 7012eabe..bf601a0f 100644
  	}
  
  	public static interface OnFrameMetricsAvailableListener {}
+diff --git a/src/api-impl/android/view/WindowInsetsAnimation.java b/src/api-impl/android/view/WindowInsetsAnimation.java
+index 0c7f307a..f21023b7 100644
+--- a/src/api-impl/android/view/WindowInsetsAnimation.java
++++ b/src/api-impl/android/view/WindowInsetsAnimation.java
+@@ -4,4 +4,36 @@ public class WindowInsetsAnimation {
+ 	public static class Callback {
+ 		public Callback(int dispatchMode) {}
+ 	}
++
++// Generated by Peel genstubs.py
++	public WindowInsetsAnimation(int a0, android.view.animation.Interpolator a1, long a2) {
++		super();
++	}
++	public long getDurationMillis() {
++		return 0;
++	}
++	public float getFraction() {
++		return 0;
++	}
++	public float getInterpolatedFraction() {
++		return 0;
++	}
++	public void setFraction(float a0) {
++	}
++	public static class Bounds {
++		public Bounds() {
++			super();
++		}
++		public Bounds(android.graphics.Insets a0, android.graphics.Insets a1) {
++			super();
++		}
++		public android.graphics.Insets getLowerBound() {
++			return android.graphics.Insets.NONE;
++		}
++		public android.graphics.Insets getUpperBound() {
++			return android.graphics.Insets.NONE;
++		}
++	}
++	public WindowInsetsAnimation() {
++	}
+ }
 diff --git a/src/api-impl/android/view/WindowInsetsController.java b/src/api-impl/android/view/WindowInsetsController.java
 index b4ba7d29..6d5f4c43 100644
 --- a/src/api-impl/android/view/WindowInsetsController.java
@@ -6963,6 +7329,24 @@ index 6c21f5cb..fc4b8002 100644
 +	public void setCheckMarkTintMode(android.graphics.PorterDuff.Mode a0) {
 +	}
  }
+diff --git a/src/api-impl/android/widget/CompoundButton.java b/src/api-impl/android/widget/CompoundButton.java
+index 63f22ec2..a2f61691 100644
+--- a/src/api-impl/android/widget/CompoundButton.java
++++ b/src/api-impl/android/widget/CompoundButton.java
+@@ -114,4 +114,13 @@ public abstract class CompoundButton extends Button implements Checkable {
+ 	public PorterDuff.Mode getButtonTintMode() {
+ 		return null;
+ 	}
++
++// Generated by Peel genstubs.py
++	public void drawableHotspotChanged(float a0, float a1) {
++	}
++	public void setButtonTintMode(android.graphics.PorterDuff.Mode a0) {
++	}
++	protected boolean verifyDrawable(android.graphics.drawable.Drawable a0) {
++		return false;
++	}
+ }
 diff --git a/src/api-impl/android/widget/EditText.java b/src/api-impl/android/widget/EditText.java
 index 9419792c..42ca4ffb 100644
 --- a/src/api-impl/android/widget/EditText.java
@@ -7073,6 +7457,30 @@ index 00000000..9a11ca27
 +		}
 +	}
 +}
+diff --git a/src/api-impl/android/widget/PopupWindow.java b/src/api-impl/android/widget/PopupWindow.java
+index 0c740af6..2129d055 100644
+--- a/src/api-impl/android/widget/PopupWindow.java
++++ b/src/api-impl/android/widget/PopupWindow.java
+@@ -219,4 +219,19 @@ public class PopupWindow {
+ 	public native int native_getHeight(long widget);
+ 	public native boolean native_isTouchable(long widget);
+ 	protected native void native_destructor(long widget);
++
++// Generated by Peel genstubs.py
++	public PopupWindow(android.content.Context a0, android.util.AttributeSet a1, int a2) {
++		super();
++	}
++	public boolean getOverlapAnchor() {
++		return false;
++	}
++	public int getWindowLayoutType() {
++		return 0;
++	}
++	public void setEnterTransition(android.transition.Transition a0) {
++	}
++	public void setExitTransition(android.transition.Transition a0) {
++	}
+ }
 diff --git a/src/api-impl/android/widget/RatingBar.java b/src/api-impl/android/widget/RatingBar.java
 index a14a703f..21537c89 100644
 --- a/src/api-impl/android/widget/RatingBar.java
@@ -7178,6 +7586,84 @@ index 5fccce41..c86816f0 100644
 +	public void setPopupBackgroundDrawable(android.graphics.drawable.Drawable a0) {
 +	}
 +	public void setPrompt(java.lang.CharSequence a0) {
++	}
+ }
+diff --git a/src/api-impl/android/widget/TextView.java b/src/api-impl/android/widget/TextView.java
+index 37d6d95c..e9abdab7 100644
+--- a/src/api-impl/android/widget/TextView.java
++++ b/src/api-impl/android/widget/TextView.java
+@@ -611,4 +611,73 @@ public class TextView extends View {
+ 		}
+ 		return alignment;
+ 	}
++
++// Generated by Peel genstubs.py
++	public void beginBatchEdit() {
++	}
++	public void endBatchEdit() {
++	}
++	public int getAutoSizeMaxTextSize() {
++		return 0;
++	}
++	public int getAutoSizeMinTextSize() {
++		return 0;
++	}
++	public int[] getAutoSizeTextAvailableSizes() {
++		return new int[0];
++	}
++	public int getAutoSizeTextType() {
++		return 0;
++	}
++	public android.content.res.ColorStateList getCompoundDrawableTintList() {
++		return null;
++	}
++	public android.graphics.PorterDuff.Mode getCompoundDrawableTintMode() {
++		return null;
++	}
++	public android.view.ActionMode.Callback getCustomSelectionActionModeCallback() {
++		return null;
++	}
++	public int getOffsetForPosition(float a0, float a1) {
++		return 0;
++	}
++	public int getShadowColor() {
++		return 0;
++	}
++	public android.view.textclassifier.TextClassifier getTextClassifier() {
++		return null;
++	}
++	public android.text.PrecomputedText.Params getTextMetricsParams() {
++		return null;
++	}
++	public void setAutoSizeTextTypeUniformWithConfiguration(int a0, int a1, int a2, int a3) {
++	}
++	public void setAutoSizeTextTypeWithDefaults(int a0) {
++	}
++	public void setCompoundDrawableTintMode(android.graphics.PorterDuff.Mode a0) {
++	}
++	public void setElegantTextHeight(boolean a0) {
++	}
++	public void setFirstBaselineToTopHeight(int a0) {
++	}
++	public boolean setFontVariationSettings(java.lang.String a0) {
++		return false;
++	}
++	public void setImeHintLocales(android.os.LocaleList a0) {
++	}
++	public void setLastBaselineToBottomHeight(int a0) {
++	}
++	public void setPrivateImeOptions(java.lang.String a0) {
++	}
++	public void setTextClassifier(android.view.textclassifier.TextClassifier a0) {
++	}
++	public void setTextLocale(java.util.Locale a0) {
++	}
++	public void setTextLocales(android.os.LocaleList a0) {
++	}
++	public void setTextMetricsParams(android.text.PrecomputedText.Params a0) {
++	}
++	public android.content.res.ColorStateList getHintTextColors() {
++		return null;
 +	}
  }
 diff --git a/src/api-impl/android/widget/ThemedSpinnerAdapter.java b/src/api-impl/android/widget/ThemedSpinnerAdapter.java

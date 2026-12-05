@@ -1,7 +1,7 @@
-From 9beb27b118e74ea4efcfb4ef689718d4dbc507ff Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
 Date: Sat, 5 Dec 2026 13:41:08 +0100
-Subject: [PATCH 1/4] wolfssljni: resume TLS sessions on a copy, never free a
+Subject: [PATCH 1/6] wolfssljni: resume TLS sessions on a copy, never free a
  session in use
 
 WolfSSLAuthStore keeps one WolfSSLImplementSSLSession per host and port.

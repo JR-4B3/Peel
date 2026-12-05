@@ -1,4 +1,4 @@
-From 8a49618d903d57a0040ac36cf6619c071a76955d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
 Date: Sat, 5 Dec 2026 13:40:36 +0100
 Subject: [PATCH 1/7] Settings.Secure: return a persistent random android_id
@@ -14,11 +14,11 @@ so launches that share the data directory see the same ID. Also add the
 Settings.Secure.ANDROID_ID constant and the Settings methods Apple Music
 calls.
 ---
- src/api-impl/android/provider/Settings.java | 74 ++++++++++++++++++++-
- 1 file changed, 72 insertions(+), 2 deletions(-)
+ src/api-impl/android/provider/Settings.java | 76 ++++++++++++++++++++-
+ 1 file changed, 74 insertions(+), 2 deletions(-)
 
 diff --git a/src/api-impl/android/provider/Settings.java b/src/api-impl/android/provider/Settings.java
-index ddee1de4..c2c698f9 100644
+index ddee1de4..4ccb8d4c 100644
 --- a/src/api-impl/android/provider/Settings.java
 +++ b/src/api-impl/android/provider/Settings.java
 @@ -3,8 +3,18 @@ package android.provider;
@@ -40,7 +40,7 @@ index ddee1de4..c2c698f9 100644
  
  public class Settings {
  	public static class NameValueTable implements BaseColumns {}
-@@ -12,6 +22,61 @@ public class Settings {
+@@ -12,6 +22,63 @@ public class Settings {
  	public static final class Secure extends NameValueTable {
  		private final static String TAG = "Settings$Secure";
  		public static final Uri CONTENT_URI = Uri.parse("content://settings/secure");
@@ -93,7 +93,9 @@ index ddee1de4..c2c698f9 100644
 +					}
 +					Slog.w(TAG, "Failed to persist android_id: " + e);
 +				}
-+				return String.format(Locale.ROOT, "%016x", new SecureRandom().nextLong());
++				/* not saved, but the same for the rest of this process */
++				cachedAndroidId = String.format(Locale.ROOT, "%016x", new SecureRandom().nextLong());
++				return cachedAndroidId;
 +			}
 +
 +			cachedAndroidId = String.format(Locale.ROOT, "%016x", new SecureRandom().nextLong());
@@ -102,7 +104,7 @@ index ddee1de4..c2c698f9 100644
  
  		public static Uri getUriFor(String name) {
  			return Uri.withAppendedPath(CONTENT_URI, name);
-@@ -19,8 +84,8 @@ public class Settings {
+@@ -19,8 +86,8 @@ public class Settings {
  
  		public static String getString(ContentResolver content_resolver, String key) {
  			switch (key) {
@@ -113,7 +115,7 @@ index ddee1de4..c2c698f9 100644
  				case "advertising_id":
  					return "";
  				default:
-@@ -155,6 +220,11 @@ public class Settings {
+@@ -155,6 +222,11 @@ public class Settings {
  				return def;
  			}
  		}
