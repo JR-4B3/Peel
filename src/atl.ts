@@ -287,6 +287,12 @@ export async function updateApple(say: (text: string) => void = console.log, for
     await rename(unpacked, dirs.apk);
     await rm(`${dirs.apk}.old`, { recursive: true, force: true });
     say(`Apple Music ${want} installed.`);
+    // ART compiles a new APK on its first start, which takes about 10 seconds. Starting it once
+    // here keeps that wait out of the first song.
+    if (signedIn() && runtimeInstalled()) {
+      say("Preparing it...");
+      try { await atlController(); } finally { await atlStop(); }
+    }
     return true;
   } finally { await rm(work, { recursive: true, force: true }); }
 }
