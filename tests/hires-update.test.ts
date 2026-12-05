@@ -164,10 +164,7 @@ test("a host that stops Android is waited for, although its /state does not answ
 
 test("the build covers the modules the host imports and changes with them", async () => {
   const own = hiresBuild(join(import.meta.dir, ".."));
-  for (const name of ["hires.ts", "build.ts", "engine.ts", "config.ts", "apple.ts", "types.ts"]) expect(own.files).toContain(join(import.meta.dir, "..", "src", name));
-  expect(own.files).toContain(join(import.meta.dir, "..", "hires", "bin", "peel-hires"));
-  // The controller that peel-hires compiles and starts inside Android.
-  expect(own.files).toContain(join(import.meta.dir, "..", "hires", "android", "control", "Control.java"));
+  for (const name of ["hires.ts", "build.ts", "engine.ts", "config.ts", "apple.ts", "types.ts", "atl.ts", "apk-verify.ts"]) expect(own.files).toContain(join(import.meta.dir, "..", "src", name));
   expect(own.hash).toBe(hostBuild().hash);
 
   const dir = await mkdtemp(join(tmpdir(), "peel-hires-build-"));
@@ -188,14 +185,6 @@ test("the build covers the modules the host imports and changes with them", asyn
     await writeFile(join(dir, "src", "helper.ts"), 'export const helper = () => 2;\n');
     const third = hiresBuild(dir);
     expect(third.hash).not.toBe(second.hash);
-    // A release that changes only the controller changes the build.
-    await mkdir(join(dir, "hires", "android", "control"), { recursive: true });
-    await writeFile(join(dir, "hires", "android", "control", "Control.java"), "class Control {}\n");
-    const controller = hiresBuild(dir);
-    expect(controller.files.map(file => file.slice(dir.length).replaceAll("\\", "/"))).toContain("/hires/android/control/Control.java");
-    expect(controller.hash).not.toBe(third.hash);
-    await writeFile(join(dir, "hires", "android", "control", "Control.java"), "class Control { int version = 2; }\n");
-    expect(hiresBuild(dir).hash).not.toBe(controller.hash);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

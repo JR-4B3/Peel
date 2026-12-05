@@ -20,7 +20,7 @@ export function settingsRows(settings: SettingsContext): Row[] {
       id: "quality", lead: icon.quality, name: "Audio quality",
       right: lossless ? "Hi-Res Lossless" : high ? "High  256 kbps" : "Standard  64 kbps",
       description: lossless ? "Apple Music's Android app plays ALAC up to 24-bit/192 kHz. Its own Audio Quality setting chooses the quality, not Peel."
-        : "AAC from Apple. Standard uses a quarter of the data. Hi-Res Lossless needs Peel's hi-res player, which runs on Linux (hires/).",
+        : "AAC from Apple. Standard uses a quarter of the data. Hi-Res Lossless needs Peel's hi-res player, which runs on Linux (peel --hires setup).",
       activate: () => {
         if (lossless) { model.status = "Hi-res plays lossless. Apple Music's Android app chooses the quality."; model.changed(); return; }
         void model.setPreference({ quality: high ? "standard" : "high" }, `Audio quality: ${high ? "Standard, 64 kbps" : "High, 256 kbps"}`);

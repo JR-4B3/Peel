@@ -43,13 +43,13 @@ Subject: [PATCH 7/7] media: in-process MediaSession, MPRIS and Peel's control
  .../android/media/browse/MediaBrowser.java    | 291 +++++++++++++
  .../media/session/MediaController.java        | 257 +++++++++++-
  .../android/media/session/MediaSession.java   | 395 +++++++++++++++---
- .../android/media/session/PeelControl.java    | 271 ++++++++++++
+ .../android/media/session/PeelControl.java    | 268 ++++++++++++
  .../android/media/session/PeelPlayback.java   |  29 ++
  .../android/media/session/PlaybackState.java  | 293 +++++++++++--
  .../service/media/MediaBrowserService.java    | 100 ++++-
  src/api-impl/meson.build                      |   3 +
  src/main-executable/main.c                    |   3 +-
- 16 files changed, 2336 insertions(+), 149 deletions(-)
+ 16 files changed, 2333 insertions(+), 149 deletions(-)
  create mode 100644 src/api-impl/android/media/PlaybackParams.java
  create mode 100644 src/api-impl/android/media/RemoteControlClient.java
  create mode 100644 src/api-impl/android/media/browse/MediaBrowser.java
@@ -2142,10 +2142,10 @@ index d1ad72e2..67f4baba 100644
  }
 diff --git a/src/api-impl/android/media/session/PeelControl.java b/src/api-impl/android/media/session/PeelControl.java
 new file mode 100644
-index 00000000..1bd7a9ba
+index 00000000..1ba82742
 --- /dev/null
 +++ b/src/api-impl/android/media/session/PeelControl.java
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,268 @@
 +package android.media.session;
 +
 +import android.media.AudioTrack;
@@ -2260,9 +2260,6 @@ index 00000000..1bd7a9ba
 +		String name = parts[0], arg = parts.length > 1 ? parts[1] : "";
 +		switch (name) {
 +			case "ping": return "{\"ok\":true}";
-+			// ALSA opens at each song's own rate, so there is no mixer to switch or rebind.
-+			case "rate": return "{\"rate\":" + AudioTrack.openRate + "}";
-+			case "rebind": return "{\"sessions\":0}";
 +			case "memory": {
 +				Runtime rt = Runtime.getRuntime();
 +				return "{\"heap\":" + (rt.totalMemory() - rt.freeMemory()) / 1048576 + ",\"views\":" + android.view.View.atl_live.get() + "}";

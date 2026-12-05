@@ -6,7 +6,7 @@
 // restarting the host back and forth.
 //
 // This file must not import Peel's other modules, since the host runs without them.
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 
 // hash covers the code. version and time order builds. A release's version.json gives its
@@ -14,9 +14,8 @@ import { dirname, join, relative, resolve } from "node:path";
 // recorded. A source folder gives package.json's version and the time of its code (sourceTime).
 export interface HostBuild { hash: string; version: string; time: string }
 
-// The host's code in dir: src/hires.ts and the modules it imports, the peel-hires script it runs,
-// and the controller that script compiles and starts inside Android. A controller of another
-// build is replaced only when the host asks for a new one, which a restarted host does.
+// The host's code in dir: src/hires.ts and the modules it imports, including the player it starts
+// (src/atl.ts).
 export function hiresBuild(folder: string): HostBuild & { files: string[] } {
   const dir = resolve(folder), hasher = new Bun.CryptoHasher("sha256"), files = [join(dir, "src", "hires.ts")];
   for (let at = 0; at < files.length; at++) {
@@ -28,15 +27,6 @@ export function hiresBuild(folder: string): HostBuild & { files: string[] } {
       const imported = resolve(dirname(file), path!.endsWith(".ts") ? path! : `${path}.ts`);
       if (!files.includes(imported)) files.push(imported);
     }
-  }
-  const control = join(dir, "hires", "android", "control");
-  const java = existsSync(control) ? readdirSync(control).filter(name => name.endsWith(".java")).sort().map(name => join(control, name)) : [];
-  for (const file of [join(dir, "hires", "bin", "peel-hires"), ...java]) {
-    if (!existsSync(file)) continue;
-    // The name goes in too, so moving code from one file to another changes the hash.
-    hasher.update(relative(dir, file).replaceAll("\\", "/"));
-    hasher.update(readFileSync(file));
-    files.push(file);
   }
   const read = (name: string) => { try { return JSON.parse(readFileSync(join(dir, name), "utf8")); } catch { return undefined; } };
   const release = read("version.json") as { version?: string; time?: string; date?: string } | undefined;

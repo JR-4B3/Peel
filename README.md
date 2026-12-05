@@ -64,14 +64,20 @@ To run Peel from a git checkout instead, see [docs/development.md](docs/developm
 
 ## Hi-Res Lossless on Linux
 
-Apple's web player streams AAC at 256 kbps, and Apple decrypts Hi-Res Lossless only inside its own apps. On Linux, Peel runs Apple Music's Android app in a slimmed-down Android on an invisible display, and its audio reaches your sound card unchanged.
+Apple's web player streams AAC at 256 kbps, and Apple decrypts Hi-Res Lossless only inside its own apps. On Linux, Peel runs the playback part of Apple Music's Android app without Android, through [Android Translation Layer](https://gitlab.com/android_translation_layer/android_translation_layer), and its audio reaches PipeWire unchanged.
 
-- Each song plays at its own rate, from 44.1 to 192 kHz. Measured bit-exact at a USB audio interface at 96 and 192 kHz.
+- Each song plays at its own rate, from 44.1 to 192 kHz. `bun scripts/check-hires.ts` checks every sample at 44.1, 48, 96 and 192 kHz.
 - Once it's set up, Peel uses it by itself. Search, the queue, lyrics and devices work the same.
-- Android runs only while Peel is open. Peel starts it as it opens, which takes about 7 seconds, so it is usually ready by the first song. After that a new queue starts in about 50 ms.
-- Android and Apple Music update themselves at night when nothing plays, and go back to the last working version if an update fails its tests.
+- The player runs only while Peel is open. It starts in about 2 seconds, and the first song plays about 2 seconds later. While a song plays it holds about 570 MB.
+- No container, no root and no Android image. Peel downloads a 114 MB runtime and Apple Music's APK, and checks Apple's signature on the APK before it runs it.
 
-It needs an x86_64 PC and sudo once. [hires/README.md](hires/README.md) has the steps.
+```sh
+peel --hires setup    # download the runtime and Apple Music, then sign in once in a window
+peel --hires update   # install a newer Apple Music
+peel --hires status   # show what is installed
+```
+
+It needs an x86_64 Linux PC with PipeWire. [atl/README.md](atl/README.md) describes the runtime and its patches.
 
 ## Devices
 
@@ -117,7 +123,7 @@ The last entry in the sidebar.
 | Updates | Stable or Nightly, and a row that checks now and restarts into a new version. |
 | Hearts in Favourite Songs | Show the heart on every row there, or hide it. |
 | Text size | Ghostty's font size when Peel opens from its menu entry or app, on Linux and macOS. A menu entry installed before 0.1.1 needs `peel --install-launcher` once. |
-| Memory | On Linux, how much memory Peel uses, Android included. |
+| Memory | On Linux, how much memory Peel uses, the hi-res player included. |
 | Devices | Pair a device, or forget the paired ones. |
 
 ## Good to know

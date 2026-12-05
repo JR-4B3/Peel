@@ -13,7 +13,7 @@ afterEach(() => {
   }
 });
 
-test("hi-res plays where peel-hires is set up, unless another player is chosen", () => {
+test("hi-res plays where it is set up, unless another player is chosen", () => {
   process.env.PEEL_HIRES_COMMAND = "/opt/peel-hires";
   process.env.XDG_STATE_HOME = state;
   delete process.env.PEEL_PLAYER;

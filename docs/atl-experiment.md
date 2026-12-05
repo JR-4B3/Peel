@@ -1,6 +1,6 @@
 # ATL Hi-Res Experiment
 
-Status: **Experimental — isolated on `exp/atl-hires`**. Waydroid remains the production hi-res backend on `main` until ATL matches or beats it on stability, bit-perfect playback, and sample-rate switching.
+Status: on `exp/atl-hires`, ATL replaces Waydroid. Peel's hi-res host starts and drives Apple Music under ATL through `src/atl.ts`, and the Waydroid pipeline in `hires/` is gone. `main` keeps Waydroid until this branch merges.
 
 ## Goal
 
@@ -36,7 +36,7 @@ A matching ATL `master` build (native library and `api-impl.jar` from the same t
 
 ## Hi-res plan
 
-Waydroid reached bit-perfect 96 and 192 kHz only after two fixes below the app: an audio HAL that opens the requested format instead of 48 kHz S16, and an audio policy that runs Android's mixer in float at 192 kHz (see `hires/docs/phase-one.md`). ATL has no Android mixer. Apple Music's `AudioTrack` goes straight to ATL, which writes to ALSA, and ALSA goes to PipeWire. The same fixes therefore land in one place, ATL's `AudioTrack`, and the output can follow each song's rate without a rate controller.
+Waydroid reached bit-perfect 96 and 192 kHz only after two fixes below the app: an audio HAL that opens the requested format instead of 48 kHz S16, and an audio policy that runs Android's mixer in float at 192 kHz (`hires/docs/phase-one.md` in the history before this branch removed it). ATL has no Android mixer. Apple Music's `AudioTrack` goes straight to ATL, which writes to ALSA, and ALSA goes to PipeWire. The same fixes therefore land in one place, ATL's `AudioTrack`, and the output can follow each song's rate without a rate controller.
 
 What the app does today, from the decompiled player:
 
@@ -44,7 +44,7 @@ What the app does today, from the decompiled player:
 - `SVAudioRendererV2.initializeAudioSink()` configures ExoPlayer's `DefaultAudioSink` with `ENCODING_PCM_24BIT` when Apple's ALAC decoder reports 24 bits per channel. `DefaultAudioSink` converts high-resolution integer PCM to float when float output is supported, otherwise to 16-bit.
 - Sound Check is on (`soundCheckGain` 0.33 on the test track). Any gain other than 1.0 moves samples off the 24-bit grid.
 
-Steps 1 to 5 are done. Step 3 needed no change: `DefaultAudioSink` already picks float for 24-bit ALAC under ATL. Measured on 2026-12-03 with the songs from `hires/tests/rate-switch.py`, started with `playid`, each stream captured for 3 seconds:
+Steps 1 to 5 are done. Step 3 needed no change: `DefaultAudioSink` already picks float for 24-bit ALAC under ATL. Measured on 2026-12-03 with the four songs `scripts/check-hires.ts` plays, started with `playid`, each stream captured for 3 seconds:
 
 | Song | Apple's stream | ATL opens ALSA | Output device | Samples exact? |
 | --- | --- | --- | --- | --- |
@@ -64,11 +64,11 @@ The run passed twice in a row. Only about 0.4% of the 24-bit samples fall on the
 2. **24-bit and float in ATL's `AudioTrack`.** Accept `ENCODING_PCM_FLOAT`, `ENCODING_PCM_24BIT_PACKED`, `ENCODING_PCM_32BIT` and `ENCODING_PCM_8BIT` in the constructor and `AudioTrack.Builder`. Open ALSA with the matching format (`FLOAT_LE`, `S24_3LE`, `S32_LE`) at the requested rate up to 192 kHz. Compute frame sizes from the encoding instead of the hardcoded 2 bytes. Add `write(float[])` and format-aware `write(ByteBuffer)`. Make `getMinBufferSize()` honour the encoding and rate. Skip volume scaling at unity, and scale in the right sample format otherwise.
 3. **Report the capability.** Check what `DefaultAudioSink.supportsOutput()` and `AudioCapabilities` see under ATL. Make `AudioManager.getDevices()`, `getProperty(PROPERTY_OUTPUT_SAMPLE_RATE)` and `AudioTrack.getNativeOutputSampleRate()` describe a float-capable output, so the sink picks float instead of converting to 16-bit.
 4. **Keep PipeWire from resampling.** Each ALSA stream from ATL becomes a PipeWire stream at the song's rate. Route it to the DAC (target node or `PIPEWIRE_NODE`), keep its volume at 100% and allow the DAC's rates in `default.clock.allowed-rates`, so the graph switches rate per song. Another stream on the same DAC at a different rate forces resampling, the same limit as on Waydroid.
-5. **Prove it.** Play "So What" (192 kHz/24-bit) and "Time" (96 kHz/24-bit) and capture the PipeWire stream. `hires/tests/grid.py` must put every sample on the 24-bit grid. Also log the format ATL opens ALSA with.
+5. **Prove it.** Play "So What" (192 kHz/24-bit) and "Time" (96 kHz/24-bit) and capture the PipeWire stream. Every sample must be on the 24-bit grid, which `scripts/check-hires.ts` now checks. Also log the format ATL opens ALSA with.
 6. **Compare with Waydroid.** Memory, start-up time, rate-switch gaps and stability over an album, before any change to `main`.
 
 ## Next milestones
 
-1. Hi-res step 6, the comparison with Waydroid.
-2. Drive playback from Peel: `playFromMediaId` with a store ID plays a song, as the debug command `playid` does.
+1. A soak of several hours in service mode on the relocatable runtime: Java heap, native memory and log size.
+2. Build the runtime in CI and publish it as a release asset with its SHA-256 ([packaging.md](packaging.md), step 2).
 3. Replace generated stubs with real implementations where Apple Music needs behaviour, and send the generic ones upstream as focused MRs.

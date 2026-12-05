@@ -16,11 +16,14 @@ Subject: [PATCH 4/7] graphics: bitmap parceling, cairo textures, partial
 - BitmapFactory ends a decode as a failure when the Java input stream
   throws, for example on a cover download that loses its connection,
   instead of aborting with a pending exception.
+- BitmapFactory decodes in process with gdk_texture_new_from_bytes().
+  gdk_pixbuf loaded through glycin, which started a sandboxed bwrap
+  process for every image, and the runtime ships neither.
 - Canvas.saveLayer() overloads keep the save stack balanced. GskCanvas
   reports isHardwareAccelerated() false, so Compose draws directly.
 ---
  .../graphics/android_graphics_Bitmap.c        |  61 +++++----
- .../graphics/android_graphics_BitmapFactory.c |  15 ++-
+ .../graphics/android_graphics_BitmapFactory.c |  28 +++-
  src/api-impl/android/atl/GskCanvas.java       |   7 +
  src/api-impl/android/graphics/Bitmap.java     |  47 +++++++
  src/api-impl/android/graphics/Canvas.java     | 114 ++++++++++++++++
@@ -30,7 +33,7 @@ Subject: [PATCH 4/7] graphics: bitmap parceling, cairo textures, partial
  src/api-impl/android/graphics/Typeface.java   |  22 +++
  .../android/graphics/drawable/Drawable.java   |  17 ++-
  src/libandroid/bitmap.c                       |   3 +
- 11 files changed, 393 insertions(+), 37 deletions(-)
+ 11 files changed, 402 insertions(+), 41 deletions(-)
  create mode 100644 src/api-impl/android/graphics/RecordingCanvas.java
  create mode 100644 src/api-impl/android/graphics/RenderNode.java
 
@@ -125,7 +128,7 @@ index ccfbf23b..23c943b0 100644
  }
  
 diff --git a/src/api-impl-jni/graphics/android_graphics_BitmapFactory.c b/src/api-impl-jni/graphics/android_graphics_BitmapFactory.c
-index 71bd89c2..e34f8128 100644
+index 71bd89c2..133a4408 100644
 --- a/src/api-impl-jni/graphics/android_graphics_BitmapFactory.c
 +++ b/src/api-impl-jni/graphics/android_graphics_BitmapFactory.c
 @@ -23,10 +23,17 @@ static gssize java_input_stream_read(GInputStream *gstream, void *buffer, gsize
@@ -149,15 +152,27 @@ index 71bd89c2..e34f8128 100644
  	jbyte *storage_buf = (*env)->GetByteArrayElements(env, stream->storage, NULL);
  	memcpy(buffer, storage_buf, count);
  	(*env)->ReleaseByteArrayElements(env, stream->storage, storage_buf, 0);
-@@ -60,6 +67,8 @@ JNIEXPORT jlong JNICALL Java_android_graphics_BitmapFactory_nativeDecodeStream(J
+@@ -58,9 +65,16 @@ JNIEXPORT jlong JNICALL Java_android_graphics_BitmapFactory_nativeDecodeStream(J
+ {
+ 	GInputStream *stream = java_input_stream_new(env, is, storage);
  
- 	GdkPixbuf *pixbuf = gdk_pixbuf_new_from_stream(stream, NULL, NULL);
+-	GdkPixbuf *pixbuf = gdk_pixbuf_new_from_stream(stream, NULL, NULL);
++	/* GTK decodes PNG, JPEG and TIFF itself. gdk-pixbuf may start a sandboxed loader process
++	 * for each image, so it is only the fallback for other formats. */
++	GOutputStream *memory = g_memory_output_stream_new_resizable();
++	gssize read = g_output_stream_splice(memory, stream, G_OUTPUT_STREAM_SPLICE_CLOSE_TARGET, NULL, NULL);
  	g_object_unref(stream);
-+	if (!pixbuf) /* truncated, unreadable or unsupported image */
+-	GdkTexture *texture = gdk_texture_new_for_pixbuf(pixbuf);
+-	g_object_unref(pixbuf);
+-	return _INTPTR(texture);
++	GBytes *bytes = read > 0 ? g_memory_output_stream_steal_as_bytes(G_MEMORY_OUTPUT_STREAM(memory)) : NULL;
++	g_object_unref(memory);
++	if (!bytes) /* truncated or unreadable */
 +		return 0;
- 	GdkTexture *texture = gdk_texture_new_for_pixbuf(pixbuf);
- 	g_object_unref(pixbuf);
- 	return _INTPTR(texture);
++	GdkTexture *texture = gdk_texture_new_from_bytes(bytes, NULL);
++	g_bytes_unref(bytes);
++	return _INTPTR(texture); /* 0 for an unsupported image */
+ }
 diff --git a/src/api-impl/android/atl/GskCanvas.java b/src/api-impl/android/atl/GskCanvas.java
 index c4b02a60..4639910f 100644
 --- a/src/api-impl/android/atl/GskCanvas.java

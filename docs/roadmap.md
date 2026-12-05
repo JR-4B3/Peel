@@ -32,7 +32,7 @@ These pull requests are open and not on `main` yet:
 - **The rest of the mocks.** The mocks also drew an Up next tab that shows what plays after the queued songs, a Recently added shelf (#88), a menu on every row (#83) and filter suggestions. #103 left them out on purpose, because they need new engine or Apple calls.
 - **Windows.** Install Peel on a Windows PC from scratch and play a song. Windows has been tested much less than Linux and macOS.
 - **Hi-res recovery after a night of updates.** Peel restarts Apple Music in Android when it stops streaming (#60) or plays only silence (#94), and continues the song where it was. Both issues are closed, and both recoveries work on a real computer. Confirm them after a night of updates, together with #101, which restarts a hi-res host left over from the day before.
-- **Less memory while listening.** Android's container holds about 1.6 GB while hi-res plays, and Apple Music takes 325 to 515 MB of that. Peel should stay light next to a browser on an ordinary computer ([#72](https://github.com/JR-4B3/Peel/issues/72)).
+- **Less memory while listening.** Android's container holds about 1.6 GB while hi-res plays, and Apple Music takes 325 to 515 MB of that. Peel should stay light next to a browser on an ordinary computer ([#72](https://github.com/JR-4B3/Peel/issues/72)). `exp/atl-hires` runs Apple Music under Android Translation Layer instead, at about 570 MB, without a container or root ([atl-experiment.md](atl-experiment.md)).
 - **Peel on phones.** An iPhone and iPad app in SwiftUI that plays Hi-Res Lossless itself through a USB DAC and joins the device network, then Android. [mobile/README.md](../mobile/README.md) has the design and the open questions.
 
 ## Open issues by size and importance

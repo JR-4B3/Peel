@@ -1,6 +1,6 @@
 # Packaging plan: one installer, no containers
 
-Status: agreed direction (2026-12-04), not started. This is the plan to follow when Peel's hi-res
+Status: agreed direction (2026-12-04). Step 3 is done, and step 2 has its build script (`atl/tools/bundle.py`) and a tested runtime, but no CI job yet. This is the plan to follow when Peel's hi-res
 backend moves from Waydroid to ATL. Users must never set up a container.
 
 ## Benchmark: opencode
@@ -24,23 +24,21 @@ Make packaging decisions the way opencode does, since it also uses Bun and OpenT
      musl loader (`ld-musl-x86_64.so.1`), so it runs on any distro without a container. Apple Music
      runs headless, so the host's graphics driver doesn't matter (NVIDIA included).
    - Peel downloads it on the first hi-res sign-in, checks it against its SHA-256 sum and unpacks it
-     under `~/.cache/peel-hires/`. This works like the Apple Music APK download.
+     under `~/.cache/peel/hires/runtime`. This works like the Apple Music APK download.
    - **Never bundle the Apple Music APK.** Keep downloading it on the user's machine.
 3. **Isolate ATL's caches.** When Peel starts ATL, set `XDG_CACHE_HOME` to a folder only ATL uses,
-   for example `~/.cache/peel-hires/atl-cache`. Reason: ATL's newer fontconfig (2.18, Alpine) wrote
+   `~/.cache/peel/hires/atl-cache`. Reason: ATL's newer fontconfig (2.18, Alpine) wrote
    `cache-12` files into the shared `~/.cache/fontconfig`. Electron apps (VS Code, Discord)
    then found no fonts and showed blank text. This happened on 2026-12-04, through the `atl_dev`
    container. A Flatpak would avoid it too, but the bundle above fits the opencode model better.
 
 ## Checked already (2026-12-04)
 
-- **Relocation looks feasible from the code, but no test run yet.**
-  - ATL finds `api-impl.jar` and `framework-res.apk` relative to where `libart.so` is loaded
-    (`dladdr` in `src/main-executable/main.c`).
-  - ART finds its root through `ANDROID_ROOT` or `dladdr` (`art/libartbase/base/file_utils.cc`).
-  - The `bionic_translation` linker takes `BIONIC_LD_LIBRARY_PATH` and reads its config through `XDG_DATA_DIRS`.
-  - Next step: copy the installed tree out of `atl_dev` into a home folder and start Apple Music
-    from there on the host through the musl loader.
+- **Relocation works (2026-12-05).** `atl/tools/bundle.py` copies the installed tree out of `atl_dev`
+  into one 114 MB folder, and Apple Music plays from it on the host through the musl loader,
+  bit-perfect at 44.1, 48, 96 and 192 kHz (`scripts/check-hires.ts`). ATL and ART find their files
+  relative to `libart.so`, and the commands in the runtime's `bin/` point GTK, ICU, fontconfig,
+  ALSA, PipeWire and Weston at the runtime's own files.
 - **Licenses.**
   - ATL is GPL-3.0. Release builds must come with source, and the patches in `atl/patches/` already cover that.
   - `art_standalone` is AOSP code, mainly Apache-2.0. Its `libcore` comes from OpenJDK under GPL-2.0

@@ -12,8 +12,8 @@ import { memoryUse } from "./memory";
 import { testLabel } from "./try-runs";
 import { checkForUpdate, currentBuild, installLauncher, readyVersion, restartCommand, type Ready } from "./update";
 
-// Peel plays through its own engine. Where the hi-res pipeline (hires/) is installed, Apple
-// Music's Android app plays in hi-res unless PEEL_PLAYER=web.
+// Peel plays through its own engine. Where hi-res is set up (peel --hires setup), Apple Music's
+// Android app plays in hi-res unless PEEL_PLAYER=web.
 const useHires = hiresSelected();
 
 try {
@@ -21,6 +21,14 @@ try {
     await (await import("./remote-host")).runRemoteHost();
   } else if (process.argv.includes("--stop-host")) {
     await Promise.allSettled([new Engine().quit(), new Hires().quit()]);
+  } else if (process.argv.includes("--hires")) {
+    const atl = await import("./atl");
+    const command = process.argv[process.argv.indexOf("--hires") + 1];
+    if (command === "setup") await atl.atlSetup();
+    else if (command === "signin") await atl.signIn();
+    else if (command === "update") await atl.updateApple(console.log, process.argv.includes("--force"));
+    else if (command === "status") console.log(JSON.stringify(atl.atlStatus(), null, 2));
+    else { console.log("peel --hires setup|signin|update|status"); process.exitCode = 2; }
   } else if (process.argv.includes("--try")) {
     process.exitCode = await (await import("./try")).runTry(process.argv.slice(2));
   } else if (process.argv.includes("--install-launcher")) {
@@ -29,7 +37,7 @@ try {
     const build = await currentBuild();
     console.log(build ? `Peel ${build.version} (${build.channel}, ${build.commit.slice(0, 7)}, built ${build.date})` : "Peel from a source folder");
   } else if (process.argv.includes("--help")) {
-    console.log("Peel, an OpenTUI Apple Music interface\n\npeel --connect   Sign in to Apple Music once\npeel             Open the player\n\nAn Apple Music subscription is required.\nPress d in Peel to choose which device on the network plays.\n\npeel --remote HOST  Control HOST through SSH, keeping its queue there\npeel --local        Control this computer\npeel --stop-host    Stop the playback engine on this computer at once\npeel --install-launcher  Write the peel command and the menu entry again\npeel --try [NUMBER]  Start the code of pull request NUMBER, or of the open pull request changed last\npeel --try main     Start the newest code on main before the nightly release has it\n\nWhere hi-res (hires/) is installed, Peel plays through it. Set PEEL_PLAYER=web for the web engine.");
+    console.log("Peel, an OpenTUI Apple Music interface\n\npeel --connect   Sign in to Apple Music once\npeel             Open the player\n\nAn Apple Music subscription is required.\nPress d in Peel to choose which device on the network plays.\n\npeel --remote HOST  Control HOST through SSH, keeping its queue there\npeel --local        Control this computer\npeel --stop-host    Stop the playback engine on this computer at once\npeel --install-launcher  Write the peel command and the menu entry again\npeel --try [NUMBER]  Start the code of pull request NUMBER, or of the open pull request changed last\npeel --try main     Start the newest code on main before the nightly release has it\npeel --hires setup  Set up hi-res playback (Linux): Apple Music in 24-bit up to 192 kHz\npeel --hires signin|update|status  Sign in again, update Apple Music, or show the setup\n\nWhere hi-res is set up, Peel plays through it. Set PEEL_PLAYER=web for the web engine.");
   } else if (process.argv.includes("--connect")) {
     const engine = new Engine();
     await ensureEngine(engine, console.log);
