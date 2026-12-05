@@ -1,0 +1,71 @@
+// The parts of the hi-res player (src/atl.ts) that need no runtime: Apple Music's settings, the
+// sign-in check, and the guard against a second player beside a running one.
+import { afterAll, beforeEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { applySettings, atlController, atlDirs, atlReady, playerElsewhere, signedIn } from "../src/atl";
+
+const home = mkdtempSync(join(tmpdir(), "peel-atl-"));
+// Bun runs every test file in one process, so the folders go back afterwards.
+const saved = ["XDG_DATA_HOME", "XDG_STATE_HOME", "PEEL_ATL_RUNTIME"].map(name => [name, process.env[name]] as const);
+afterAll(() => {
+  for (const [name, value] of saved) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+  rmSync(home, { recursive: true, force: true });
+});
+process.env.XDG_DATA_HOME = join(home, "data");
+process.env.XDG_STATE_HOME = join(home, "state");
+process.env.PEEL_ATL_RUNTIME = join(home, "runtime");
+const prefs = () => join(atlDirs().app, "com.apple.android.music.apk_", "shared_prefs");
+beforeEach(() => { rmSync(join(home, "data"), { recursive: true, force: true }); rmSync(join(home, "state"), { recursive: true, force: true }); });
+
+test("the settings for bit-perfect hi-res replace the app's own values and keep the rest", async () => {
+  mkdirSync(prefs(), { recursive: true });
+  const playback = join(prefs(), "com.apple.android.music.playback_preferences.xml");
+  writeFileSync(playback, `<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <boolean name="key_lossless_enabled" value="false" />\n    <string name="key_wifi_audio_quality">HIGH_QUALITY</string>\n    <int name="subscription_status" value="1" />\n</map>\n`);
+  // ATL restores a preferences file from a .bak beside it, which would undo the settings.
+  writeFileSync(`${playback}.bak`, "old");
+  await applySettings();
+  const xml = readFileSync(playback, "utf8");
+  expect(xml).toContain('<boolean name="key_lossless_enabled" value="true" />');
+  expect(xml).toContain('<string name="key_wifi_audio_quality">HIGH_RES_LOSSLESS</string>');
+  expect(xml).toContain('<boolean name="key_is_bit_stream_switching_enabled" value="false" />');
+  expect(xml).toContain('<int name="subscription_status" value="1" />');
+  expect(xml.match(/key_lossless_enabled/g)).toHaveLength(1);
+  expect(existsSync(`${playback}.bak`)).toBe(false);
+  expect(readFileSync(join(prefs(), "preferences.xml"), "utf8")).toContain('<boolean name="key_sound_check" value="false" />');
+  // Applying them again changes nothing.
+  await applySettings();
+  expect(readFileSync(playback, "utf8")).toBe(xml);
+});
+
+test("Apple Music counts as signed in once it records an active subscription", async () => {
+  expect(signedIn()).toBe(false);
+  await applySettings();
+  expect(signedIn()).toBe(false);
+  const playback = join(prefs(), "com.apple.android.music.playback_preferences.xml");
+  writeFileSync(playback, readFileSync(playback, "utf8").replace("</map>", '    <int name="subscription_status" value="1" />\n</map>'));
+  expect(signedIn()).toBe(true);
+  // Without the runtime and the APKs, hi-res is still not set up.
+  expect(atlReady()).toBe(false);
+});
+
+test("a player that another process started counts until it ends, and a reused process ID does not", async () => {
+  mkdirSync(atlDirs().state, { recursive: true });
+  // A process whose command line names the runtime, as the player's do, and one that does not.
+  const player = Bun.spawn(["sh", "-c", "sleep 30", join(home, "runtime", "bin", "android-translation-layer")]);
+  const other = Bun.spawn(["sleep", "30"]);
+  try {
+    expect(playerElsewhere()).toBe(false);
+    writeFileSync(join(atlDirs().state, "player.json"), JSON.stringify([other.pid]));
+    expect(playerElsewhere()).toBe(false);
+    writeFileSync(join(atlDirs().state, "player.json"), JSON.stringify([player.pid, other.pid]));
+    expect(playerElsewhere()).toBe(true);
+    player.kill(); await player.exited;
+    expect(playerElsewhere()).toBe(false);
+  } finally { player.kill(); other.kill(); }
+});
+
+test("starting the player without a runtime says how to set it up", async () => {
+  await expect(atlController()).rejects.toThrow("peel --hires setup");
+});

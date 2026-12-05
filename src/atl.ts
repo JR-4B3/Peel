@@ -129,18 +129,34 @@ export function atlController(): Promise<Access> {
 // The processes of the running player, so a host that ended without stopping them (killed, or
 // crashed) does not leave a second Apple Music playing beside the next one.
 const pidFile = () => join(atlDirs().state, "player.json");
-function killLeftovers() {
-  let pids: number[] = [];
-  try { pids = JSON.parse(readFileSync(pidFile(), "utf8")); } catch { return; }
-  for (const pid of pids) {
-    try { if (readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(atlDirs().runtime)) process.kill(pid, "SIGKILL"); } catch {}
-  }
+function playerPids(): number[] {
+  try {
+    const pids: number[] = JSON.parse(readFileSync(pidFile(), "utf8"));
+    return pids.filter(pid => { try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(atlDirs().runtime); } catch { return false; } });
+  } catch { return []; }
 }
-process.on("exit", () => { running?.atl.kill("SIGKILL"); running?.weston.kill("SIGKILL"); });
+function killLeftovers() {
+  for (const pid of playerPids()) { try { process.kill(pid, "SIGKILL"); } catch {} }
+}
+// A player that another process, the host of an open Peel, started.
+export const playerElsewhere = () => !running && playerPids().length > 0;
+function refuseWhilePlaying() {
+  if (playerElsewhere()) throw new Error("Hi-res plays in an open Peel. Close Peel, then run this again.");
+}
+const killPlayer = () => { running?.atl.kill("SIGKILL"); running?.weston.kill("SIGKILL"); };
+process.on("exit", killPlayer);
+// A host ended by a signal runs no exit handlers, and the player would play on without it.
+let signalsHandled = false;
+function stopWithSignals() {
+  if (signalsHandled) return;
+  signalsHandled = true;
+  for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130], ["SIGHUP", 129]] as const) process.once(signal, () => { killPlayer(); process.exit(code); });
+}
 
 async function start(): Promise<Access> {
   await atlStop();
   killLeftovers();
+  stopWithSignals();
   const dirs = atlDirs(), files = apks();
   if (!runtimeInstalled()) throw new Error("The hi-res runtime is not installed. Run: peel --hires setup");
   if (!files) throw new Error("Apple Music is not installed for hi-res. Run: peel --hires setup");
@@ -248,6 +264,7 @@ export async function updateApple(say: (text: string) => void = console.log, for
   const want = list.stdout.toString().trim().split("\n").pop()?.split(",").map(part => part.replace(/^[ |]*/, "").trim()).filter(Boolean).pop();
   if (!want || !/^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/.test(want)) throw new Error("Could not read the newest Apple Music version.");
   if (apks()?.version === want && !force) { say(`Apple Music ${want} is current.`); return false; }
+  refuseWhilePlaying();
   say(`Downloading Apple Music ${want}...`);
   await mkdir(dirs.downloads, { recursive: true, mode: 0o700 });
   const work = await mkdtemp(join(dirs.downloads, "apple-"));
@@ -280,6 +297,7 @@ export async function signIn(say: (text: string) => void = console.log) {
   const dirs = atlDirs(), files = apks();
   if (!files || !runtimeInstalled()) throw new Error("Set up hi-res first: peel --hires setup");
   if (!process.env.WAYLAND_DISPLAY && !process.env.DISPLAY) throw new Error("Signing in needs a desktop session: run this in a terminal on the desktop.");
+  refuseWhilePlaying();
   await atlStop();
   await Promise.all([dirs.state, dirs.cache, dirs.app].map(dir => mkdir(dir, { recursive: true, mode: 0o700 })));
   await applySettings();

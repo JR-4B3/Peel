@@ -9,11 +9,11 @@
 //
 // Apple's catalog is a local stand-in with fixed answers; only Apple Music itself goes online.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { atlDirs, atlReady } from "../src/atl";
+import { atlDirs, atlReady, playerElsewhere } from "../src/atl";
 
 const SONGS = [
   { id: "1445215790", rate: 44100, bits: 16 }, { id: "1065973706", rate: 96000, bits: 24 },
@@ -21,12 +21,7 @@ const SONGS = [
 ];
 const dirs = atlDirs();
 if (!atlReady()) { console.error("Hi-res is not set up. Run: peel --hires setup"); process.exit(2); }
-try {
-  const pids: number[] = JSON.parse(readFileSync(join(dirs.state, "player.json"), "utf8"));
-  if (pids.some(pid => existsSync(`/proc/${pid}`) && readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(dirs.runtime))) {
-    console.error("A hi-res player is running. Close Peel first."); process.exit(2);
-  }
-} catch {}
+if (playerElsewhere()) { console.error("A hi-res player is running. Close Peel first."); process.exit(2); }
 
 const run = (...command: string[]) => {
   const result = spawnSync(command[0]!, command.slice(1), { encoding: "utf8" });
