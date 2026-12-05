@@ -8,9 +8,9 @@ usage (as root in the build container, after the ATL build is installed to /usr)
 OUT/ then holds the runtime in the container's own layout (OUT/usr/lib/art/libart.so and so on),
 bin/ with the commands Peel starts, and manifest.txt.
 
-Libraries ATL links but never calls while it plays (WebKit, FFmpeg, Mesa, speech-dispatcher)
-are replaced by stubs whose functions return 0, which keeps about 600 MB of their dependencies
-out of the runtime. Every ELF file is stripped, and the runtime works from any folder.
+Libraries ATL links but never calls while it plays (WebKit, FFmpeg, Mesa, speech-dispatcher, and
+GTK's GStreamer, CUPS and PDF font parts) are replaced by stubs whose functions return 0, which
+keeps about 620 MB of their dependencies out of the runtime. Every ELF file is stripped, and the runtime works from any folder.
 """
 import glob, os, re, shutil, stat, subprocess as sp, sys, tempfile
 
@@ -33,7 +33,10 @@ ROOTS = [
 DATA = ["/usr/lib/java/dex", "/usr/share/atl", "/usr/share/bionic_translation", "/usr/share/X11/xkb",
         "/usr/share/alsa", "/usr/share/pipewire/client.conf", "/etc/fonts", *glob.glob("/usr/share/icu/*/icudt*.dat")]
 STUBS = {"libwebkitgtk-6.0.so.4", "libjavascriptcoregtk-6.0.so.1", "libavcodec.so.63", "libswscale.so.10",
-         "libspeechd.so.2", "libEGL.so.1", "libGL.so.1", "libGLESv2.so.2", "libgbm.so.1"}
+         "libspeechd.so.2", "libEGL.so.1", "libGL.so.1", "libGLESv2.so.2", "libgbm.so.1",
+         # GTK's video playback, printing and PDF fonts.
+         "libgstreamer-1.0.so.0", "libgstplay-1.0.so.0", "libgstvideo-1.0.so.0", "libgstgl-1.0.so.0",
+         "libgstallocators-1.0.so.0", "libcups.so.2", "libharfbuzz-subset.so.0"}
 
 
 def elf(path):
@@ -99,8 +102,7 @@ copied = [place(p) for p in files]
 place(LOADER, "/lib/ld-musl-x86_64.so.1")
 for d in DATA:
     if os.path.isdir(d):
-        shutil.copytree(d, OUT + d, symlinks=False, dirs_exist_ok=True,
-                        ignore=lambda folder, names: [n for n in names if n.endswith((".before-context", ".before-lean", ".before-leakfix"))])
+        shutil.copytree(d, OUT + d, symlinks=False, dirs_exist_ok=True)
     elif os.path.exists(d):
         place(d)
 place("/etc/ssl/certs/java/cacerts", "/usr/share/ssl/certs/java/cacerts")

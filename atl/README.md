@@ -79,9 +79,9 @@ podman exec atl_dev python3 atl/tools/bundle.py ~/atl-runtime
 
 The commands in its `bin/` start each program through `lib/ld-musl-x86_64.so.1 --library-path`, and set the variables that make GTK, ICU, fontconfig, ALSA, PipeWire and Weston read their files from the runtime instead of the host. The runtime then works from any folder on any x86_64 Linux with PipeWire, and nothing of the host's C library or plugins loads into it.
 
-- WebKit, FFmpeg, Mesa and speech-dispatcher are linked but never called while Apple Music plays. The bundle replaces them with generated stubs, which keeps about 600 MB of dependencies out. Each stub defines exactly the symbols the runtime imports from the library and its dependencies.
+- WebKit, FFmpeg, Mesa, speech-dispatcher, and GTK's GStreamer, CUPS and PDF font parts are linked but never called while Apple Music plays. The bundle replaces them with generated stubs, which keeps about 620 MB of dependencies out. Each stub defines exactly the symbols the runtime imports from the library and its dependencies.
 - ALSA reads only the runtime's `etc/peel/asound.conf`, which sends `default` to PipeWire.
-- The runtime is 114 MB, down from 878 MB for the container's tree. On the same computer, start to a playing song takes 1.0 s instead of 1.3 s in the container, and the process holds 566 MB instead of 635 MB while a 96 kHz song plays.
+- The runtime is 99 MB (41 MB as `tar.zst`), down from 878 MB for the container's tree. On the same computer, start to a playing song takes 1.0 s instead of 1.3 s in the container, and the process holds 566 MB instead of 635 MB while a 96 kHz song plays.
 
 `PEEL_ATL_RUNTIME=~/atl-runtime bun scripts/check-hires.ts` in the Peel folder checks a runtime end to end: four songs at four rates, each one bit-perfect.
 

@@ -35,7 +35,7 @@ Make packaging decisions the way opencode does, since it also uses Bun and OpenT
 ## Checked already (2026-12-04)
 
 - **Relocation works (2026-12-05).** `atl/tools/bundle.py` copies the installed tree out of `atl_dev`
-  into one 114 MB folder, and Apple Music plays from it on the host through the musl loader,
+  into one 99 MB folder (41 MB compressed), and Apple Music plays from it on the host through the musl loader,
   bit-perfect at 44.1, 48, 96 and 192 kHz (`scripts/check-hires.ts`). ATL and ART find their files
   relative to `libart.so`, and the commands in the runtime's `bin/` point GTK, ICU, fontconfig,
   ALSA, PipeWire and Weston at the runtime's own files.

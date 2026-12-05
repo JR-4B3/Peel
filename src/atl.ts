@@ -8,8 +8,8 @@
 // state folder. GTK needs a Wayland display even without windows, so a headless Weston from the
 // runtime runs beside ATL.
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -48,7 +48,9 @@ export const appleInstalled = () => !!apks();
 export function signedIn() {
   try { return /<int name="subscription_status" value="1"\s*\/>/.test(readFileSync(prefsFile(`${APPLE}.playback_preferences.xml`), "utf8")); } catch { return false; }
 }
-export const atlReady = () => process.platform === "linux" && runtimeInstalled() && appleInstalled() && signedIn();
+// The runtime and Apple Music's native libraries are built for x86_64.
+export const atlSupported = () => process.platform === "linux" && process.arch === "x64";
+export const atlReady = () => atlSupported() && runtimeInstalled() && appleInstalled() && signedIn();
 
 // ---- Settings Apple Music must have for bit-perfect hi-res ------------------------------------
 
@@ -104,21 +106,20 @@ async function freePort() {
   return port;
 }
 
+// One request on a connection of its own, for the start's ping.
 async function ask(access: Access, command: string, timeout = 2000): Promise<any> {
-  let socket: Awaited<ReturnType<typeof Bun.connect>> | undefined;
+  let socket: Awaited<ReturnType<typeof Bun.connect>> | undefined, timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([
-      new Promise((resolve, reject) => {
-        let buffer = "";
-        Bun.connect({ hostname: access.host, port: access.port, socket: {
-          open(s) { socket = s; s.write(`${access.key} ${command}\n`); },
-          data(_s, data) { buffer += data.toString(); const end = buffer.indexOf("\n"); if (end >= 0) { try { resolve(JSON.parse(buffer.slice(0, end))); } catch (error) { reject(error); } } },
-          close() { reject(new Error("closed")); }, error(_s, error) { reject(error); },
-        } }).catch(reject);
-      }),
-      sleep(timeout).then(() => { throw new Error("no answer"); }),
-    ]);
-  } finally { socket?.end(); }
+    return await new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("no answer")), timeout);
+      let buffer = "";
+      Bun.connect({ hostname: access.host, port: access.port, socket: {
+        open(s) { socket = s; s.write(`${access.key} ${command}\n`); },
+        data(_s, data) { buffer += data.toString(); const end = buffer.indexOf("\n"); if (end >= 0) { try { resolve(JSON.parse(buffer.slice(0, end))); } catch (error) { reject(error); } } },
+        close() { reject(new Error("closed")); }, error(_s, error) { reject(error); },
+      } }).catch(reject);
+    });
+  } finally { clearTimeout(timer); socket?.end(); }
 }
 
 // Returns the address of a running player, starting Weston and ATL when none runs. The first
@@ -140,7 +141,8 @@ const pidFile = () => join(atlDirs().state, "player.json");
 function playerPids(): number[] {
   try {
     const pids: number[] = JSON.parse(readFileSync(pidFile(), "utf8"));
-    return pids.filter(pid => { try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(atlDirs().runtime); } catch { return false; } });
+    const runtime = (() => { try { return realpathSync(atlDirs().runtime); } catch { return atlDirs().runtime; } })();
+    return pids.filter(pid => { try { const line = readFileSync(`/proc/${pid}/cmdline`, "utf8"); return line.includes(runtime) || line.includes(atlDirs().runtime); } catch { return false; } });
   } catch { return []; }
 }
 function killLeftovers() {
@@ -268,7 +270,7 @@ async function apkeep(say: (text: string) => void) {
     if (!response.ok) throw new Error(`Downloading apkeep failed: HTTP ${response.status}`);
     await Bun.write(`${bin}.part`, response);
     if (!await valid(`${bin}.part`)) { await rm(`${bin}.part`, { force: true }); throw new Error("apkeep does not match its pinned SHA-256."); }
-    await Bun.$`chmod 700 ${bin}.part`.quiet();
+    await chmod(`${bin}.part`, 0o700);
     await rename(`${bin}.part`, bin);
   }
   return bin;
@@ -331,7 +333,8 @@ export async function updateApple(say: (text: string) => void = console.log, for
     // here keeps that wait out of the first song.
     if (signedIn() && runtimeInstalled()) {
       say("Preparing it...");
-      try { await atlController(); } finally { await atlStop(); }
+      // The update is installed either way; the first song then waits for the compile instead.
+      try { await atlController(); } catch (error) { say(`Could not prepare it: ${(error as Error).message}`); } finally { await atlStop(); }
     }
     return true;
   } finally { await rm(work, { recursive: true, force: true }); }
@@ -371,7 +374,7 @@ export async function signIn(say: (text: string) => void = console.log) {
 }
 
 export async function atlSetup(say: (text: string) => void = console.log) {
-  if (process.platform !== "linux") throw new Error("Hi-res playback runs on Linux.");
+  if (!atlSupported()) throw new Error("Hi-res playback runs on Linux on x86_64 computers.");
   if (!runtimeInstalled()) throw new Error(`The hi-res runtime is missing in ${atlDirs().runtime}. Build it with atl/tools/bundle.py, or set PEEL_ATL_RUNTIME.`);
   await updateApple(say);
   if (!signedIn()) await signIn(say);
