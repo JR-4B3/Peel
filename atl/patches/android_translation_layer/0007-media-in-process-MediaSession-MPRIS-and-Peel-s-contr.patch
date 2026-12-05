@@ -1,48 +1,53 @@
-From 5cb0c58bc0401270a60acc6328874236f02197f6 Mon Sep 17 00:00:00 2001
+From 00c464e56d712230ac2e7c632bd18027cfc544b7 Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
-Date: Thu, 3 Dec 2026 17:35:24 +0100
-Subject: [PATCH 08/18] media: in-process MediaSession, MediaController and
- MediaBrowser
+Date: Sat, 5 Dec 2026 13:40:39 +0100
+Subject: [PATCH 7/7] media: in-process MediaSession, MPRIS and Peel's control
+ socket
 
-Replace the stubs with working in-process implementations:
 - MediaBrowser binds the service directly and calls onGetRoot, as there is
-  no separate process; MediaBrowserService hands out a local binder.
-- MediaSession keeps state, queue, metadata and extras, and posts controller
-  callbacks to their handlers. MediaSession.Token parcels as an index.
-- MediaController forwards transport controls and commands to the session.
-- PlaybackState, MediaDescription, MediaMetadata and PlaybackParams hold real
-  values and parcel; util.Range is implemented.
-- TextUtils gains CHAR_SEQUENCE_CREATOR and writeToParcel. Parcel.readBundle()
-  uses the app class loader, and readParcelable() handles a null loader and
-  reports a null CREATOR.
-
-With ATL_MEDIA_CMD_FILE set, a debug thread reads one command at a time from
-that file (play, pause, next, prev, custom actions, thread dumps, reflective
-field dumps, taps and swipes on the resumed activity). It is off when the
-variable is unset and is meant to be split out before upstreaming.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  no separate process. MediaBrowserService hands out a local binder.
+- MediaSession keeps state, queue, metadata and extras, and posts
+  controller callbacks to their handlers. MediaSession.Token parcels as an
+  index. MediaController forwards transport controls and commands.
+- PlaybackState, MediaDescription, MediaMetadata and PlaybackParams hold
+  real values and parcel. MediaRouter has callbacks and user routes, and
+  RemoteControlClient exists.
+- MPRIS: each action has its own handler and runs on the session's callback
+  handler. The position advances only while playing. CanPlay and CanPause
+  say whether the player can play at all. Title, artist, album, length and
+  cover come from the session metadata, with the queue item as fallback.
+- PeelControl: with PEEL_CONTROL="<port> <key file>", a thread listens on
+  127.0.0.1 and serves Peel's line protocol (hires/android/control/
+  Control.java). Every line starts with the key. It drives the current
+  session: state, queue, play, pause, seek, skip, volume, play by store ID,
+  queue edits, shuffle, repeat, autoplay, and memory reports heap and live
+  views.
 ---
- .../android_media_session_MediaSession.h      |   4 +
- src/api-impl/android/app/Activity.java        |   5 +
- .../android/media/MediaDescription.java       | 128 +++-
- src/api-impl/android/media/MediaMetadata.java | 128 +++-
- .../android/media/PlaybackParams.java         |  74 +-
- .../android/media/browse/MediaBrowser.java    | 296 +++++++-
- .../media/session/MediaController.java        | 247 +++++--
- .../android/media/session/MediaSession.java   | 657 ++++++++++++++++--
- .../android/media/session/PlaybackState.java  | 325 +++++++--
- src/api-impl/android/os/Parcel.java           |  13 +-
- .../service/media/MediaBrowserService.java    | 101 ++-
- src/api-impl/android/text/TextUtils.java      |  18 +-
- src/api-impl/android/util/Range.java          | 101 ++-
- 13 files changed, 1827 insertions(+), 270 deletions(-)
+ .../android_media_session_MediaSession.h      |   8 +-
+ .../android_media_session_MediaSession.c      | 148 +++++--
+ .../android/media/MediaDescription.java       | 119 +++++-
+ src/api-impl/android/media/MediaMetadata.java | 128 +++++-
+ src/api-impl/android/media/MediaRouter.java   | 349 +++++++++++++++-
+ .../android/media/PlaybackParams.java         |  76 ++++
+ .../android/media/RemoteControlClient.java    |   7 +
+ .../android/media/browse/MediaBrowser.java    | 291 +++++++++++++
+ .../media/session/MediaController.java        | 257 +++++++++++-
+ .../android/media/session/MediaSession.java   | 385 +++++++++++++++---
+ .../android/media/session/PeelControl.java    | 227 +++++++++++
+ .../android/media/session/PlaybackState.java  | 293 +++++++++++--
+ .../service/media/MediaBrowserService.java    | 100 ++++-
+ src/api-impl/meson.build                      |   2 +
+ 14 files changed, 2245 insertions(+), 145 deletions(-)
+ create mode 100644 src/api-impl/android/media/PlaybackParams.java
+ create mode 100644 src/api-impl/android/media/RemoteControlClient.java
+ create mode 100644 src/api-impl/android/media/browse/MediaBrowser.java
+ create mode 100644 src/api-impl/android/media/session/PeelControl.java
 
 diff --git a/src/api-impl-jni/generated_headers/android_media_session_MediaSession.h b/src/api-impl-jni/generated_headers/android_media_session_MediaSession.h
-index 8acb067..ff150b8 100644
+index 8acb067a..47a90332 100644
 --- a/src/api-impl-jni/generated_headers/android_media_session_MediaSession.h
 +++ b/src/api-impl-jni/generated_headers/android_media_session_MediaSession.h
-@@ -7,6 +7,10 @@
+@@ -7,13 +7,17 @@
  #ifdef __cplusplus
  extern "C" {
  #endif
@@ -53,27 +58,226 @@ index 8acb067..ff150b8 100644
  /*
   * Class:     android_media_session_MediaSession
   * Method:    nativeSetState
-diff --git a/src/api-impl/android/app/Activity.java b/src/api-impl/android/app/Activity.java
-index c443119..087ad32 100644
---- a/src/api-impl/android/app/Activity.java
-+++ b/src/api-impl/android/app/Activity.java
-@@ -181,9 +181,14 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, La
- 		return;
- 	}
+- * Signature: (IJJJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
++ * Signature: (IJJJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;)V
+  */
+ JNIEXPORT void JNICALL Java_android_media_session_MediaSession_nativeSetState
+-  (JNIEnv *, jobject, jint, jlong, jlong, jlong, jstring, jstring, jstring);
++  (JNIEnv *, jobject, jint, jlong, jlong, jlong, jstring, jstring, jstring, jlong, jstring);
  
-+	/* debug: last resumed activity, used by the ATL_MEDIA_CMD_FILE "tap" command */
-+	public static Activity atl_resumed_activity;
+ /*
+  * Class:     android_media_session_MediaSession
+diff --git a/src/api-impl-jni/media/android_media_session_MediaSession.c b/src/api-impl-jni/media/android_media_session_MediaSession.c
+index 1cb56fdb..f26ff78c 100644
+--- a/src/api-impl-jni/media/android_media_session_MediaSession.c
++++ b/src/api-impl-jni/media/android_media_session_MediaSession.c
+@@ -9,45 +9,80 @@
+ #define MPRIS_OBJECT_NAME "/org/mpris/MediaPlayer2"
+ 
+ MediaPlayer2Player *mpris_player = NULL;
+-static jobject callback = NULL;
+-static jlong last_position = 0; // playback_position - SystemClock.elapsedRealtime in ms
++static jobject session = NULL; // the MediaSession whose callback gets MPRIS calls
++/* While playing, the position is position_base + SystemClock.elapsedRealtime(). While paused, it
++ * is position_base. Both in ms. */
++static jlong position_base = 0;
++static gboolean position_moving = FALSE;
+ 
+-static gboolean on_media_player_handle_action(MediaPlayer2Player *mpris_player, GDBusMethodInvocation *invocation, bool is_playing)
++/* keep in sync with MediaSession.onMprisAction */
++enum { MPRIS_PLAY, MPRIS_PAUSE, MPRIS_NEXT, MPRIS_PREVIOUS, MPRIS_SEEK_TO };
 +
- 	@Export
- 	protected void onResume() {
- 		Slog.i(TAG, "- onResume - yay!");
-+		if (System.getenv("ATL_MEDIA_CMD_FILE") != null)
-+			atl_resumed_activity = this;
++static void dispatch(int action, jlong arg)
+ {
+-	if (callback) {
+-		JNIEnv *env = get_jni_env();
+-		if (is_playing)
+-			J__MediaSession__Callback__onPause(env, callback);
+-		else
+-			J__MediaSession__Callback__onPlay(env, callback);
++	if (!session)
++		return;
++	JNIEnv *env = get_jni_env();
++	jclass session_class = (*env)->GetObjectClass(env, session);
++	jmethodID method = (*env)->GetMethodID(env, session_class, "onMprisAction", "(IJ)V");
++	if (method)
++		(*env)->CallVoidMethod(env, session, method, action, arg);
++	if ((*env)->ExceptionCheck(env)) {
++		(*env)->ExceptionDescribe(env);
++		(*env)->ExceptionClear(env);
+ 	}
+-	g_dbus_method_invocation_return_value(invocation, g_variant_new("()"));
++	(*env)->DeleteLocalRef(env, session_class);
++}
++
++static gboolean on_media_player_handle_play(MediaPlayer2Player *mpris_player, GDBusMethodInvocation *invocation, gpointer user_data)
++{
++	dispatch(MPRIS_PLAY, 0);
++	media_player2_player_complete_play(mpris_player, invocation);
++	return TRUE;
++}
++
++static gboolean on_media_player_handle_pause(MediaPlayer2Player *mpris_player, GDBusMethodInvocation *invocation, gpointer user_data)
++{
++	dispatch(MPRIS_PAUSE, 0);
++	media_player2_player_complete_pause(mpris_player, invocation);
++	return TRUE;
++}
++
++static gboolean on_media_player_handle_next(MediaPlayer2Player *mpris_player, GDBusMethodInvocation *invocation, gpointer user_data)
++{
++	dispatch(MPRIS_NEXT, 0);
++	media_player2_player_complete_next(mpris_player, invocation);
++	return TRUE;
++}
++
++static gboolean on_media_player_handle_previous(MediaPlayer2Player *mpris_player, GDBusMethodInvocation *invocation, gpointer user_data)
++{
++	dispatch(MPRIS_PREVIOUS, 0);
++	media_player2_player_complete_previous(mpris_player, invocation);
+ 	return TRUE;
+ }
  
- 		for (Fragment fragment : fragments) {
- 			fragment.onResume();
+ static gboolean on_media_player_handle_play_pause(MediaPlayer2Player *mpris_player, GDBusMethodInvocation *invocation, gpointer user_data)
+ {
+ 	gboolean is_playing = !strcmp("Playing", media_player2_player_get_playback_status(mpris_player));
+-	return on_media_player_handle_action(mpris_player, invocation, is_playing);
++	dispatch(is_playing ? MPRIS_PAUSE : MPRIS_PLAY, 0);
++	media_player2_player_complete_play_pause(mpris_player, invocation);
++	return TRUE;
+ }
+ 
+ static gboolean on_media_player_handle_seek(MediaPlayer2Player *mpris_player, GDBusMethodInvocation *invocation, gint64 offset_us, gpointer user_data)
+ {
+-	if (callback) {
+-		JNIEnv *env = get_jni_env();
+-		last_position += offset_us / 1000;
+-		J__MediaSession__Callback__onSeekTo(env, callback, last_position + Java_android_os_SystemClock_elapsedRealtime(env, NULL));
+-	}
++	JNIEnv *env = get_jni_env();
++	jlong now = position_base + (position_moving ? Java_android_os_SystemClock_elapsedRealtime(env, NULL) : 0);
++	jlong target = now + offset_us / 1000;
++	dispatch(MPRIS_SEEK_TO, target < 0 ? 0 : target);
+ 	media_player2_player_complete_seek(mpris_player, invocation);
+ 	return TRUE;
+ }
+ 
+-static gboolean on_media_player_handle_set_position(MediaPlayer2Player *mpris_player, GDBusMethodInvocation *invocation, GVariant *trackid, gint64 pos_us, gpointer user_data)
++static gboolean on_media_player_handle_set_position(MediaPlayer2Player *mpris_player, GDBusMethodInvocation *invocation, const gchar *trackid, gint64 pos_us, gpointer user_data)
+ {
+-	if (callback) {
+-		JNIEnv *env = get_jni_env();
+-		J__MediaSession__Callback__onSeekTo(env, callback, pos_us / 1000);
+-	}
++	dispatch(MPRIS_SEEK_TO, pos_us / 1000);
+ 	media_player2_player_complete_set_position(mpris_player, invocation);
+ 	return TRUE;
+ }
+@@ -57,18 +92,38 @@ static gboolean on_media_player_handle_set_position(MediaPlayer2Player *mpris_pl
+ #define ACTION_SKIP_TO_PREVIOUS (1 << 4)
+ #define ACTION_SKIP_TO_NEXT     (1 << 5)
+ #define ACTION_SEEK_TO          (1 << 8)
++#define ACTION_PLAY_PAUSE       (1 << 9)
++
++static void dict_insert_string(JNIEnv *env, GVariantDict *dict, const char *key, jstring str)
++{
++	if (!str)
++		return;
++	const char *chars = (*env)->GetStringUTFChars(env, str, NULL);
++	g_variant_dict_insert(dict, key, "s", chars);
++	(*env)->ReleaseStringUTFChars(env, str, chars);
++}
++
++static void dict_insert_string_list(JNIEnv *env, GVariantDict *dict, const char *key, jstring str)
++{
++	if (!str)
++		return;
++	const char *chars = (*env)->GetStringUTFChars(env, str, NULL);
++	const char *list[] = {chars, NULL};
++	g_variant_dict_insert_value(dict, key, g_variant_new_strv(list, 1));
++	(*env)->ReleaseStringUTFChars(env, str, chars);
++}
+ 
+ JNIEXPORT void JNICALL Java_android_media_session_MediaSession_nativeSetState(JNIEnv *env, jobject this, jint state,
+-                                                                              jlong actions, jlong position, jlong update_time, jstring title_str, jstring artist_str, jstring art_url_str)
++                                                                              jlong actions, jlong position, jlong update_time, jstring title_str, jstring artist_str, jstring album_str, jlong duration, jstring art_url_str)
+ {
+ 	const char *playback_states[] = {"None", "Stopped", "Paused", "Playing"};
+ 	if (!mpris_player) {
+ 		mpris_player = media_player2_player_skeleton_new();
+ 		g_object_connect(mpris_player,
+-		                 "signal::handle-play", on_media_player_handle_action, "onPlay",
+-		                 "signal::handle-pause", on_media_player_handle_action, "onPause",
+-		                 "signal::handle-next", on_media_player_handle_action, "onSkipToNext",
+-		                 "signal::handle-previous", on_media_player_handle_action, "onSkipToPrevious",
++		                 "signal::handle-play", on_media_player_handle_play, NULL,
++		                 "signal::handle-pause", on_media_player_handle_pause, NULL,
++		                 "signal::handle-next", on_media_player_handle_next, NULL,
++		                 "signal::handle-previous", on_media_player_handle_previous, NULL,
+ 		                 "signal::handle-play-pause", on_media_player_handle_play_pause, NULL,
+ 		                 "signal::handle-seek", on_media_player_handle_seek, NULL,
+ 		                 "signal::handle-set-position", on_media_player_handle_set_position, NULL,
+@@ -76,10 +131,14 @@ JNIEXPORT void JNICALL Java_android_media_session_MediaSession_nativeSetState(JN
+ 	}
+ 	media_player2_player_set_playback_status(mpris_player, playback_states[state < 4 ? state : 0]);
+ 	media_player2_player_set_position(mpris_player, position * 1000);
+-	last_position = position - update_time;
++	position_moving = state == 3; /* PlaybackState.STATE_PLAYING */
++	position_base = position_moving ? position - update_time : position;
+ 	media_player2_player_set_can_control(mpris_player, !!(actions));
+-	media_player2_player_set_can_play(mpris_player, !!(actions & ACTION_PLAY));
+-	media_player2_player_set_can_pause(mpris_player, !!(actions & ACTION_PAUSE));
++	/* Android apps list only the action that fits the current state (pause while playing), but
++	 * for MPRIS these say whether the player can play and pause at all. */
++	gboolean can_play_pause = !!(actions & (ACTION_PLAY | ACTION_PAUSE | ACTION_PLAY_PAUSE));
++	media_player2_player_set_can_play(mpris_player, can_play_pause);
++	media_player2_player_set_can_pause(mpris_player, can_play_pause);
+ 	media_player2_player_set_can_seek(mpris_player, !!(actions & ACTION_SEEK_TO));
+ 	media_player2_player_set_can_go_next(mpris_player, !!(actions & ACTION_SKIP_TO_NEXT));
+ 	media_player2_player_set_can_go_previous(mpris_player, !!(actions & ACTION_SKIP_TO_PREVIOUS));
+@@ -87,25 +146,24 @@ JNIEXPORT void JNICALL Java_android_media_session_MediaSession_nativeSetState(JN
+ 	GVariantDict dict;
+ 	g_variant_dict_init(&dict, NULL);
+ 	g_variant_dict_insert(&dict, "mpris:trackid", "s", MPRIS_OBJECT_NAME "/Track/0");
+-	if (art_url_str) {
+-		const char *art_url = (*env)->GetStringUTFChars(env, art_url_str, NULL);
+-		g_variant_dict_insert(&dict, "mpris:artUrl", "s", art_url);
+-		(*env)->ReleaseStringUTFChars(env, art_url_str, art_url);
+-	}
+-	if (title_str) {
+-		const char *title = (*env)->GetStringUTFChars(env, title_str, NULL);
+-		g_variant_dict_insert(&dict, "xesam:title", "s", title);
+-		(*env)->ReleaseStringUTFChars(env, title_str, title);
+-	}
+-	if (artist_str) {
+-		const char *artist = (*env)->GetStringUTFChars(env, artist_str, NULL);
+-		g_variant_dict_insert(&dict, "xesam:artist", "s", artist);
+-		(*env)->ReleaseStringUTFChars(env, artist_str, artist);
+-	}
++	dict_insert_string(env, &dict, "mpris:artUrl", art_url_str);
++	dict_insert_string(env, &dict, "xesam:title", title_str);
++	/* the MPRIS spec makes xesam:artist a list */
++	dict_insert_string_list(env, &dict, "xesam:artist", artist_str);
++	dict_insert_string(env, &dict, "xesam:album", album_str);
++	if (duration > 0)
++		g_variant_dict_insert(&dict, "mpris:length", "x", (gint64)duration * 1000);
+ 	media_player2_player_set_metadata(mpris_player, g_variant_dict_end(&dict));
+ }
+ 
+ JNIEXPORT void JNICALL Java_android_media_session_MediaSession_nativeSetCallback(JNIEnv *env, jobject this, jobject new_callback)
+ {
+-	callback = _REF(new_callback);
++	if (new_callback) {
++		if (session)
++			_UNREF(session);
++		session = _REF(this);
++	} else if (session && (*env)->IsSameObject(env, session, this)) {
++		_UNREF(session);
++		session = NULL;
++	}
+ }
 diff --git a/src/api-impl/android/media/MediaDescription.java b/src/api-impl/android/media/MediaDescription.java
-index 3e82dbc..7e3347f 100644
+index 65e8023e..7e3347fa 100644
 --- a/src/api-impl/android/media/MediaDescription.java
 +++ b/src/api-impl/android/media/MediaDescription.java
 @@ -3,18 +3,29 @@ package android.media;
@@ -109,7 +313,7 @@ index 3e82dbc..7e3347f 100644
  
  		public Builder setTitle(CharSequence title) {
  			description.title = title;
-@@ -26,50 +37,113 @@ public class MediaDescription {
+@@ -26,21 +37,113 @@ public class MediaDescription {
  			return this;
  		}
  
@@ -168,22 +372,18 @@ index 3e82dbc..7e3347f 100644
 +			}
 +			d.mediaUri = (Uri)in.readParcelable(loader);
 +			return d;
-+		}
+ 		}
 +
 +		@Override
 +		public MediaDescription[] newArray(int size) {
 +			return new MediaDescription[size];
- 		}
++		}
 +	};
 +
 +	public int describeContents() {
 +		return 0;
- 	}
- 
--// Generated by Peel genstubs.py
--	public static android.os.Parcelable.Creator CREATOR;
--	public java.lang.CharSequence getDescription() {
--		return null;
++	}
++
 +	public void writeToParcel(Parcel dest, int flags) {
 +		dest.writeString(mediaId);
 +		TextUtils.writeToParcel(title, dest, flags);
@@ -193,9 +393,7 @@ index 3e82dbc..7e3347f 100644
 +		dest.writeParcelable(iconUri, flags);
 +		dest.writeBundle(extras);
 +		dest.writeParcelable(mediaUri, flags);
- 	}
--	public android.os.Bundle getExtras() {
--		return null;
++	}
 +
 +	public CharSequence getDescription() {
 +		return description;
@@ -203,44 +401,31 @@ index 3e82dbc..7e3347f 100644
 +
 +	public Bundle getExtras() {
 +		return extras;
- 	}
--	public android.graphics.Bitmap getIconBitmap() {
--		return null;
++	}
 +
 +	public Bitmap getIconBitmap() {
 +		return iconBitmap;
- 	}
--	public android.net.Uri getIconUri() {
--		return null;
++	}
 +
 +	public Uri getIconUri() {
 +		return iconUri;
- 	}
--	public java.lang.String getMediaId() {
--		return null;
++	}
 +
 +	public String getMediaId() {
 +		return mediaId;
- 	}
--	public android.net.Uri getMediaUri() {
--		return null;
++	}
 +
 +	public Uri getMediaUri() {
 +		return mediaUri;
- 	}
--	public java.lang.CharSequence getSubtitle() {
--		return null;
++	}
 +
 +	public CharSequence getSubtitle() {
 +		return subtitle;
- 	}
--	public java.lang.CharSequence getTitle() {
--		return null;
++	}
 +
 +	public CharSequence getTitle() {
 +		return title;
- 	}
--	public void writeToParcel(android.os.Parcel a0, int a1) {
++	}
 +
 +	@Override
 +	public String toString() {
@@ -248,7 +433,7 @@ index 3e82dbc..7e3347f 100644
  	}
  }
 diff --git a/src/api-impl/android/media/MediaMetadata.java b/src/api-impl/android/media/MediaMetadata.java
-index 2c7f0af..eda5a5f 100644
+index 2c7f0af7..eda5a5fe 100644
 --- a/src/api-impl/android/media/MediaMetadata.java
 +++ b/src/api-impl/android/media/MediaMetadata.java
 @@ -3,19 +3,45 @@ package android.media;
@@ -418,17 +603,383 @@ index 2c7f0af..eda5a5f 100644
 +		dest.writeBundle(bundle);
  	}
  }
-diff --git a/src/api-impl/android/media/PlaybackParams.java b/src/api-impl/android/media/PlaybackParams.java
-index e831dcf..a715c4d 100644
---- a/src/api-impl/android/media/PlaybackParams.java
-+++ b/src/api-impl/android/media/PlaybackParams.java
-@@ -1,22 +1,76 @@
--// Generated by Peel genstubs.py: default-valued stubs, no behaviour.
+diff --git a/src/api-impl/android/media/MediaRouter.java b/src/api-impl/android/media/MediaRouter.java
+index 2a7fb4f1..3efb5fc2 100644
+--- a/src/api-impl/android/media/MediaRouter.java
++++ b/src/api-impl/android/media/MediaRouter.java
+@@ -1,17 +1,362 @@
  package android.media;
  
--public class PlaybackParams implements android.os.Parcelable {
--	public PlaybackParams() {
--		super();
++import android.content.Context;
++import android.graphics.drawable.Drawable;
+ import android.view.Display;
++import java.util.ArrayList;
++import java.util.List;
+ 
+ public class MediaRouter {
++	public static final int ROUTE_TYPE_LIVE_AUDIO = 0x1;
+ 	public static final int ROUTE_TYPE_LIVE_VIDEO = 0x2;
++	public static final int ROUTE_TYPE_REMOTE_DISPLAY = 0x4;
++	public static final int ROUTE_TYPE_USER = 0x00800000;
++	public static final int CALLBACK_FLAG_PERFORM_ACTIVE_SCAN = 1 << 0;
++	public static final int CALLBACK_FLAG_UNFILTERED_EVENTS = 1 << 1;
++	public static final int CALLBACK_FLAG_REQUEST_DISCOVERY = 1 << 2;
++	public static final int CALLBACK_FLAG_PASSIVE_DISCOVERY = 1 << 3;
++
++	private final RouteCategory systemCategory = new RouteCategory("System", ROUTE_TYPE_LIVE_AUDIO, false);
++	private final RouteInfo defaultRoute = new RouteInfo(systemCategory);
++	private final List<RouteInfo> routes = new ArrayList<>();
++	private final List<Callback> callbacks = new ArrayList<>();
++	private RouteInfo selectedRoute;
++
++	public MediaRouter() {
++		defaultRoute.name = "Speaker";
++		defaultRoute.supportedTypes = ROUTE_TYPE_LIVE_AUDIO;
++		routes.add(defaultRoute);
++		selectedRoute = defaultRoute;
++	}
++
++	public RouteInfo getDefaultRoute() {
++		return defaultRoute;
++	}
++
++	public RouteInfo getSelectedRoute(int type) {
++		return selectedRoute;
++	}
++
++	public void addCallback(int types, Callback cb) {
++		addCallback(types, cb, 0);
++	}
++
++	public void addCallback(int types, Callback cb, int flags) {
++		if (!callbacks.contains(cb))
++			callbacks.add(cb);
++	}
++
++	public void removeCallback(Callback cb) {
++		callbacks.remove(cb);
++	}
++
++	public void selectRoute(int types, RouteInfo route) {
++		if (route == null)
++			throw new IllegalArgumentException("Route cannot be null.");
++		selectedRoute = route;
++	}
++
++	public void addUserRoute(UserRouteInfo info) {
++		if (!routes.contains(info))
++			routes.add(info);
++	}
++
++	public void removeUserRoute(UserRouteInfo info) {
++		routes.remove(info);
++		if (selectedRoute == info)
++			selectedRoute = defaultRoute;
++	}
++
++	public void clearUserRoutes() {
++		for (int i = routes.size() - 1; i >= 0; i--)
++			if (routes.get(i) instanceof UserRouteInfo)
++				routes.remove(i);
++		selectedRoute = defaultRoute;
++	}
++
++	public int getRouteCount() {
++		return routes.size();
++	}
++
++	public RouteInfo getRouteAt(int index) {
++		return routes.get(index);
++	}
++
++	public int getCategoryCount() {
++		return 1;
++	}
++
++	public RouteCategory getCategoryAt(int index) {
++		return systemCategory;
++	}
++
++	public RouteCategory createRouteCategory(CharSequence name, boolean isGroupable) {
++		return new RouteCategory(name, ROUTE_TYPE_USER, isGroupable);
++	}
++
++	public RouteCategory createRouteCategory(int nameResId, boolean isGroupable) {
++		return new RouteCategory("", ROUTE_TYPE_USER, isGroupable);
++	}
++
++	public UserRouteInfo createUserRoute(RouteCategory category) {
++		return new UserRouteInfo(category);
++	}
+ 
+ 	public static class RouteInfo {
++		public static final int PLAYBACK_TYPE_LOCAL = 0;
++		public static final int PLAYBACK_TYPE_REMOTE = 1;
++		public static final int PLAYBACK_VOLUME_FIXED = 0;
++		public static final int PLAYBACK_VOLUME_VARIABLE = 1;
++		public static final int DEVICE_TYPE_UNKNOWN = 0;
++		public static final int DEVICE_TYPE_TV = 1;
++		public static final int DEVICE_TYPE_SPEAKER = 2;
++		public static final int DEVICE_TYPE_BLUETOOTH = 3;
++
++		final RouteCategory category;
++		CharSequence name = "";
++		CharSequence description;
++		int supportedTypes;
++		int playbackType = PLAYBACK_TYPE_LOCAL;
++		int playbackStream = AudioManager.STREAM_MUSIC;
++		int volume = 15;
++		int volumeMax = 15;
++		int volumeHandling = PLAYBACK_VOLUME_FIXED;
++		Object tag;
++
++		RouteInfo(RouteCategory category) {
++			this.category = category;
++		}
++
++		public RouteInfo() {
++			this(null);
++		}
++
++		public CharSequence getName() {
++			return name;
++		}
++
++		public CharSequence getName(Context context) {
++			return name;
++		}
++
++		public CharSequence getDescription() {
++			return description;
++		}
++
++		public CharSequence getStatus() {
++			return null;
++		}
++
++		public int getSupportedTypes() {
++			return supportedTypes;
++		}
++
++		public int getDeviceType() {
++			return DEVICE_TYPE_SPEAKER;
++		}
++
++		public RouteGroup getGroup() {
++			return null;
++		}
++
++		public RouteCategory getCategory() {
++			return category;
++		}
++
++		public Drawable getIconDrawable() {
++			return null;
++		}
++
++		public void setTag(Object tag) {
++			this.tag = tag;
++		}
++
++		public Object getTag() {
++			return tag;
++		}
++
++		public int getPlaybackType() {
++			return playbackType;
++		}
++
++		public int getPlaybackStream() {
++			return playbackStream;
++		}
++
++		public int getVolume() {
++			return volume;
++		}
++
++		public int getVolumeMax() {
++			return volumeMax;
++		}
++
++		public int getVolumeHandling() {
++			return volumeHandling;
++		}
++
++		public void requestSetVolume(int volume) {}
++
++		public void requestUpdateVolume(int direction) {}
++
+ 		public Display getPresentationDisplay() {
+ 			return new Display();
+ 		}
++
++		public boolean isEnabled() {
++			return true;
++		}
++
++		public boolean isConnecting() {
++			return false;
++		}
++
++		public boolean matchesTypes(int types) {
++			return (supportedTypes & types) != 0;
++		}
+ 	}
+ 
+-	public RouteInfo getSelectedRoute(int type) {
+-		return new RouteInfo();
++	public static class UserRouteInfo extends RouteInfo {
++		private VolumeCallback volumeCallback;
++		private RemoteControlClient remoteControlClient;
++
++		UserRouteInfo(RouteCategory category) {
++			super(category);
++			supportedTypes = ROUTE_TYPE_USER;
++		}
++
++		public void setName(CharSequence name) {
++			this.name = name;
++		}
++
++		public void setName(int resId) {}
++
++		public void setDescription(CharSequence description) {
++			this.description = description;
++		}
++
++		public void setStatus(CharSequence status) {}
++
++		public void setRemoteControlClient(RemoteControlClient rcc) {
++			remoteControlClient = rcc;
++		}
++
++		public RemoteControlClient getRemoteControlClient() {
++			return remoteControlClient;
++		}
++
++		public void setIconDrawable(Drawable icon) {}
++
++		public void setIconResource(int resId) {}
++
++		public void setVolumeCallback(VolumeCallback vcb) {
++			volumeCallback = vcb;
++		}
++
++		public void setPlaybackType(int type) {
++			playbackType = type;
++		}
++
++		public void setVolumeHandling(int volumeHandling) {
++			this.volumeHandling = volumeHandling;
++		}
++
++		public void setVolume(int volume) {
++			this.volume = volume;
++		}
++
++		public void setVolumeMax(int volumeMax) {
++			this.volumeMax = volumeMax;
++		}
++
++		public void setPlaybackStream(int stream) {
++			playbackStream = stream;
++		}
++
++		@Override
++		public void requestSetVolume(int volume) {
++			if (volumeCallback != null)
++				volumeCallback.onVolumeSetRequest(this, volume);
++		}
++
++		@Override
++		public void requestUpdateVolume(int direction) {
++			if (volumeCallback != null)
++				volumeCallback.onVolumeUpdateRequest(this, direction);
++		}
++	}
++
++	public static class RouteGroup extends RouteInfo {
++		RouteGroup(RouteCategory category) {
++			super(category);
++		}
++
++		public int getRouteCount() {
++			return 0;
++		}
++
++		public RouteInfo getRouteAt(int index) {
++			return null;
++		}
++	}
++
++	public static class RouteCategory {
++		final CharSequence name;
++		final int types;
++		final boolean groupable;
++
++		RouteCategory(CharSequence name, int types, boolean groupable) {
++			this.name = name;
++			this.types = types;
++			this.groupable = groupable;
++		}
++
++		public CharSequence getName() {
++			return name;
++		}
++
++		public CharSequence getName(Context context) {
++			return name;
++		}
++
++		public int getSupportedTypes() {
++			return types;
++		}
++
++		public boolean isGroupable() {
++			return groupable;
++		}
++
++		public boolean isSystem() {
++			return false;
++		}
++	}
++
++	public static abstract class Callback {
++		public abstract void onRouteSelected(MediaRouter router, int type, RouteInfo info);
++		public abstract void onRouteUnselected(MediaRouter router, int type, RouteInfo info);
++		public abstract void onRouteAdded(MediaRouter router, RouteInfo info);
++		public abstract void onRouteRemoved(MediaRouter router, RouteInfo info);
++		public abstract void onRouteChanged(MediaRouter router, RouteInfo info);
++		public abstract void onRouteGrouped(MediaRouter router, RouteInfo info, RouteGroup group, int index);
++		public abstract void onRouteUngrouped(MediaRouter router, RouteInfo info, RouteGroup group);
++		public abstract void onRouteVolumeChanged(MediaRouter router, RouteInfo info);
++		public void onRoutePresentationDisplayChanged(MediaRouter router, RouteInfo info) {}
++	}
++
++	public static class SimpleCallback extends Callback {
++		public void onRouteSelected(MediaRouter router, int type, RouteInfo info) {}
++		public void onRouteUnselected(MediaRouter router, int type, RouteInfo info) {}
++		public void onRouteAdded(MediaRouter router, RouteInfo info) {}
++		public void onRouteRemoved(MediaRouter router, RouteInfo info) {}
++		public void onRouteChanged(MediaRouter router, RouteInfo info) {}
++		public void onRouteGrouped(MediaRouter router, RouteInfo info, RouteGroup group, int index) {}
++		public void onRouteUngrouped(MediaRouter router, RouteInfo info, RouteGroup group) {}
++		public void onRouteVolumeChanged(MediaRouter router, RouteInfo info) {}
++	}
++
++	public static abstract class VolumeCallback {
++		public abstract void onVolumeUpdateRequest(RouteInfo info, int direction);
++		public abstract void onVolumeSetRequest(RouteInfo info, int volume);
+ 	}
+ }
+diff --git a/src/api-impl/android/media/PlaybackParams.java b/src/api-impl/android/media/PlaybackParams.java
+new file mode 100644
+index 00000000..a715c4db
+--- /dev/null
++++ b/src/api-impl/android/media/PlaybackParams.java
+@@ -0,0 +1,76 @@
++package android.media;
++
 +import android.os.Parcel;
 +import android.os.Parcelable;
 +
@@ -462,15 +1013,12 @@ index e831dcf..a715c4d 100644
 +
 +	public PlaybackParams allowDefaults() {
 +		return this;
- 	}
--	public android.media.PlaybackParams allowDefaults() {
++	}
 +
 +	public PlaybackParams setSpeed(float speed) {
 +		this.speed = speed;
- 		return this;
- 	}
--	public int describeContents() {
--		return 0;
++		return this;
++	}
 +
 +	public float getSpeed() {
 +		return speed;
@@ -481,13 +1029,11 @@ index e831dcf..a715c4d 100644
 +			throw new IllegalArgumentException("pitch must not be negative");
 +		this.pitch = pitch;
 +		return this;
- 	}
++	}
 +
- 	public float getPitch() {
--		return 0;
++	public float getPitch() {
 +		return pitch;
- 	}
--	public float getSpeed() {
++	}
 +
 +	public PlaybackParams setAudioFallbackMode(int audioFallbackMode) {
 +		this.audioFallbackMode = audioFallbackMode;
@@ -499,30 +1045,36 @@ index e831dcf..a715c4d 100644
 +	}
 +
 +	public int describeContents() {
- 		return 0;
- 	}
--	public void writeToParcel(android.os.Parcel a0, int a1) {
++		return 0;
++	}
 +
 +	public void writeToParcel(Parcel dest, int flags) {
 +		dest.writeFloat(speed);
 +		dest.writeFloat(pitch);
 +		dest.writeInt(audioFallbackMode);
- 	}
- }
++	}
++}
+diff --git a/src/api-impl/android/media/RemoteControlClient.java b/src/api-impl/android/media/RemoteControlClient.java
+new file mode 100644
+index 00000000..b83aa4ca
+--- /dev/null
++++ b/src/api-impl/android/media/RemoteControlClient.java
+@@ -0,0 +1,7 @@
++package android.media;
++
++import android.app.PendingIntent;
++
++public class RemoteControlClient {
++	public RemoteControlClient(PendingIntent mediaButtonIntent) {}
++}
 diff --git a/src/api-impl/android/media/browse/MediaBrowser.java b/src/api-impl/android/media/browse/MediaBrowser.java
-index 55c25a3..68507fa 100644
---- a/src/api-impl/android/media/browse/MediaBrowser.java
+new file mode 100644
+index 00000000..68507fa5
+--- /dev/null
 +++ b/src/api-impl/android/media/browse/MediaBrowser.java
-@@ -1,51 +1,291 @@
--// Generated by Peel genstubs.py: default-valued stubs, no behaviour.
- package android.media.browse;
- 
--public class MediaBrowser {
--	public MediaBrowser() {
--		super();
--	}
--	public MediaBrowser(android.content.Context a0, android.content.ComponentName a1, android.media.browse.MediaBrowser.ConnectionCallback a2, android.os.Bundle a3) {
--		super();
+@@ -0,0 +1,291 @@
++package android.media.browse;
++
 +import android.content.ComponentName;
 +import android.content.Context;
 +import android.content.Intent;
@@ -573,9 +1125,9 @@ index 55c25a3..68507fa 100644
 +		this.serviceComponent = serviceComponent;
 +		this.callback = callback;
 +		this.rootHints = rootHints == null ? null : new Bundle(rootHints);
- 	}
++	}
 +
- 	public void connect() {
++	public void connect() {
 +		if (state != CONNECT_STATE_DISCONNECTED) {
 +			Slog.w(TAG, "connect() called while not disconnected (state " + state + ")");
 +			return;
@@ -616,8 +1168,7 @@ index 55c25a3..68507fa 100644
 +				}
 +			});
 +		}
- 	}
--	public void disconnect() {
++	}
 +
 +	private void onBound(IBinder binder) {
 +		MediaBrowserService s = MediaBrowserService.atl_serviceFromBinder(binder);
@@ -644,9 +1195,7 @@ index 55c25a3..68507fa 100644
 +		state = CONNECT_STATE_CONNECTED;
 +		Slog.i(TAG, "connected to " + serviceComponent + ", root " + rootId + ", session token " + sessionToken);
 +		callback.onConnected();
- 	}
--	public android.os.Bundle getExtras() {
--		return null;
++	}
 +
 +	/* ATL's Process.myUid() returns -1 on purpose. Services that check the caller compare the uid
 +	 * with what PackageManager reports for the package, so pass that one. */
@@ -656,14 +1205,12 @@ index 55c25a3..68507fa 100644
 +		} catch (Exception e) {
 +			return android.os.Process.myUid();
 +		}
- 	}
--	public android.media.session.MediaSession.Token getSessionToken() {
--		return null;
++	}
 +
 +	private void fail() {
 +		reset();
 +		callback.onConnectionFailed();
- 	}
++	}
 +
 +	private void reset() {
 +		state = CONNECT_STATE_DISCONNECTED;
@@ -681,8 +1228,7 @@ index 55c25a3..68507fa 100644
 +			context.unbindService(conn);
 +	}
 +
- 	public boolean isConnected() {
--		return false;
++	public boolean isConnected() {
 +		return state == CONNECT_STATE_CONNECTED;
 +	}
 +
@@ -719,7 +1265,7 @@ index 55c25a3..68507fa 100644
 +		if (sessionToken == null && service != null)
 +			sessionToken = service.getSessionToken();
 +		return sessionToken;
- 	}
++	}
 +
 +	public void subscribe(String parentId, SubscriptionCallback callback) {
 +		Slog.w(TAG, "subscribe(" + parentId + "): not implemented");
@@ -737,10 +1283,7 @@ index 55c25a3..68507fa 100644
 +		Slog.w(TAG, "getItem(" + mediaId + "): not implemented");
 +	}
 +
- 	public static class ConnectionCallback {
--		public ConnectionCallback() {
--			super();
--		}
++	public static class ConnectionCallback {
 +		public ConnectionCallback() {}
 +		public void onConnected() {}
 +		public void onConnectionSuspended() {}
@@ -753,11 +1296,7 @@ index 55c25a3..68507fa 100644
 +		public void onChildrenLoaded(String parentId, List<MediaItem> children, Bundle options) {}
 +		public void onError(String parentId) {}
 +		public void onError(String parentId, Bundle options) {}
- 	}
--	public static class MediaItem implements android.os.Parcelable {
--		public static android.os.Parcelable.Creator CREATOR;
--		public MediaItem() {
--			super();
++	}
 +
 +	public static abstract class ItemCallback {
 +		public ItemCallback() {}
@@ -791,13 +1330,11 @@ index 55c25a3..68507fa 100644
 +		public MediaItem(MediaDescription description, int flags) {
 +			this.description = description;
 +			this.flags = flags;
- 		}
++		}
 +
- 		public int describeContents() {
- 			return 0;
- 		}
--		public android.media.MediaDescription getDescription() {
--			return null;
++		public int describeContents() {
++			return 0;
++		}
 +
 +		public MediaDescription getDescription() {
 +			return description;
@@ -805,21 +1342,15 @@ index 55c25a3..68507fa 100644
 +
 +		public String getMediaId() {
 +			return description == null ? null : description.getMediaId();
- 		}
++		}
 +
- 		public int getFlags() {
--			return 0;
++		public int getFlags() {
 +			return flags;
- 		}
--		public void writeToParcel(android.os.Parcel a0, int a1) {
++		}
 +
 +		public boolean isBrowsable() {
 +			return (flags & FLAG_BROWSABLE) != 0;
- 		}
--	}
--	public static abstract class SubscriptionCallback {
--		public SubscriptionCallback() {
--			super();
++		}
 +
 +		public boolean isPlayable() {
 +			return (flags & FLAG_PLAYABLE) != 0;
@@ -830,14 +1361,14 @@ index 55c25a3..68507fa 100644
 +			out.writeInt(description == null ? 0 : 1);
 +			if (description != null)
 +				description.writeToParcel(out, flags);
- 		}
- 	}
- }
++		}
++	}
++}
 diff --git a/src/api-impl/android/media/session/MediaController.java b/src/api-impl/android/media/session/MediaController.java
-index 8fea4c6..46be0a6 100644
+index 457462d6..46be0a69 100644
 --- a/src/api-impl/android/media/session/MediaController.java
 +++ b/src/api-impl/android/media/session/MediaController.java
-@@ -1,97 +1,266 @@
+@@ -1,17 +1,266 @@
  package android.media.session;
  
 +import android.app.PendingIntent;
@@ -897,56 +1428,39 @@ index 8fea4c6..46be0a6 100644
  	public CharSequence getQueueTitle() {
 -		return null;
 +		return session == null ? null : session.getQueueTitle();
- 	}
- 
--// Generated by Peel genstubs.py
--	public boolean dispatchMediaButtonEvent(android.view.KeyEvent a0) {
--		return false;
++	}
++
 +	public Bundle getExtras() {
 +		return session == null ? null : session.getExtras();
- 	}
--	public android.os.Bundle getExtras() {
--		return null;
++	}
 +
 +	public int getRatingType() {
 +		return session == null ? 0 : session.getRatingType();
- 	}
--	public android.media.session.PlaybackState getPlaybackState() {
--		return null;
++	}
 +
 +	public long getFlags() {
 +		return session == null ? 0 : session.getFlags();
- 	}
--	public java.util.List getQueue() {
--		return new java.util.ArrayList();
++	}
 +
 +	public PlaybackInfo getPlaybackInfo() {
 +		return new PlaybackInfo();
- 	}
--	public android.app.PendingIntent getSessionActivity() {
--		return null;
++	}
 +
 +	public PendingIntent getSessionActivity() {
 +		return session == null ? null : session.getSessionActivity();
- 	}
--	public android.media.session.MediaSession.Token getSessionToken() {
--		return null;
++	}
 +
 +	public MediaSession.Token getSessionToken() {
 +		return token;
- 	}
--	public android.media.session.MediaController.TransportControls getTransportControls() {
--		return null;
++	}
 +
 +	public String getPackageName() {
 +		return context == null ? null : context.getPackageName();
- 	}
--	public void registerCallback(android.media.session.MediaController.Callback a0, android.os.Handler a1) {
++	}
 +
 +	public String getTag() {
 +		return session == null ? null : session.getTag();
- 	}
--	public void sendCommand(java.lang.String a0, android.os.Bundle a1, android.os.ResultReceiver a2) {
++	}
 +
 +	public void setVolumeTo(int value, int flags) {}
 +
@@ -977,20 +1491,16 @@ index 8fea4c6..46be0a6 100644
 +			handler = Looper.myLooper() != null ? new Handler() : new Handler(Looper.getMainLooper());
 +		if (session != null)
 +			session.addControllerCallback(callback, handler);
- 	}
--	public void unregisterCallback(android.media.session.MediaController.Callback a0) {
++	}
 +
 +	public void unregisterCallback(Callback callback) {
 +		if (callback == null)
 +			throw new IllegalArgumentException("callback must not be null");
 +		if (session != null)
 +			session.removeControllerCallback(callback);
- 	}
++	}
 +
- 	public static abstract class Callback {
--		public Callback() {
--			super();
--		}
++	public static abstract class Callback {
 +		public Callback() {}
 +		public void onSessionDestroyed() {}
 +		public void onSessionEvent(String event, Bundle extras) {}
@@ -1000,49 +1510,40 @@ index 8fea4c6..46be0a6 100644
 +		public void onQueueTitleChanged(CharSequence title) {}
 +		public void onExtrasChanged(Bundle extras) {}
 +		public void onAudioInfoChanged(PlaybackInfo info) {}
- 	}
++	}
 +
- 	public static class PlaybackInfo implements android.os.Parcelable {
--		public PlaybackInfo() {
--			super();
--		}
++	public static class PlaybackInfo implements android.os.Parcelable {
 +		public static final int PLAYBACK_TYPE_LOCAL = 1;
 +		public static final int PLAYBACK_TYPE_REMOTE = 2;
 +
 +		public PlaybackInfo() {}
 +
- 		public int describeContents() {
- 			return 0;
- 		}
++		public int describeContents() {
++			return 0;
++		}
 +
- 		public android.media.AudioAttributes getAudioAttributes() {
- 			return null;
- 		}
++		public android.media.AudioAttributes getAudioAttributes() {
++			return null;
++		}
 +
- 		public int getCurrentVolume() {
- 			return 0;
- 		}
++		public int getCurrentVolume() {
++			return 0;
++		}
 +
- 		public int getMaxVolume() {
- 			return 0;
- 		}
++		public int getMaxVolume() {
++			return 0;
++		}
 +
- 		public int getPlaybackType() {
--			return 0;
++		public int getPlaybackType() {
 +			return PLAYBACK_TYPE_LOCAL;
- 		}
++		}
 +
- 		public int getVolumeControl() {
- 			return 0;
- 		}
--		public void writeToParcel(android.os.Parcel a0, int a1) {
--		}
++		public int getVolumeControl() {
++			return 0;
++		}
 +
 +		public void writeToParcel(Parcel dest, int flags) {}
- 	}
--	public class TransportControls {
--		public TransportControls() {
--			super();
++	}
 +
 +	public final class TransportControls {
 +		TransportControls() {}
@@ -1051,8 +1552,7 @@ index 8fea4c6..46be0a6 100644
 +			android.util.Slog.i("MediaController", "transport control " + name + (session == null ? " (no session)" : ""));
 +			if (session != null)
 +				session.postToCallback(c);
- 		}
--		public void pause() {
++		}
 +
 +		public void prepare() {
 +			call("onPrepare", new MediaSession.CallbackCall() { public void run(MediaSession.Callback cb) { cb.onPrepare(); } });
@@ -1068,9 +1568,9 @@ index 8fea4c6..46be0a6 100644
 +
 +		public void prepareFromUri(final Uri uri, final Bundle extras) {
 +			call("onPrepareFromUri", new MediaSession.CallbackCall() { public void run(MediaSession.Callback cb) { cb.onPrepareFromUri(uri, extras); } });
- 		}
++		}
 +
- 		public void play() {
++		public void play() {
 +			call("onPlay", new MediaSession.CallbackCall() { public void run(MediaSession.Callback cb) { cb.onPlay(); } });
 +		}
 +
@@ -1080,17 +1580,15 @@ index 8fea4c6..46be0a6 100644
 +
 +		public void playFromSearch(final String query, final Bundle extras) {
 +			call("onPlayFromSearch", new MediaSession.CallbackCall() { public void run(MediaSession.Callback cb) { cb.onPlayFromSearch(query, extras); } });
- 		}
--		public void seekTo(long a0) {
++		}
 +
 +		public void playFromUri(final Uri uri, final Bundle extras) {
 +			call("onPlayFromUri", new MediaSession.CallbackCall() { public void run(MediaSession.Callback cb) { cb.onPlayFromUri(uri, extras); } });
- 		}
--		public void sendCustomAction(java.lang.String a0, android.os.Bundle a1) {
++		}
 +
 +		public void skipToQueueItem(final long id) {
 +			call("onSkipToQueueItem", new MediaSession.CallbackCall() { public void run(MediaSession.Callback cb) { cb.onSkipToQueueItem(id); } });
- 		}
++		}
 +
 +		public void pause() {
 +			call("onPause", new MediaSession.CallbackCall() { public void run(MediaSession.Callback cb) { cb.onPause(); } });
@@ -1108,23 +1606,21 @@ index 8fea4c6..46be0a6 100644
 +			call("onFastForward", new MediaSession.CallbackCall() { public void run(MediaSession.Callback cb) { cb.onFastForward(); } });
 +		}
 +
- 		public void skipToNext() {
++		public void skipToNext() {
 +			call("onSkipToNext", new MediaSession.CallbackCall() { public void run(MediaSession.Callback cb) { cb.onSkipToNext(); } });
- 		}
++		}
 +
 +		public void rewind() {
 +			call("onRewind", new MediaSession.CallbackCall() { public void run(MediaSession.Callback cb) { cb.onRewind(); } });
 +		}
 +
- 		public void skipToPrevious() {
++		public void skipToPrevious() {
 +			call("onSkipToPrevious", new MediaSession.CallbackCall() { public void run(MediaSession.Callback cb) { cb.onSkipToPrevious(); } });
- 		}
--		public void skipToQueueItem(long a0) {
++		}
 +
 +		public void setRating(final Rating rating) {
 +			call("onSetRating", new MediaSession.CallbackCall() { public void run(MediaSession.Callback cb) { cb.onSetRating(rating); } });
- 		}
--		public void stop() {
++		}
 +
 +		public void setPlaybackSpeed(final float speed) {
 +			call("onSetPlaybackSpeed", new MediaSession.CallbackCall() { public void run(MediaSession.Callback cb) { cb.onSetPlaybackSpeed(speed); } });
@@ -1140,14 +1636,14 @@ index 8fea4c6..46be0a6 100644
 +			if (action == null)
 +				throw new IllegalArgumentException("CustomAction cannot be null.");
 +			call("onCustomAction", new MediaSession.CallbackCall() { public void run(MediaSession.Callback cb) { cb.onCustomAction(action, args); } });
- 		}
++		}
  	}
  }
 diff --git a/src/api-impl/android/media/session/MediaSession.java b/src/api-impl/android/media/session/MediaSession.java
-index 4539e4a..6479972 100644
+index d1ad72e2..a023ce61 100644
 --- a/src/api-impl/android/media/session/MediaSession.java
 +++ b/src/api-impl/android/media/session/MediaSession.java
-@@ -12,16 +12,91 @@ import android.media.MediaMetadata;
+@@ -12,16 +12,92 @@ import android.media.MediaMetadata;
  import android.net.Uri;
  import android.os.Bundle;
  import android.os.Handler;
@@ -1180,6 +1676,7 @@ index 4539e4a..6479972 100644
 +	private PendingIntent sessionActivity;
 +	private Callback callback;
 +	private Handler callbackHandler;
++	static volatile MediaSession current;
 +	private final List<ControllerCallbackRecord> controllerCallbacks = new ArrayList<ControllerCallbackRecord>();
 +
 +	static final class ControllerCallbackRecord {
@@ -1204,8 +1701,7 @@ index 4539e4a..6479972 100644
 +		public int describeContents() {
 +			return 0;
 +		}
- 
--	public static final class Token {}
++
 +		/* Sessions live in this process, so a parcel only needs to carry an index into a token table. */
 +		public void writeToParcel(Parcel dest, int flags) {
 +			int index;
@@ -1227,7 +1723,8 @@ index 4539e4a..6479972 100644
 +					return index >= 0 && index < tokens.size() ? tokens.get(index) : null;
 +				}
 +			}
-+
+ 
+-	public static final class Token {}
 +			@Override
 +			public Token[] newArray(int size) {
 +				return new Token[size];
@@ -1240,23 +1737,18 @@ index 4539e4a..6479972 100644
  		long id;
  		MediaDescription description;
  
-@@ -29,131 +104,585 @@ public class MediaSession {
+@@ -29,114 +105,327 @@ public class MediaSession {
  			this.description = description;
  			this.id = id;
  		}
--	
--	// Generated by Peel genstubs.py
--		public android.media.MediaDescription getDescription() {
--			return null;
 +
 +		public MediaDescription getDescription() {
 +			return description;
- 		}
++		}
 +
- 		public long getQueueId() {
--			return 0;
++		public long getQueueId() {
 +			return id;
- 		}
++		}
  	}
  
 -	public MediaSession(Context context, String tag) {}
@@ -1271,13 +1763,13 @@ index 4539e4a..6479972 100644
  	public Token getSessionToken() {
 -		return new Token();
 +		return token;
++	}
++
++	String getTag() {
++		return tag;
  	}
  
 -	public void setFlags(int flags) {}
-+	String getTag() {
-+		return tag;
-+	}
-+
 +	public void setFlags(int flags) {
 +		this.flags = flags;
 +	}
@@ -1285,308 +1777,12 @@ index 4539e4a..6479972 100644
 +	int getFlags() {
 +		return flags;
 +	}
-+
-+	/* Debug: with ATL_MEDIA_CMD_FILE set, a file containing play/pause/stop/next/prev drives the
-+	 * most recent session, so playback can be tested without clicking the UI. */
-+	private static volatile MediaSession debug_session;
-+	private static Thread debug_thread;
-+
-+	/* "dumpf <thread> <path> [depth|.method]": path starts at the handler callback of the first queued message */
-+	private static String debugDumpPath(String args) {
-+		StringBuilder sb = new StringBuilder();
-+		try {
-+			String[] a = args.split(" ");
-+			String method = a.length > 2 && a[2].startsWith(".") ? a[2].substring(1) : null;
-+			int depth = a.length > 2 && method == null ? Integer.parseInt(a[2]) : 1;
-+			Object o = null;
-+			for (Thread t : Thread.getAllStackTraces().keySet()) {
-+				if (t.getName().contains(a[0]) && t instanceof android.os.HandlerThread) {
-+					Object m = field(field(((android.os.HandlerThread)t).getLooper(), "mQueue"), "mMessages");
-+					while (m != null && o == null) {
-+						Object target = field(m, "target");
-+						if (target != null)
-+							o = field(target, "mCallback");
-+						m = field(m, "next");
-+					}
-+				}
-+			}
-+			if (a.length > 1 && !a[1].equals("."))
-+				for (String part : a[1].split("\\.")) {
-+					if (part.matches("[0-9]+")) {
-+						int i = Integer.parseInt(part);
-+						o = o instanceof Object[] ? ((Object[])o)[i] : ((java.util.List<?>)o).get(i);
-+					} else
-+						o = field(o, part);
-+				}
-+			if (method != null) {
-+				java.lang.reflect.Method found = null;
-+				for (Class<?> c = o.getClass(); c != null && found == null; c = c.getSuperclass())
-+					for (java.lang.reflect.Method m : c.getDeclaredMethods())
-+						if (m.getName().equals(method) && m.getParameterTypes().length == 0)
-+							found = m;
-+				found.setAccessible(true);
-+				Object r = found.invoke(o);
-+				sb.append(method).append("() = ").append(r).append("\n");
-+				if (r != null)
-+					dumpObject(sb, r, 0, "  ", new java.util.IdentityHashMap<Object, Boolean>());
-+			} else
-+				dumpObject(sb, o, depth, "", new java.util.IdentityHashMap<Object, Boolean>());
-+		} catch (Throwable e) {
-+			if (e instanceof java.lang.reflect.InvocationTargetException)
-+				e = e.getCause();
-+			sb.append("failed: ").append(e).append("\n");
-+		}
-+		return sb.toString();
-+	}
-+
-+	private static String debugDumpQueue(String threadName) {
-+		StringBuilder sb = new StringBuilder();
-+		try {
-+			long now = android.os.SystemClock.uptimeMillis();
-+			sb.append("now ").append(now).append("\n");
-+			for (Thread t : Thread.getAllStackTraces().keySet()) {
-+				if (!t.getName().contains(threadName) || !(t instanceof android.os.HandlerThread))
-+					continue;
-+				Looper looper = ((android.os.HandlerThread)t).getLooper();
-+				Object q = field(looper, "mQueue");
-+				Object m = field(q, "mMessages");
-+				sb.append("thread ").append(t.getName()).append("\n");
-+				java.util.IdentityHashMap<Object, Boolean> seen = new java.util.IdentityHashMap<>();
-+				int n = 0;
-+				while (m != null && n++ < 50) {
-+					Object target = field(m, "target");
-+					sb.append("  msg what=").append(field(m, "what")).append(" when=").append(((Number)field(m, "when")).longValue() - now).append("ms target=").append(target).append(" cb=").append(field(m, "callback")).append("\n");
-+					if (target != null) {
-+						Object hc = field(target, "mCallback");
-+						if (hc != null && !seen.containsKey(hc)) {
-+							seen.put(hc, true);
-+							dumpObject(sb, hc, 2, "    ", seen);
-+						}
-+					}
-+					m = field(m, "next");
-+				}
-+			}
-+		} catch (Throwable e) {
-+			sb.append("failed: ").append(e).append("\n");
-+		}
-+		return sb.toString();
-+	}
-+
-+	private static Object field(Object o, String name) throws Exception {
-+		Class<?> c = o.getClass();
-+		while (c != null) {
-+			try {
-+				java.lang.reflect.Field f = c.getDeclaredField(name);
-+				f.setAccessible(true);
-+				return f.get(o);
-+			} catch (NoSuchFieldException e) {
-+				c = c.getSuperclass();
-+			}
-+		}
-+		throw new NoSuchFieldException(name);
-+	}
-+
-+	private static void dumpObject(StringBuilder sb, Object o, int depth, String indent, java.util.IdentityHashMap<Object, Boolean> seen) {
-+		sb.append(indent).append("[").append(o.getClass().getName()).append("]\n");
-+		for (Class<?> c = o.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
-+			for (java.lang.reflect.Field f : c.getDeclaredFields()) {
-+				if (java.lang.reflect.Modifier.isStatic(f.getModifiers()))
-+					continue;
-+				try {
-+					f.setAccessible(true);
-+					Object v = f.get(o);
-+					String vs;
-+					if (v instanceof Object[])
-+						vs = java.util.Arrays.toString((Object[])v);
-+					else
-+						vs = String.valueOf(v);
-+					if (vs.length() > 200)
-+						vs = vs.substring(0, 200) + "...";
-+					sb.append(indent).append(c.getSimpleName()).append(".").append(f.getName()).append(" = ").append(vs).append("\n");
-+					if (depth > 0 && v != null && !seen.containsKey(v) && !(v instanceof String) && !(v instanceof Number) && !(v instanceof Boolean)) {
-+						String cn = v.getClass().getName();
-+						if (v instanceof Object[] || v instanceof java.util.List) {
-+							seen.put(v, true);
-+							for (Object e : (v instanceof Object[] ? java.util.Arrays.asList((Object[])v) : (java.util.List<?>)v))
-+								if (e != null && !seen.containsKey(e) && !e.getClass().getName().startsWith("java.")) {
-+									seen.put(e, true);
-+									dumpObject(sb, e, depth - 1, indent + "    ", seen);
-+								}
-+						} else if (!cn.startsWith("java.") && !cn.startsWith("android.")) {
-+							seen.put(v, true);
-+							dumpObject(sb, v, depth - 1, indent + "    ", seen);
-+						}
-+					}
-+				} catch (Throwable e) {
-+					sb.append(indent).append(f.getName()).append(" ! ").append(e).append("\n");
-+				}
-+			}
-+		}
-+	}
-+
-+	private static final String DEBUG_CMD_FILE = System.getenv("ATL_MEDIA_CMD_FILE") == null || System.getenv("ATL_MEDIA_CMD_FILE").isEmpty() ? null : System.getenv("ATL_MEDIA_CMD_FILE");
-+
-+	private static synchronized void startDebugCommands() {
-+		final String path = System.getenv("ATL_MEDIA_CMD_FILE");
-+		if (path == null || debug_thread != null)
-+			return;
-+		debug_thread = new Thread("ATL media commands") {
-+			@Override
-+			public void run() {
-+				java.io.File file = new java.io.File(path);
-+				while (true) {
-+					try {
-+						Thread.sleep(300);
-+						if (!file.exists())
-+							continue;
-+						java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(file));
-+						final String cmd = r.readLine();
-+						r.close();
-+						file.delete();
-+						if (cmd != null && cmd.trim().equals("stacks")) {
-+							StringBuilder sb = new StringBuilder("ATL thread dump\n");
-+							for (java.util.Map.Entry<Thread, StackTraceElement[]> e : Thread.getAllStackTraces().entrySet()) {
-+								sb.append("\"").append(e.getKey().getName()).append("\" ").append(e.getKey().getState()).append("\n");
-+								for (StackTraceElement el : e.getValue())
-+									sb.append("    at ").append(el).append("\n");
-+							}
-+							java.io.FileWriter w = new java.io.FileWriter(path + ".stacks");
-+							w.write(sb.toString());
-+							w.close();
-+							continue;
-+						}
-+						if (cmd != null && cmd.trim().startsWith("swipe ")) {
-+							/* "swipe x1 y1 x2 y2": drag over 300 ms */
-+							String[] a = cmd.trim().split(" ");
-+							final float x1 = Float.parseFloat(a[1]), y1 = Float.parseFloat(a[2]), x2 = Float.parseFloat(a[3]), y2 = Float.parseFloat(a[4]);
-+							final Handler main = new Handler(Looper.getMainLooper());
-+							final long t0 = android.os.SystemClock.uptimeMillis();
-+							for (int i = 0; i <= 10; i++) {
-+								final int step = i;
-+								main.postDelayed(new Runnable() {
-+									public void run() {
-+										android.app.Activity act = android.app.Activity.atl_resumed_activity;
-+										if (act == null)
-+											return;
-+										float f = step / 10f;
-+										int action = step == 0 ? android.view.MotionEvent.ACTION_DOWN : step == 10 ? android.view.MotionEvent.ACTION_UP : android.view.MotionEvent.ACTION_MOVE;
-+										android.view.MotionEvent ev = android.view.MotionEvent.obtain(t0, android.os.SystemClock.uptimeMillis(), action, x1 + (x2 - x1) * f, y1 + (y2 - y1) * f, 0);
-+										act.getWindow().getDecorView().dispatchTouchEvent(ev);
-+									}
-+								}, i * 30);
-+							}
-+							continue;
-+						}
-+						if (cmd != null && cmd.trim().startsWith("tap ")) {
-+							/* "tap x y": inject a tap at window content coordinates (dp-scaled pixels as seen by the app) */
-+							String[] a = cmd.trim().split(" ");
-+							final float x = Float.parseFloat(a[1]), y = Float.parseFloat(a[2]);
-+							new Handler(Looper.getMainLooper()).post(new Runnable() {
-+								public void run() {
-+									android.app.Activity act = android.app.Activity.atl_resumed_activity;
-+									if (act == null)
-+										return;
-+									android.view.View root = act.getWindow().getDecorView();
-+									long t = android.os.SystemClock.uptimeMillis();
-+									android.view.MotionEvent down = android.view.MotionEvent.obtain(t, t, android.view.MotionEvent.ACTION_DOWN, x, y, 0);
-+									root.dispatchTouchEvent(down);
-+									android.view.MotionEvent up = android.view.MotionEvent.obtain(t, t + 80, android.view.MotionEvent.ACTION_UP, x, y, 0);
-+									root.dispatchTouchEvent(up);
-+									android.util.Slog.i("MediaSession", "debug tap " + x + "," + y + " on " + act.getClass().getName());
-+								}
-+							});
-+							continue;
-+						}
-+						if (cmd != null && cmd.trim().startsWith("res ")) {
-+							StringBuilder sb = new StringBuilder();
-+							android.content.Context ctx = android.atl.ATLLoadedApp.getPrimaryApplication().getApplication();
-+							for (String id : cmd.trim().substring(4).split(" ")) {
-+								try {
-+									sb.append(id).append(" = ").append(ctx.getString(Integer.decode(id))).append("\n");
-+								} catch (Throwable e) {
-+									sb.append(id).append(" ! ").append(e).append("\n");
-+								}
-+							}
-+							java.io.FileWriter w = new java.io.FileWriter(path + ".res");
-+							w.write(sb.toString());
-+							w.close();
-+							continue;
-+						}
-+						if (cmd != null && cmd.trim().startsWith("static ")) {
-+							/* "static <class> <method>": call a static no-arg or Context-arg method of an app class */
-+							String[] a = cmd.trim().split(" ");
-+							StringBuilder sb = new StringBuilder();
-+							try {
-+								android.content.Context ctx = android.atl.ATLLoadedApp.getPrimaryApplication().getApplication();
-+								Class<?> c = Class.forName(a[1], true, android.atl.ATLLoadedApp.getPrimaryApplication().class_loader);
-+								for (java.lang.reflect.Method m : c.getDeclaredMethods()) {
-+									if (!m.getName().equals(a[2]) || !java.lang.reflect.Modifier.isStatic(m.getModifiers()))
-+										continue;
-+									m.setAccessible(true);
-+									Class<?>[] pt = m.getParameterTypes();
-+									Object res;
-+									if (pt.length == 0)
-+										res = m.invoke(null);
-+									else if (pt.length == 1 && pt[0] == android.content.Context.class)
-+										res = m.invoke(null, ctx);
-+									else
-+										continue;
-+									sb.append(m).append(" = ").append(res).append("\n");
-+								}
-+							} catch (Throwable e) {
-+								if (e instanceof java.lang.reflect.InvocationTargetException)
-+									e = e.getCause();
-+								sb.append("failed: ").append(e).append("\n");
-+								for (StackTraceElement el : e.getStackTrace())
-+									sb.append("    at ").append(el).append("\n");
-+							}
-+							java.io.FileWriter w = new java.io.FileWriter(path + ".static");
-+							w.write(sb.toString());
-+							w.close();
-+							continue;
-+						}
-+						if (cmd != null && cmd.trim().startsWith("dumpf ")) {
-+							java.io.FileWriter w = new java.io.FileWriter(path + ".dumpf");
-+							w.write(debugDumpPath(cmd.trim().substring(6).trim()));
-+							w.close();
-+							continue;
-+						}
-+						if (cmd != null && cmd.trim().startsWith("dumpq ")) {
-+							java.io.FileWriter w = new java.io.FileWriter(path + ".dumpq");
-+							w.write(debugDumpQueue(cmd.trim().substring(6)));
-+							w.close();
-+							continue;
-+						}
-+						MediaSession s = debug_session;
-+						android.util.Slog.i("MediaSession", "debug command " + cmd + (s == null ? " (no session)" : " -> " + s.tag));
-+						if (s == null || cmd == null)
-+							continue;
-+						s.postToCallback(new CallbackCall() {
-+							public void run(Callback cb) {
-+								String c = cmd.trim();
-+								if (c.equals("play")) cb.onPlay();
-+								else if (c.equals("pause")) cb.onPause();
-+								else if (c.equals("stop")) cb.onStop();
-+								else if (c.equals("next")) cb.onSkipToNext();
-+								else if (c.equals("prev")) cb.onSkipToPrevious();
-+								else if (c.startsWith("custom ")) cb.onCustomAction(c.substring(7), new Bundle());
-+							}
-+						});
-+					} catch (Exception e) {
-+						android.util.Slog.w("MediaSession", "debug command failed: " + e);
-+					}
-+				}
-+			}
-+		};
-+		debug_thread.setDaemon(true);
-+		debug_thread.start();
-+	}
  
  	public void setCallback(Callback callback, Handler handler) {
 +		this.callback = callback;
-+		if (callback != null && DEBUG_CMD_FILE != null) {
-+			debug_session = this;
-+			startDebugCommands();
++		if (callback != null) {
++			current = this;
++			PeelControl.start();
 +		}
 +		if (handler == null)
 +			handler = Looper.myLooper() != null ? new Handler() : new Handler(Looper.getMainLooper());
@@ -1611,6 +1807,21 @@ index 4539e4a..6479972 100644
 +			@Override
 +			public void run() {
 +				call.run(cb);
++			}
++		});
++	}
++
++	/** Desktop media controls (MPRIS). Action numbers match android_media_session_MediaSession.c. */
++	void onMprisAction(final int action, final long arg) {
++		postToCallback(new CallbackCall() {
++			public void run(Callback cb) {
++				switch (action) {
++					case 0: cb.onPlay(); break;
++					case 1: cb.onPause(); break;
++					case 2: cb.onSkipToNext(); break;
++					case 3: cb.onSkipToPrevious(); break;
++					case 4: cb.onSeekTo(arg); break;
++				}
 +			}
 +		});
 +	}
@@ -1658,18 +1869,6 @@ index 4539e4a..6479972 100644
  	public void setMediaButtonReceiver(PendingIntent pendingIntent) {}
  
 -	public void setActive(boolean active) {}
--
--	public void setPlaybackState(PlaybackState state) {
--		String title = null;
--		String subTitle = null;
--		String artUrl = null;
--		if (queue != null)
--			for (QueueItem item : queue) {
--				if (item.id == state.activeQueueItemId) {
--					title = item.description.title.toString();
--					subTitle = item.description.subtitle.toString();
--					artUrl = item.description.iconUri == null ? null : item.description.iconUri.toString();
--					break;
 +	public void setActive(boolean active) {
 +		this.active = active;
 +	}
@@ -1686,37 +1885,64 @@ index 4539e4a..6479972 100644
 +		playbackState = state;
 +		if (state != null)
 +			android.util.Slog.i("MediaSession", "playback state " + state.state + " position " + state.position);
-+		if (state != null) {
-+			String title = null;
-+			String subTitle = null;
-+			String artUrl = null;
-+			if (queue != null)
-+				for (QueueItem item : queue) {
-+					if (item.id == state.activeQueueItemId && item.description != null) {
-+						title = str(item.description.title);
-+						subTitle = str(item.description.subtitle);
-+						artUrl = item.description.iconUri == null ? null : item.description.iconUri.toString();
-+						break;
-+					}
- 				}
-+			nativeSetState(state.state, state.actions, state.position, state.updateTime, title, subTitle, artUrl);
-+		}
++		updateMpris();
 +		notifyControllers(new ControllerCall() {
 +			@Override
 +			public void run(MediaController.Callback cb) {
 +				cb.onPlaybackStateChanged(state);
- 			}
--		nativeSetState(state.state, state.actions, state.position, state.updateTime, title, subTitle, artUrl);
++			}
 +		});
- 	}
- 
--	public void setMetadata(MediaMetadata metadata) {}
++	}
++
 +	PlaybackState getPlaybackState() {
 +		return playbackState;
 +	}
-+
+ 
+-	public void setPlaybackState(PlaybackState state) {
+-		String title = null;
+-		String subTitle = null;
+-		String artUrl = null;
+-		if (queue != null)
++	/* Publish state and track to the desktop (MPRIS). The track comes from the session metadata,
++	 * else from the active queue item. */
++	private void updateMpris() {
++		PlaybackState state = playbackState;
++		if (state == null)
++			return;
++		String title = null, artist = null, album = null, artUrl = null;
++		long duration = 0;
++		MediaMetadata m = metadata;
++		if (m != null) {
++			title = m.getString(MediaMetadata.METADATA_KEY_TITLE);
++			artist = m.getString(MediaMetadata.METADATA_KEY_ARTIST);
++			album = m.getString(MediaMetadata.METADATA_KEY_ALBUM);
++			duration = m.getLong(MediaMetadata.METADATA_KEY_DURATION);
++			for (String key : new String[] {MediaMetadata.METADATA_KEY_ART_URI, MediaMetadata.METADATA_KEY_ALBUM_ART_URI, MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI})
++				if (artUrl == null)
++					artUrl = m.getString(key);
++		}
++		if (title == null && queue != null)
+ 			for (QueueItem item : queue) {
+-				if (item.id == state.activeQueueItemId) {
+-					title = item.description.title.toString();
+-					subTitle = item.description.subtitle.toString();
+-					artUrl = item.description.iconUri == null ? null : item.description.iconUri.toString();
++				if (item.id == state.activeQueueItemId && item.description != null) {
++					title = str(item.description.title);
++					artist = str(item.description.subtitle);
++					if (artUrl == null && item.description.iconUri != null)
++						artUrl = item.description.iconUri.toString();
+ 					break;
+ 				}
+ 			}
+-		nativeSetState(state.state, state.actions, state.position, state.updateTime, title, subTitle, artUrl);
++		nativeSetState(state.state, state.actions, state.position, state.updateTime, title, artist, album, duration, artUrl);
+ 	}
+ 
+-	public void setMetadata(MediaMetadata metadata) {}
 +	public void setMetadata(final MediaMetadata metadata) {
 +		this.metadata = metadata;
++		updateMpris();
 +		notifyControllers(new ControllerCall() {
 +			@Override
 +			public void run(MediaController.Callback cb) {
@@ -1724,12 +1950,12 @@ index 4539e4a..6479972 100644
 +			}
 +		});
 +	}
- 
--	public void setQueue(List<QueueItem> queue) {
++
 +	MediaMetadata getMetadata() {
 +		return metadata;
 +	}
-+
+ 
+-	public void setQueue(List<QueueItem> queue) {
 +	public void setQueue(final List<QueueItem> queue) {
  		this.queue = queue;
 +		notifyControllers(new ControllerCall() {
@@ -1786,8 +2012,8 @@ index 4539e4a..6479972 100644
 +
 +	public void release() {
 +		active = false;
-+		if (debug_session == this)
-+			debug_session = null;
++		if (current == this)
++			current = null;
 +		nativeSetCallback(null);
 +		notifyControllers(new ControllerCall() {
 +			@Override
@@ -1813,6 +2039,11 @@ index 4539e4a..6479972 100644
  
 -	public boolean isActive() {
 -		return true;
++	ClassLoader callbackClassLoader() {
++		Callback c = callback;
++		return c != null ? c.getClass().getClassLoader() : getClass().getClassLoader();
++	}
++
 +	PendingIntent getSessionActivity() {
 +		return sessionActivity;
 +	}
@@ -1827,7 +2058,8 @@ index 4539e4a..6479972 100644
 +	}
  
 -	public void setQueueTitle(CharSequence title) {}
- 	protected native void nativeSetState(int state, long actions, long position, long updateTime, String title, String subTitle, String artUrl);
+-	protected native void nativeSetState(int state, long actions, long position, long updateTime, String title, String subTitle, String artUrl);
++	protected native void nativeSetState(int state, long actions, long position, long updateTime, String title, String artist, String album, long duration, String artUrl);
  	protected native void nativeSetCallback(Callback callback);
  
  	public abstract static class Callback {
@@ -1879,21 +2111,245 @@ index 4539e4a..6479972 100644
 -
  		public void onCustomAction(@NonNull String action, @Nullable Bundle extras) {}
  	}
--
--// Generated by Peel genstubs.py
--	public MediaSession(android.content.Context a0, java.lang.String a1, android.os.Bundle a2) {
--		super();
--	}
--	public void sendSessionEvent(java.lang.String a0, android.os.Bundle a1) {
--	}
--	public void setPlaybackToRemote(android.media.VolumeProvider a0) {
--	}
  }
+diff --git a/src/api-impl/android/media/session/PeelControl.java b/src/api-impl/android/media/session/PeelControl.java
+new file mode 100644
+index 00000000..e55dd08f
+--- /dev/null
++++ b/src/api-impl/android/media/session/PeelControl.java
+@@ -0,0 +1,227 @@
++package android.media.session;
++
++import android.media.AudioTrack;
++import android.media.MediaMetadata;
++import android.os.Bundle;
++import android.os.SystemClock;
++import java.io.ByteArrayOutputStream;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.net.InetAddress;
++import java.net.ServerSocket;
++import java.net.Socket;
++import java.nio.charset.StandardCharsets;
++import java.util.List;
++
++/* Peel's controller, the same line protocol as hires/android/control/Control.java. With
++ * PEEL_CONTROL="<port> <key file>" set, it listens on 127.0.0.1 and drives the app's own media
++ * session in this process. Every line starts with the key. */
++final class PeelControl {
++	private static final String PLAYBACK = "com.apple.android.music.playback.";
++	private static boolean started;
++
++	static synchronized void start() {
++		String config = System.getenv("PEEL_CONTROL");
++		if (started || config == null)
++			return;
++		started = true;
++		final String[] p = config.trim().split(" ");
++		Thread thread = new Thread("Peel control") {
++			public void run() {
++				try (ServerSocket server = new ServerSocket(Integer.parseInt(p[0]), 4, InetAddress.getByName("127.0.0.1"))) {
++					String key = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(p[1])), StandardCharsets.UTF_8).trim();
++					System.err.println("Peel control listening " + p[0]);
++					while (true) {
++						final Socket socket = server.accept();
++						final String k = key;
++						Thread t = new Thread("Peel control client") { public void run() { serve(socket, k); } };
++						t.setDaemon(true);
++						t.start();
++					}
++				} catch (Exception e) {
++					System.err.println("Peel control stopped: " + e);
++				}
++			}
++		};
++		thread.setDaemon(true);
++		thread.start();
++	}
++
++	private static String line(InputStream in) throws java.io.IOException {
++		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
++		for (int b; (b = in.read()) != '\n';) {
++			if (b < 0)
++				return bytes.size() > 0 ? bytes.toString("UTF-8") : null;
++			if (bytes.size() >= 256 * 1024)
++				throw new java.io.IOException("line too long");
++			bytes.write(b);
++		}
++		return bytes.toString("UTF-8");
++	}
++
++	private static void serve(Socket socket, String key) {
++		try (Socket s = socket) {
++			s.setTcpNoDelay(true);
++			s.setSoTimeout(5000);
++			InputStream in = new java.io.BufferedInputStream(s.getInputStream());
++			OutputStream out = s.getOutputStream();
++			for (String line; (line = line(in)) != null;) {
++				int space = line.indexOf(' ');
++				if (space < 0 || !java.security.MessageDigest.isEqual(line.substring(0, space).getBytes(StandardCharsets.UTF_8), key.getBytes(StandardCharsets.UTF_8))) {
++					out.write("{\"error\":\"key\"}\n".getBytes(StandardCharsets.UTF_8));
++					return;
++				}
++				s.setSoTimeout(0);
++				String reply;
++				try {
++					reply = run(line.substring(space + 1));
++				} catch (Throwable e) {
++					reply = "{\"error\":" + quote(String.valueOf(e.getCause() != null ? e.getCause() : e)) + "}";
++				}
++				out.write((reply + "\n").getBytes(StandardCharsets.UTF_8));
++				out.flush();
++			}
++		} catch (Exception ignored) {
++		}
++	}
++
++	private static synchronized String run(String command) throws Exception {
++		String[] parts = command.trim().split(" ", 2);
++		String name = parts[0], arg = parts.length > 1 ? parts[1] : "";
++		switch (name) {
++			case "ping": return "{\"ok\":true}";
++			// ALSA opens at each song's own rate, so there is no mixer to switch or rebind.
++			case "rate": return "{\"rate\":" + AudioTrack.openRate + "}";
++			case "rebind": return "{\"sessions\":0}";
++			case "memory": {
++				Runtime rt = Runtime.getRuntime();
++				return "{\"heap\":" + (rt.totalMemory() - rt.freeMemory()) / 1048576 + ",\"views\":" + android.view.View.atl_live.get() + "}";
++			}
++			case "restart":
++				// The host starts the app again. exit() can hang in the app's static destructors.
++				new Thread() { public void run() { SystemClock.sleep(200); Runtime.getRuntime().halt(0); } }.start();
++				return "{\"ok\":true}";
++		}
++		MediaSession session = MediaSession.current;
++		if (session == null)
++			return "{\"error\":\"no-session\"}";
++		MediaController c = new MediaController(null, session.getSessionToken());
++		MediaController.TransportControls t = c.getTransportControls();
++		Bundle b = new Bundle();
++		switch (name) {
++			case "state": return state(c);
++			case "queue": return queue(c);
++			case "play": t.play(); break;
++			case "pause": t.pause(); break;
++			case "stop": t.stop(); break;
++			case "next": t.skipToNext(); break;
++			case "previous": t.skipToPrevious(); break;
++			case "seek": t.seekTo(Long.parseLong(arg)); break;
++			// volume <0..1>: scales every track. Only 1 leaves the samples unchanged.
++			case "volume": AudioTrack.master = Math.min(1f, Math.max(0f, Float.parseFloat(arg))); break;
++			case "uri": t.playFromUri(android.net.Uri.parse(arg), null); break;
++			case "prepare-uri": t.prepareFromUri(android.net.Uri.parse(arg), null); break;
++			case "id": t.playFromMediaId(arg, null); break;
++			case "custom": t.sendCustomAction(arg, null); break;
++			case "skip": t.skipToQueueItem(Long.parseLong(arg)); break;
++			case "list":
++			case "add": {
++				String[] p = arg.split(" ", 2);
++				b.putParcelable(PLAYBACK + "command.ARGUMENT_PLAYBACK_QUEUE_ITEM_PROVIDER", provider(session, p[1].split(","), name.equals("list") ? Integer.parseInt(p[0]) : 0));
++				// Clear and replace (5); after the playing song (3) or at the end (2).
++				b.putInt(PLAYBACK + "command.ARGUMENT_PLAYBACK_QUEUE_INSERTION_TYPE", name.equals("list") ? 5 : p[0].equals("next") ? 3 : p[0].equals("end") ? 2 : Integer.parseInt(p[0]));
++				c.sendCommand(PLAYBACK + "command.ADD_QUEUE_ITEMS", b, null);
++				break;
++			}
++			case "remove":
++				b.putLong(PLAYBACK + "command.ARGUMENT_PLAYBACK_QUEUE_ID", Long.parseLong(arg));
++				c.sendCommand(PLAYBACK + "command.REMOVE_QUEUE_ITEM", b, null);
++				break;
++			case "move": {
++				String[] p = arg.split(" ");
++				b.putLong(PLAYBACK + "command.ARGUMENT_PLAYBACK_QUEUE_ID", Long.parseLong(p[0]));
++				b.putLong(PLAYBACK + "command.ARGUMENT_PLAYBACK_QUEUE_ID_TARGET", Long.parseLong(p[1]));
++				b.putInt(PLAYBACK + "command.ARGUMENT_PLAYBACK_QUEUE_MOVE_TARGET_TYPE", Integer.parseInt(p[2]));
++				c.sendCommand(PLAYBACK + "command.MOVE_QUEUE_ITEM", b, null);
++				break;
++			}
++			case "shuffle":
++				b.putInt("android.support.v4.media.session.action.ARGUMENT_SHUFFLE_MODE", Integer.parseInt(arg));
++				t.sendCustomAction("android.support.v4.media.session.action.SET_SHUFFLE_MODE", b);
++				break;
++			case "repeat":
++				b.putInt("android.support.v4.media.session.action.ARGUMENT_REPEAT_MODE", Integer.parseInt(arg));
++				t.sendCustomAction("android.support.v4.media.session.action.SET_REPEAT_MODE", b);
++				break;
++			case "autoplay":
++				b.putBoolean(PLAYBACK + "action.ACTION_ENABLE_CONTINUOUS_PLAYBACK_ARG_ENABLED", Boolean.parseBoolean(arg));
++				t.sendCustomAction(PLAYBACK + "action.ACTION_ENABLE_CONTINUOUS_PLAYBACK", b);
++				break;
++			default: return "{\"error\":\"unknown command\"}";
++		}
++		return state(c);
++	}
++
++	/* Apple's own queue description, built with the app's classes. */
++	private static android.os.Parcelable provider(MediaSession session, String[] ids, int start) throws Exception {
++		Class<?> builder = session.callbackClassLoader().loadClass(PLAYBACK + "queue.StorePlaybackQueueItemProvider$Builder");
++		Object b = builder.getConstructor(String[].class).newInstance((Object)ids);
++		builder.getMethod("startItemIndex", int.class).invoke(b, start);
++		return (android.os.Parcelable)builder.getMethod("build").invoke(b);
++	}
++
++	private static String queue(MediaController c) {
++		StringBuilder json = new StringBuilder("{\"queue\":[");
++		List<MediaSession.QueueItem> items = c.getQueue();
++		if (items != null)
++			for (int i = 0; i < items.size(); i++) {
++				MediaSession.QueueItem item = items.get(i);
++				json.append(i > 0 ? "," : "").append("{\"queueId\":").append(item.getQueueId())
++				    .append(",\"id\":").append(quote(String.valueOf(item.getDescription().getMediaId())))
++				    .append(",\"title\":").append(quote(String.valueOf(item.getDescription().getTitle()))).append("}");
++			}
++		return json.append("]}").toString();
++	}
++
++	private static String state(MediaController c) {
++		PlaybackState state = c.getPlaybackState();
++		MediaMetadata meta = c.getMetadata();
++		StringBuilder json = new StringBuilder("{");
++		if (state != null) {
++			long position = state.getPosition(), updated = state.getLastPositionUpdateTime();
++			if (state.getState() == PlaybackState.STATE_PLAYING && updated > 0)
++				position += (long)((SystemClock.elapsedRealtime() - updated) * state.getPlaybackSpeed());
++			json.append("\"state\":").append(state.getState()).append(",\"position\":").append(position)
++			    .append(",\"item\":").append(state.getActiveQueueItemId());
++			if (state.getErrorMessage() != null)
++				json.append(",\"error\":").append(quote(state.getErrorMessage().toString()));
++		}
++		if (meta != null) {
++			String[][] keys = {{"title", MediaMetadata.METADATA_KEY_TITLE}, {"artist", MediaMetadata.METADATA_KEY_ARTIST}, {"album", MediaMetadata.METADATA_KEY_ALBUM}, {"id", MediaMetadata.METADATA_KEY_MEDIA_ID}};
++			for (String[] key : keys) {
++				String value = meta.getString(key[1]);
++				if (value != null)
++					json.append(json.length() > 1 ? "," : "").append(quote(key[0])).append(":").append(quote(value));
++			}
++			json.append(json.length() > 1 ? "," : "").append("\"duration\":").append(meta.getLong(MediaMetadata.METADATA_KEY_DURATION));
++		}
++		// ALSA runs at the rate of the newest track, which is the playing song's own rate.
++		if (AudioTrack.openRate > 0)
++			json.append(json.length() > 1 ? "," : "").append("\"mixerRate\":").append(AudioTrack.openRate)
++			    .append(",\"songRate\":").append(AudioTrack.openRate).append(",\"rateItem\":").append(state == null ? -1 : state.getActiveQueueItemId());
++		return json.append("}").toString();
++	}
++
++	private static String quote(String text) {
++		StringBuilder out = new StringBuilder("\"");
++		for (char ch : text.toCharArray()) {
++			if (ch == '"' || ch == '\\')
++				out.append('\\').append(ch);
++			else if (ch < 0x20)
++				out.append(String.format("\\u%04x", (int)ch));
++			else
++				out.append(ch);
++		}
++		return out.append('"').toString();
++	}
++}
 diff --git a/src/api-impl/android/media/session/PlaybackState.java b/src/api-impl/android/media/session/PlaybackState.java
-index 804a295..eb81cf4 100644
+index ec758496..eb81cf48 100644
 --- a/src/api-impl/android/media/session/PlaybackState.java
 +++ b/src/api-impl/android/media/session/PlaybackState.java
-@@ -1,113 +1,312 @@
+@@ -1,67 +1,312 @@
  package android.media.session;
  
  import android.os.Bundle;
@@ -2029,22 +2485,22 @@ index 804a295..eb81cf4 100644
  		public Builder setActiveQueueItemId(long activeQueueItemId) {
 -			state.activeQueueItemId = activeQueueItemId;
 +			this.activeQueueItemId = activeQueueItemId;
-+			return this;
-+		}
-+
-+		public Builder addCustomAction(CustomAction action) {
-+			if (action == null)
-+				throw new IllegalArgumentException("You may not add a null CustomAction to PlaybackState.");
-+			customActions.add(action);
  			return this;
  		}
  
 -		public Builder addCustomAction(CustomAction action) { return this; }
-+		public Builder addCustomAction(String action, String name, int icon) {
-+			return addCustomAction(new CustomAction.Builder(action, name, icon).build());
++		public Builder addCustomAction(CustomAction action) {
++			if (action == null)
++				throw new IllegalArgumentException("You may not add a null CustomAction to PlaybackState.");
++			customActions.add(action);
++			return this;
 +		}
  
 -		public Builder setExtras(Bundle bundle) { return this; }
++		public Builder addCustomAction(String action, String name, int icon) {
++			return addCustomAction(new CustomAction.Builder(action, name, icon).build());
++		}
++
 +		public Builder setExtras(Bundle extras) {
 +			this.extras = extras;
 +			return this;
@@ -2064,41 +2520,28 @@ index 804a295..eb81cf4 100644
 +			s.extras = extras;
 +			s.customActions = new ArrayList<>(customActions);
 +			return s;
- 		}
- 	}
- 
--	public static class CustomAction {
++		}
++	}
++
 +	public static final class CustomAction implements Parcelable {
 +		private final String action;
 +		private final CharSequence name;
 +		private final int icon;
 +		private final Bundle extras;
- 
--		public static class Builder {
--			public Builder(String action, CharSequence label, int icon) {}
++
 +		private CustomAction(String action, CharSequence name, int icon, Bundle extras) {
 +			this.action = action;
 +			this.name = name;
 +			this.icon = icon;
 +			this.extras = extras;
 +		}
- 
--			public Builder setExtras(Bundle extras) { return this; }
++
 +		public static final class Builder {
 +			private final String action;
 +			private final CharSequence name;
 +			private final int icon;
 +			private Bundle extras;
- 
--			public CustomAction build() { return new CustomAction(); }
--		}
--	
--	// Generated by Peel genstubs.py
--		public java.lang.String getAction() {
--			return null;
--		}
--		public android.os.Bundle getExtras() {
--			return null;
++
 +			public Builder(String action, CharSequence name, int icon) {
 +				if (TextUtils.isEmpty(action))
 +					throw new IllegalArgumentException("You must specify an action to build a CustomAction.");
@@ -2119,9 +2562,7 @@ index 804a295..eb81cf4 100644
 +			public CustomAction build() {
 +				return new CustomAction(action, name, icon, extras);
 +			}
- 		}
--		public int getIcon() {
--			return 0;
++		}
 +
 +		public String getAction() { return action; }
 +		public CharSequence getName() { return name; }
@@ -2137,9 +2578,7 @@ index 804a295..eb81cf4 100644
 +			TextUtils.writeToParcel(name, dest, flags);
 +			dest.writeInt(icon);
 +			dest.writeBundle(extras);
- 		}
--		public java.lang.CharSequence getName() {
--			return null;
++		}
 +
 +		public static final Parcelable.Creator<CustomAction> CREATOR = new Parcelable.Creator<CustomAction>() {
 +			public CustomAction createFromParcel(Parcel p) {
@@ -2157,27 +2596,7 @@ index 804a295..eb81cf4 100644
  		}
  	}
  
--// Generated by Peel genstubs.py
--	public long getActions() {
--		return 0;
--	}
--	public long getActiveQueueItemId() {
--		return 0;
--	}
--	public long getBufferedPosition() {
--		return 0;
--	}
--	public java.util.List getCustomActions() {
--		return new java.util.ArrayList();
--	}
--	public java.lang.CharSequence getErrorMessage() {
--		return null;
--	}
--	public android.os.Bundle getExtras() {
--		return null;
--	}
--	public long getLastPositionUpdateTime() {
--		return 0;
+-	public static class CustomAction {
 +	/* ATL Parcel.readBundle() declares ReflectiveOperationException */
 +	static Bundle readBundle(Parcel p) {
 +		try {
@@ -2185,9 +2604,7 @@ index 804a295..eb81cf4 100644
 +		} catch (ReflectiveOperationException e) {
 +			throw new android.os.BadParcelableException(e);
 +		}
- 	}
--	public float getPlaybackSpeed() {
--		return 0;
++	}
 +
 +	public int getState() { return state; }
 +	public long getPosition() { return position; }
@@ -2213,13 +2630,14 @@ index 804a295..eb81cf4 100644
 +				return true;
 +		}
 +		return false;
- 	}
--	public long getPosition() {
--		return 0;
-+
++	}
+ 
+-		public static class Builder {
+-			public Builder(String action, CharSequence label, int icon) {}
 +	@Override
 +	public int describeContents() { return 0; }
-+
+ 
+-			public Builder setExtras(Bundle extras) { return this; }
 +	@Override
 +	public void writeToParcel(Parcel dest, int flags) {
 +		dest.writeInt(state);
@@ -2234,10 +2652,9 @@ index 804a295..eb81cf4 100644
 +		dest.writeLong(activeQueueItemId);
 +		TextUtils.writeToParcel(errorMessage, dest, flags);
 +		dest.writeBundle(extras);
- 	}
--	public int getState() {
--		return 0;
-+
++	}
+ 
+-			public CustomAction build() { return new CustomAction(); }
 +	public static final Parcelable.Creator<PlaybackState> CREATOR = new Parcelable.Creator<PlaybackState>() {
 +		public PlaybackState createFromParcel(Parcel p) {
 +			PlaybackState s = new PlaybackState();
@@ -2254,7 +2671,7 @@ index 804a295..eb81cf4 100644
 +			s.errorMessage = TextUtils.CHAR_SEQUENCE_CREATOR.createFromParcel(p);
 +			s.extras = readBundle(p);
 +			return s;
-+		}
+ 		}
 +
 +		public PlaybackState[] newArray(int size) {
 +			return new PlaybackState[size];
@@ -2269,44 +2686,11 @@ index 804a295..eb81cf4 100644
 +		       + ", error=" + errorMessage + "}";
  	}
  }
-diff --git a/src/api-impl/android/os/Parcel.java b/src/api-impl/android/os/Parcel.java
-index 7dbc5c6..4b67d7c 100644
---- a/src/api-impl/android/os/Parcel.java
-+++ b/src/api-impl/android/os/Parcel.java
-@@ -399,7 +399,14 @@ public class Parcel {
- 	}
- 
- 	public Bundle readBundle() throws ReflectiveOperationException {
--		return readBundle(getClass().getClassLoader());
-+		/* Bundles can hold app classes (e.g. androidx RatingCompat); the app loader also finds framework classes. */
-+		ClassLoader loader = getClass().getClassLoader();
-+		try {
-+			ClassLoader app = android.atl.ATLLoadedApp.getPrimaryApplication().class_loader;
-+			if (app != null)
-+				loader = app;
-+		} catch (Exception e) {}
-+		return readBundle(loader);
- 	}
- 
- 	public void writeInterfaceToken(String value) {
-@@ -423,8 +430,12 @@ public class Parcel {
- 		String className = readString();
- 		if (className == null)
- 			return null;
-+		if (loader == null)
-+			loader = getClass().getClassLoader();
- 		try {
- 			Parcelable.Creator<?> creator = (Parcelable.Creator<?>)loader.loadClass(className).getField("CREATOR").get(null);
-+			if (creator == null)
-+				throw new BadParcelableException("Parcelable " + className + " has a null CREATOR");
- 			return (Parcelable)creator.createFromParcel(this);
- 		} catch (ReflectiveOperationException | IllegalArgumentException e) {
- 			throw new BadParcelableException(e);
 diff --git a/src/api-impl/android/service/media/MediaBrowserService.java b/src/api-impl/android/service/media/MediaBrowserService.java
-index 1527b20..fbcf072 100644
+index e386513f..fbcf0723 100644
 --- a/src/api-impl/android/service/media/MediaBrowserService.java
 +++ b/src/api-impl/android/service/media/MediaBrowserService.java
-@@ -2,37 +2,110 @@ package android.service.media;
+@@ -2,18 +2,110 @@ package android.service.media;
  
  import android.app.Service;
  import android.content.Intent;
@@ -2347,8 +2731,9 @@ index 1527b20..fbcf072 100644
 +
 +	public BrowserRoot onGetRoot(String clientPackageName, int clientUid, Bundle rootHints) {
 +		return null;
-+	}
-+
+ 	}
+ 
+-	public void setSessionToken(MediaSession.Token token) {}
 +	public void onLoadChildren(String parentId, Result<List<MediaBrowser.MediaItem>> result) {
 +		result.sendResult(null);
 +	}
@@ -2359,9 +2744,8 @@ index 1527b20..fbcf072 100644
 +
 +	public void onLoadItem(String itemId, Result<MediaBrowser.MediaItem> result) {
 +		result.sendResult(null);
- 	}
- 
--	public void setSessionToken(MediaSession.Token token) {}
++	}
++
 +	public void setSessionToken(MediaSession.Token token) {
 +		if (token == null)
 +			throw new IllegalArgumentException("Session token may not be null");
@@ -2375,17 +2759,14 @@ index 1527b20..fbcf072 100644
 +	}
  
  	public void notifyChildrenChanged(String parentId) {}
- 
--// Generated by Peel genstubs.py
++
 +	public void notifyChildrenChanged(String parentId, Bundle options) {}
 +
 +	public final Bundle getBrowserRootHints() {
 +		return null;
 +	}
 +
- 	public static class BrowserRoot {
--		public BrowserRoot() {
--			super();
++	public static class BrowserRoot {
 +		public static final String EXTRA_RECENT = "android.service.media.extra.RECENT";
 +		public static final String EXTRA_OFFLINE = "android.service.media.extra.OFFLINE";
 +		public static final String EXTRA_SUGGESTED = "android.service.media.extra.SUGGESTED";
@@ -2398,21 +2779,15 @@ index 1527b20..fbcf072 100644
 +				throw new IllegalArgumentException("The root id in BrowserRoot cannot be null");
 +			this.rootId = rootId;
 +			this.extras = extras;
- 		}
--		public BrowserRoot(java.lang.String a0, android.os.Bundle a1) {
--			super();
++		}
 +
 +		public String getRootId() {
 +			return rootId;
- 		}
--	}
--	public class Result {
--		public Result() {
--			super();
++		}
 +
 +		public Bundle getExtras() {
 +			return extras;
- 		}
++		}
 +	}
 +
 +	public class Result<T> {
@@ -2421,160 +2796,32 @@ index 1527b20..fbcf072 100644
 +
 +		public Result() {}
 +
- 		public void detach() {
++		public void detach() {
 +			detached = true;
- 		}
--		public void sendResult(java.lang.Object a0) {
++		}
 +
 +		public void sendResult(T result) {
 +			sent = true;
- 		}
- 	}
- }
-diff --git a/src/api-impl/android/text/TextUtils.java b/src/api-impl/android/text/TextUtils.java
-index 9bed988..092de7f 100644
---- a/src/api-impl/android/text/TextUtils.java
-+++ b/src/api-impl/android/text/TextUtils.java
-@@ -455,8 +455,22 @@ public class TextUtils {
- 	}
- 
- // Generated by Peel genstubs.py
--	public static android.os.Parcelable.Creator CHAR_SEQUENCE_CREATOR;
--	public static void writeToParcel(java.lang.CharSequence a0, android.os.Parcel a1, int a2) {
-+	/* Spans are dropped: ATL parcels stay in-process and only carry the text. */
-+	public static final android.os.Parcelable.Creator<CharSequence> CHAR_SEQUENCE_CREATOR = new android.os.Parcelable.Creator<CharSequence>() {
-+		@Override
-+		public CharSequence createFromParcel(android.os.Parcel p) {
-+			return p.readInt() == 0 ? null : p.readString();
 +		}
-+
-+		@Override
-+		public CharSequence[] newArray(int size) {
-+			return new CharSequence[size];
-+		}
-+	};
-+	public static void writeToParcel(java.lang.CharSequence cs, android.os.Parcel p, int flags) {
-+		p.writeInt(cs == null ? 0 : 1);
-+		if (cs != null)
-+			p.writeString(cs.toString());
- 	}
- 	public static java.lang.CharSequence expandTemplate(java.lang.CharSequence a0, java.lang.CharSequence[] a1) {
- 		return null;
-diff --git a/src/api-impl/android/util/Range.java b/src/api-impl/android/util/Range.java
-index e403118..00fe02c 100644
---- a/src/api-impl/android/util/Range.java
-+++ b/src/api-impl/android/util/Range.java
-@@ -1,23 +1,96 @@
--// Generated by Peel genstubs.py: default-valued stubs, no behaviour.
- package android.util;
- 
--public class Range {
--	public Range() {
--		super();
-+/** Immutable range of comparable values, inclusive on both ends (as in AOSP). */
-+public final class Range<T extends Comparable<? super T>> {
-+	private final T lower;
-+	private final T upper;
-+
-+	public Range(T lower, T upper) {
-+		if (lower == null || upper == null)
-+			throw new NullPointerException("lower and upper must not be null");
-+		if (lower.compareTo(upper) > 0)
-+			throw new IllegalArgumentException("lower must be less than or equal to upper");
-+		this.lower = lower;
-+		this.upper = upper;
 +	}
-+
-+	public static <T extends Comparable<? super T>> Range<T> create(T lower, T upper) {
-+		return new Range<T>(lower, upper);
-+	}
-+
-+	public T getLower() {
-+		return lower;
-+	}
-+
-+	public T getUpper() {
-+		return upper;
-+	}
-+
-+	public boolean contains(T value) {
-+		if (value == null)
-+			throw new NullPointerException("value must not be null");
-+		return value.compareTo(lower) >= 0 && value.compareTo(upper) <= 0;
-+	}
-+
-+	public boolean contains(Range<T> range) {
-+		if (range == null)
-+			throw new NullPointerException("range must not be null");
-+		return range.lower.compareTo(lower) >= 0 && range.upper.compareTo(upper) <= 0;
-+	}
-+
-+	public T clamp(T value) {
-+		if (value == null)
-+			throw new NullPointerException("value must not be null");
-+		if (value.compareTo(lower) < 0)
-+			return lower;
-+		if (value.compareTo(upper) > 0)
-+			return upper;
-+		return value;
-+	}
-+
-+	public Range<T> intersect(Range<T> range) {
-+		if (range == null)
-+			throw new NullPointerException("range must not be null");
-+		return intersect(range.lower, range.upper);
-+	}
-+
-+	public Range<T> intersect(T lower, T upper) {
-+		T l = lower.compareTo(this.lower) > 0 ? lower : this.lower;
-+		T u = upper.compareTo(this.upper) < 0 ? upper : this.upper;
-+		return create(l, u);
-+	}
-+
-+	public Range<T> extend(Range<T> range) {
-+		return extend(range.lower, range.upper);
- 	}
--	public Range(java.lang.Comparable a0, java.lang.Comparable a1) {
--		super();
-+
-+	public Range<T> extend(T lower, T upper) {
-+		T l = lower.compareTo(this.lower) < 0 ? lower : this.lower;
-+		T u = upper.compareTo(this.upper) > 0 ? upper : this.upper;
-+		return create(l, u);
- 	}
--	public boolean contains(java.lang.Comparable a0) {
--		return false;
-+
-+	public Range<T> extend(T value) {
-+		return extend(value, value);
- 	}
--	public java.lang.Comparable getLower() {
--		return null;
-+
-+	@Override
-+	public boolean equals(Object obj) {
-+		if (this == obj)
-+			return true;
-+		if (!(obj instanceof Range))
-+			return false;
-+		Range<?> other = (Range<?>)obj;
-+		return lower.equals(other.lower) && upper.equals(other.upper);
- 	}
--	public java.lang.Comparable getUpper() {
--		return null;
-+
-+	@Override
-+	public int hashCode() {
-+		return 31 * lower.hashCode() + upper.hashCode();
- 	}
--	public static android.util.Range create(java.lang.Comparable a0, java.lang.Comparable a1) {
--		return new android.util.Range();
-+
-+	@Override
-+	public String toString() {
-+		return "[" + lower + ", " + upper + "]";
- 	}
  }
--- 
-2.56.1
-
+diff --git a/src/api-impl/meson.build b/src/api-impl/meson.build
+index be637b83..9ab85363 100644
+--- a/src/api-impl/meson.build
++++ b/src/api-impl/meson.build
+@@ -366,6 +366,7 @@ srcs = [
+ 	'android/media/MediaPlayer.java',
+ 	'android/media/MediaRecorder.java',
+ 	'android/media/MediaRouter.java',
++	'android/media/RemoteControlClient.java',
+ 	'android/media/MediaScannerConnection.java',
+ 	'android/media/Ringtone.java',
+ 	'android/media/RingtoneManager.java',
+@@ -378,6 +379,7 @@ srcs = [
+ 	'android/media/session/MediaController.java',
+ 	'android/media/session/MediaSession.java',
+ 	'android/media/session/MediaSessionManager.java',
++	'android/media/session/PeelControl.java',
+ 	'android/media/session/PlaybackState.java',
+ 	'android/media/tv/TvInputManager.java',
+ 	'android/net/ConnectivityManager.java',

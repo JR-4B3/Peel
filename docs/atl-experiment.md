@@ -19,31 +19,20 @@ Replace Peel's Waydroid container (~796 MB EROFS image, ~1.6 GB RAM while playin
 
 | Repo | Patch | Status |
 | --- | --- | --- |
-| `bionic_translation` | `libc-chk.c: implement __strlcpy_chk and __memchr_chk` (`libc/libc-chk.c` + `tests/expected_to_pass/{common,glibc_all_common}.txt`) | Open: [bionic_translation!30](https://gitlab.com/android_translation_layer/bionic_translation/-/merge_requests/30) (signed off by Opus 5.5 High & Sol 6.2 XHigh) |
+| `bionic_translation` | `libc-chk.c: implement __strlcpy_chk and __memchr_chk` (`libc/libc-chk.c` + `tests/expected_to_pass/{common,glibc_all_common}.txt`) | Open: [bionic_translation!30](https://gitlab.com/android_translation_layer/bionic_translation/-/merge_requests/30) |
 | `bionic_translation` | `__register_atfork` | Already open upstream in [bionic_translation!21](https://gitlab.com/android_translation_layer/bionic_translation/-/merge_requests/21) (do not duplicate) |
-| `android_translation_layer` | `Settings.Secure: return a persistent random android_id` (`Settings.java`, `RandomAccessFile` + `FileLock`, interrupt-safe) | Open: [android_translation_layer!367](https://gitlab.com/android_translation_layer/android_translation_layer/-/merge_requests/367) (signed off by Opus 5.5 High & Sol 6.2 XHigh) |
+| `android_translation_layer` | `Settings.Secure: return a persistent random android_id` (`Settings.java`, `RandomAccessFile` + `FileLock`, interrupt-safe) | Closed: [android_translation_layer!367](https://gitlab.com/android_translation_layer/android_translation_layer/-/merge_requests/367). The maintainer wants a uniquely identifying ID to be opt-in through an environment variable. It stays a local patch. |
 
-## Status (2026-12-03)
+## Status (2026-12-05)
 
-A matching ATL `master` build (native library and `api-impl.jar` from the same tree) with the patches in [atl/](../atl/README.md) runs Apple Music `5.1.0-beta` on an x86_64 Wayland desktop:
+A matching ATL `master` build (native library and `api-impl.jar` from the same tree) with the patches in [atl/](../atl/README.md) runs Apple Music `5.1.0-beta` on an x86_64 Linux desktop:
 
 - Sign-in works and persists.
-- Library and album pages open. Pressing Play on an album plays audio through PipeWire. Pause, resume and next track work.
-- Hi-Res Lossless is bit-perfect at 44.1, 48, 96 and 192 kHz, and a USB audio interface follows each song's rate (see below).
-- Settings no longer crash, and text no longer turns into blocks.
-- Dark mode, the mini player and the full player render (patch 0015). Small layout errors remain, such as slightly misaligned buttons.
-- The cast button opens its dialog instead of aborting the app. Back closes a dialog, then collapses the full player, and on the first screen it leaves the app running (patch 0016).
-- Views no longer leak (patches 0013 and 0017). In a stress run of six rounds, each opening four albums and switching tabs 40 times, the number of live views stayed at 1,699 after every round. It used to grow by about 3,000 per round until the app aborted in round 5.
-- The Java heap needs 512 MB (`-X -Xmx512m`), because ExoPlayer buffers about 190 MB of a 192 kHz song.
-- Patch 0018 removes the temporary message queue and bitmap recycle diagnostics. The playback, view inspection and heap commands still use `ATL_MEDIA_CMD_FILE`.
-
-A code review on 2026-12-04 found races and leaks in the audio, TLS, dialog and media control code. Patches 0019 to 0023, `art_standalone` 0003 and the updated `bionic_translation` 0005 fix them. Tested after the fixes:
-
-- All four test songs stay bit-perfect, with one ALSA stream each.
-- Six seeks in a row during the 192 kHz song open six new tracks and close the old ones, with no write errors.
-- Pause and resume work from the debug commands and from `playerctl`. Over MPRIS, play-pause, previous, relative and absolute seeks work, and the metadata has title, artist, album, length and cover. A relative seek after 8 seconds of pause moves 5 seconds, not 13.
-- Back closes the cast dialog, twice in a row, and the dialog opens again each time.
-- The six-round stress run still holds the live views at about 1,700 after each round.
+- Hi-Res Lossless is bit-perfect at 44.1, 48, 96 and 192 kHz, and the output device follows each song's rate (see below).
+- It runs headless on a Weston `--backend=headless` socket, and Peel drives it through `PeelControl` with the same line protocol as Waydroid's `Control.java`. Every command `src/hires.ts` sends works.
+- Memory stays flat over three hours of playback. The process uses about 560 to 720 MB, depending on the song's rate: ExoPlayer buffers about 190 MB of a 192 kHz song in the Java heap. The Java heap needs 512 MB (`-X -Xmx512m`).
+- A wolfssljni leak (`art_standalone` 0004) cost about 100 MB an hour of playback and 1.2 MB per seek. It is fixed.
+- The UI patches from the windowed experiment (themes, dialogs, view state) were dropped, since Peel runs the app headless.
 
 ## Hi-res plan
 

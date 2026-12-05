@@ -1,0 +1,1092 @@
+From 3c6152626965c89878714e140f07a3d92bd12ceb Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Sat, 5 Dec 2026 13:40:38 +0100
+Subject: [PATCH 3/7] framework: let Apple Music start, sign in and stay online
+
+- PackageManager grants normal install-time permissions.
+- ConnectivityManager reports a validated foreground network from GLib's
+  network monitor, which is warmed up before the first activity asks.
+  unregisterNetworkCallback() works: each registration has its own signal
+  handler, events go through the handler the app passed, nothing arrives
+  after unregister, and onAvailable and onLost fire only on a change.
+  ExoPlayer registers and unregisters as playback starts and stops.
+- RemoteCallbackList and Parcel hold and parcel what Apple Music passes.
+- WindowInsets stubs return Insets.NONE instead of null.
+- startActivityForResult() answers androidx.credentials' HiddenActivity
+  when only the fake Play Services exist.
+- ViewTreeObserver no longer exits when a widget has no frame clock yet.
+  activity_close clears exceptions from onDestroy callbacks. XmlBlock
+  implements nativeGetText.
+- TextUtils gains CHAR_SEQUENCE_CREATOR and writeToParcel, util.Range is
+  implemented, and Parcel.readBundle() uses the app class loader.
+---
+ src/api-impl-jni/app/android_app_Activity.c   | 11 ++-
+ .../content/android_content_Context.c         |  3 +
+ .../content/android_content_res_XmlBlock.c    | 10 ++
+ .../android_net_ConnectivityManager.h         | 16 ++-
+ .../net/android_net_ConnectivityManager.c     | 86 +++++++++++++---
+ .../views/android_view_ViewTreeObserver.c     | 26 +++--
+ src/api-impl/android/app/Activity.java        | 57 +++++++++++
+ src/api-impl/android/app/ContextImpl.java     | 23 +++++
+ src/api-impl/android/app/Dialog.java          | 37 +++++++
+ src/api-impl/android/app/UiModeManager.java   |  4 +
+ .../android/content/pm/PackageManager.java    | 25 +++++
+ .../android/content/res/Resources.java        | 11 +++
+ .../android/net/ConnectivityManager.java      | 98 ++++++++++++++++++-
+ src/api-impl/android/net/NetworkInfo.java     | 24 ++++-
+ src/api-impl/android/os/Parcel.java           | 13 ++-
+ .../android/os/RemoteCallbackList.java        | 94 +++++++++++++++++-
+ src/api-impl/android/text/Html.java           |  5 +
+ src/api-impl/android/text/TextUtils.java      | 22 +++++
+ src/api-impl/android/util/Range.java          | 96 ++++++++++++++++++
+ src/api-impl/android/view/WindowInsets.java   |  8 ++
+ .../android/view/WindowInsetsAnimation.java   | 32 ++++++
+ src/api-impl/android/widget/PopupWindow.java  | 15 +++
+ 22 files changed, 679 insertions(+), 37 deletions(-)
+ create mode 100644 src/api-impl/android/util/Range.java
+
+diff --git a/src/api-impl-jni/app/android_app_Activity.c b/src/api-impl-jni/app/android_app_Activity.c
+index d2aa5d04..5456d901 100644
+--- a/src/api-impl-jni/app/android_app_Activity.c
++++ b/src/api-impl-jni/app/android_app_Activity.c
+@@ -35,14 +35,21 @@ static void activity_close(JNIEnv *env, jobject activity)
+ 	GtkStack *stack = GTK_STACK(gtk_window_get_child(window));
+ 	gtk_stack_remove(stack, decor_view);
+ 
++	/* ART's ExceptionDescribe leaves the exception pending. Clear it, so an exception thrown by
++	 * onDestroy doesn't reach the main loop and abort the next JNI call. AOSP would crash the app
++	 * here too, but ATL can't offer everything an app expects (e.g. Google Cast) and should survive. */
+ 	J__Activity__dispatchActivityPreDestroyed(env, activity);
+-	if ((*env)->ExceptionCheck(env))
++	if ((*env)->ExceptionCheck(env)) {
+ 		(*env)->ExceptionDescribe(env);
++		(*env)->ExceptionClear(env);
++	}
+ 
+ 	/* -- run the activity's onDestroy -- */
+ 	J__Activity__onDestroy(env, activity);
+-	if ((*env)->ExceptionCheck(env))
++	if ((*env)->ExceptionCheck(env)) {
+ 		(*env)->ExceptionDescribe(env);
++		(*env)->ExceptionClear(env);
++	}
+ }
+ 
+ static void activity_unfocus(JNIEnv *env, jobject activity)
+diff --git a/src/api-impl-jni/content/android_content_Context.c b/src/api-impl-jni/content/android_content_Context.c
+index 8fa402c4..3df84c7c 100644
+--- a/src/api-impl-jni/content/android_content_Context.c
++++ b/src/api-impl-jni/content/android_content_Context.c
+@@ -60,6 +60,9 @@ static XdpSettings *xdp_settings = NULL;
+ 
+ JNIEXPORT void JNICALL Java_android_content_Context_native_1updateConfig(JNIEnv *env, jclass this, jobject config)
+ {
++	/* Warm up GNetworkMonitor early so async backends (e.g. GNetworkMonitorSystemd)
++	 * finish initialising on the main loop before the first Activity queries connectivity. */
++	(void)g_network_monitor_get_default();
+ 	GdkDisplay *display = gdk_display_get_default();
+ 	GdkMonitor *monitor = g_list_model_get_item(gdk_display_get_monitors(display), 0);
+ 	monitor_changed_cb(NULL, monitor, config);
+diff --git a/src/api-impl-jni/content/android_content_res_XmlBlock.c b/src/api-impl-jni/content/android_content_res_XmlBlock.c
+index 32793866..cf1dc9ed 100644
+--- a/src/api-impl-jni/content/android_content_res_XmlBlock.c
++++ b/src/api-impl-jni/content/android_content_res_XmlBlock.c
+@@ -65,6 +65,16 @@ JNIEXPORT jstring JNICALL Java_android_content_res_XmlBlock_nativeGetName(JNIEnv
+ 	return Java_android_content_res_XmlBlock_nativeGetPooledString(env, this, parser_ptr, idx);
+ }
+ 
++/* The androidfw C API has no getTextID wrapper. struct ResXMLParser is the C++ android::ResXMLParser,
++ * so call the exported member function directly (Itanium C++ ABI: "this" is the first argument). */
++int32_t _ZNK7android12ResXMLParser9getTextIDEv(const struct ResXMLParser *parser);
++
++JNIEXPORT jint JNICALL Java_android_content_res_XmlBlock_nativeGetText(JNIEnv *env, jclass this, jlong parser_ptr)
++{
++	struct ResXMLParser *parser = (struct ResXMLParser *)_PTR(parser_ptr);
++	return _ZNK7android12ResXMLParser9getTextIDEv(parser);
++}
++
+ JNIEXPORT jint JNICALL Java_android_content_res_XmlBlock_nativeGetAttributeCount(JNIEnv *env, jobject this, jlong parser_ptr)
+ {
+ 	struct ResXMLParser *parser = (struct ResXMLParser *)_PTR(parser_ptr);
+diff --git a/src/api-impl-jni/generated_headers/android_net_ConnectivityManager.h b/src/api-impl-jni/generated_headers/android_net_ConnectivityManager.h
+index 48905689..d07af263 100644
+--- a/src/api-impl-jni/generated_headers/android_net_ConnectivityManager.h
++++ b/src/api-impl-jni/generated_headers/android_net_ConnectivityManager.h
+@@ -9,11 +9,19 @@ extern "C" {
+ #endif
+ /*
+  * Class:     android_net_ConnectivityManager
+- * Method:    registerNetworkCallback
+- * Signature: (Landroid/net/NetworkRequest;Landroid/net/ConnectivityManager/NetworkCallback;)V
++ * Method:    nativeRegisterNetworkCallback
++ * Signature: (Landroid/net/ConnectivityManager/Registration;)J
+  */
+-JNIEXPORT void JNICALL Java_android_net_ConnectivityManager_registerNetworkCallback
+-  (JNIEnv *, jobject, jobject, jobject);
++JNIEXPORT jlong JNICALL Java_android_net_ConnectivityManager_nativeRegisterNetworkCallback
++  (JNIEnv *, jobject, jobject);
++
++/*
++ * Class:     android_net_ConnectivityManager
++ * Method:    nativeUnregisterNetworkCallback
++ * Signature: (J)V
++ */
++JNIEXPORT void JNICALL Java_android_net_ConnectivityManager_nativeUnregisterNetworkCallback
++  (JNIEnv *, jclass, jlong);
+ 
+ /*
+  * Class:     android_net_ConnectivityManager
+diff --git a/src/api-impl-jni/net/android_net_ConnectivityManager.c b/src/api-impl-jni/net/android_net_ConnectivityManager.c
+index 94d9bf67..8d5cd38c 100644
+--- a/src/api-impl-jni/net/android_net_ConnectivityManager.c
++++ b/src/api-impl-jni/net/android_net_ConnectivityManager.c
+@@ -1,33 +1,97 @@
+ #include <gio/gio.h>
++#include <stdio.h>
+ 
+ #include "../defines.h"
+ #include "../util.h"
+ 
+ #include "../generated_headers/android_net_ConnectivityManager.h"
+ 
++static gboolean has_default_route(void)
++{
++	FILE *f = fopen("/proc/net/route", "r");
++	if (!f)
++		return FALSE;
++	char line[256];
++	gboolean found = FALSE;
++	/* Skip the header. Destination and flags are hexadecimal. */
++	fgets(line, sizeof(line), f);
++	while (fgets(line, sizeof(line), f)) {
++		unsigned long dest;
++		unsigned int flags;
++		if (sscanf(line, "%*63s %lx %*s %x", &dest, &flags) == 2 &&
++				dest == 0 && (flags & 1)) {
++			found = TRUE;
++			break;
++		}
++	}
++	fclose(f);
++	return found;
++}
++
++static gboolean gnm_seen_signal = FALSE;
++
++static void on_monitor_changed_flag(GNetworkMonitor *self, gboolean avail, gpointer user_data)
++{
++	gnm_seen_signal = TRUE;
++}
++
++static GNetworkMonitor *get_monitor(void)
++{
++	static gboolean connected = FALSE;
++	GNetworkMonitor *m = g_network_monitor_get_default();
++	if (!connected && m) {
++		connected = TRUE;
++		g_signal_connect(m, "network-changed", G_CALLBACK(on_monitor_changed_flag), NULL);
++	}
++	return m;
++}
++
+ JNIEXPORT jboolean JNICALL Java_android_net_ConnectivityManager_isActiveNetworkMetered(JNIEnv *env, jobject this)
+ {
+-	return g_network_monitor_get_network_metered(g_network_monitor_get_default());
++	return g_network_monitor_get_network_metered(get_monitor());
+ }
+ 
+ JNIEXPORT jboolean JNICALL Java_android_net_ConnectivityManager_nativeGetNetworkAvailable(JNIEnv *env, jobject this)
+ {
+-	return g_network_monitor_get_network_available(g_network_monitor_get_default());
++	GNetworkMonitor *m = get_monitor();
++	if (g_network_monitor_get_network_available(m))
++		return TRUE;
++	/* Async backends like GNetworkMonitorSystemd report unavailable until their
++	 * first D-Bus/netlink tick on the main loop. Fall back to /proc/net/route
++	 * before the first network-changed signal so startup checks do not falsely
++	 * report offline. */
++	if (!gnm_seen_signal)
++		return has_default_route();
++	return FALSE;
+ }
+ 
+-static void on_network_changed(GNetworkMonitor *self, gboolean network_available, jobject callback)
++/* registration is a ConnectivityManager.Registration, which posts the event to the app's handler */
++static void on_network_changed(GNetworkMonitor *self, gboolean network_available, jobject registration)
+ {
+ 	JNIEnv *env = get_jni_env();
+-	if (network_available) {
+-		J__ConnectivityManager__NetworkCallback__onAvailable(env, callback, NULL);
+-	} else {
+-		J__ConnectivityManager__NetworkCallback__onLost(env, callback, NULL);
+-	}
+-	if ((*env)->ExceptionCheck(env))
++	jclass registration_class = (*env)->GetObjectClass(env, registration);
++	jmethodID on_changed = (*env)->GetMethodID(env, registration_class, "onNetworkChanged", "(Z)V");
++	if (on_changed)
++		(*env)->CallVoidMethod(env, registration, on_changed, network_available);
++	if ((*env)->ExceptionCheck(env)) {
+ 		(*env)->ExceptionDescribe(env);
++		(*env)->ExceptionClear(env);
++	}
++	(*env)->DeleteLocalRef(env, registration_class);
++}
++
++static void delete_registration_ref(gpointer registration, GClosure *closure)
++{
++	JNIEnv *env = get_jni_env();
++	_UNREF(registration);
++}
++
++JNIEXPORT jlong JNICALL Java_android_net_ConnectivityManager_nativeRegisterNetworkCallback(JNIEnv *env, jobject this, jobject registration)
++{
++	return g_signal_connect_data(get_monitor(), "network-changed", G_CALLBACK(on_network_changed), _REF(registration), delete_registration_ref, 0);
+ }
+ 
+-JNIEXPORT void JNICALL Java_android_net_ConnectivityManager_registerNetworkCallback(JNIEnv *env, jobject this, jobject request, jobject callback)
++JNIEXPORT void JNICALL Java_android_net_ConnectivityManager_nativeUnregisterNetworkCallback(JNIEnv *env, jclass this_class, jlong handler_id)
+ {
+-	g_signal_connect(g_network_monitor_get_default(), "network-changed", G_CALLBACK(on_network_changed), _REF(callback));
++	g_signal_handler_disconnect(get_monitor(), handler_id);
+ }
+diff --git a/src/api-impl-jni/views/android_view_ViewTreeObserver.c b/src/api-impl-jni/views/android_view_ViewTreeObserver.c
+index 199fbf45..86987641 100644
+--- a/src/api-impl-jni/views/android_view_ViewTreeObserver.c
++++ b/src/api-impl-jni/views/android_view_ViewTreeObserver.c
+@@ -40,6 +40,16 @@ JNIEXPORT void JNICALL Java_android_view_ViewTreeObserver_native_1set_1have_1glo
+ 	gulong signal_handle = _GET_LONG_FIELD(this, "onGlobalLayout_signal_handle");
+ 	GdkFrameClock *clock = gtk_widget_get_frame_clock(window);
+ 
++	/* An unrealized window (for example a closed Dialog) has no frame clock, so connecting fails
++	 * and the handle stays 0. Removing the listeners later must then be a no-op, not a fatal error. */
++	if (have_listeners == !!signal_handle)
++		return;
++	if (!clock) {
++		fprintf(stderr, "Java_android_view_ViewTreeObserver_native_1set_1have_1global_1layout_1listeners: window has no frame clock\n");
++		_SET_LONG_FIELD(this, "onGlobalLayout_signal_handle", 0);
++		return;
++	}
++
+ 	if (have_listeners && !signal_handle) {
+ 		/* GTKs own handler is always the first, so our handler gets called after all widgets have been measured and allocated */
+ 		signal_handle = g_signal_connect(G_OBJECT(clock), "layout", G_CALLBACK(on_global_layout_callback), _REF(this)); // FIXME: cleanup callback for _UNREF
+@@ -47,9 +57,6 @@ JNIEXPORT void JNICALL Java_android_view_ViewTreeObserver_native_1set_1have_1glo
+ 	} else if (!have_listeners && signal_handle) {
+ 		g_signal_handler_disconnect(G_OBJECT(clock), signal_handle);
+ 		_SET_LONG_FIELD(this, "onGlobalLayout_signal_handle", 0);
+-	} else {
+-		fprintf(stderr, "Java_android_view_ViewTreeObserver_native_1set_1have_1global_1layout_1listeners: invalid state: have_listeners: %d, signal_handle: 0x%016w64x\n", have_listeners, signal_handle);
+-		exit(1);
+ 	}
+ }
+ 
+@@ -65,6 +72,16 @@ JNIEXPORT void JNICALL Java_android_view_ViewTreeObserver_native_1set_1have_1pre
+ 	gulong signal_handle = _GET_LONG_FIELD(this, "onPreDraw_signal_handle");
+ 	GdkFrameClock *clock = gtk_widget_get_frame_clock(window);
+ 
++	/* An unrealized window (for example a closed Dialog) has no frame clock, so connecting fails
++	 * and the handle stays 0. Removing the listeners later must then be a no-op, not a fatal error. */
++	if (have_listeners == !!signal_handle)
++		return;
++	if (!clock) {
++		fprintf(stderr, "Java_android_view_ViewTreeObserver_native_1set_1have_1predraw_1listeners: window has no frame clock\n");
++		_SET_LONG_FIELD(this, "onPreDraw_signal_handle", 0);
++		return;
++	}
++
+ 	if (have_listeners && !signal_handle) {
+ 		/* Unlike AOSP, our hook gets invoked after all widgets have been drawn. */
+ 		/* Switching to ::layout would fix the timing, but we would miss frames where no layout was requested. */
+@@ -74,8 +91,5 @@ JNIEXPORT void JNICALL Java_android_view_ViewTreeObserver_native_1set_1have_1pre
+ 	} else if (!have_listeners && signal_handle) {
+ 		g_signal_handler_disconnect(G_OBJECT(clock), signal_handle);
+ 		_SET_LONG_FIELD(this, "onPreDraw_signal_handle", 0);
+-	} else {
+-		fprintf(stderr, "Java_android_view_ViewTreeObserver_native_1set_1have_1predraw_1listeners: invalid state: have_listeners: %d, signal_handle: 0x%016w64x\n", have_listeners, signal_handle);
+-		exit(1);
+ 	}
+ }
+diff --git a/src/api-impl/android/app/Activity.java b/src/api-impl/android/app/Activity.java
+index 9c7d4b8e..c4431190 100644
+--- a/src/api-impl/android/app/Activity.java
++++ b/src/api-impl/android/app/Activity.java
+@@ -312,6 +312,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, La
+ 	}
+ 
+ 	public void startActivityForResult(Intent intent, int requestCode, Bundle options) {
++		if (ContextImpl.atl_answer_credentials_hidden_activity(intent))
++			return;
+ 		Slog.i(TAG, "startActivityForResult(" + intent + ", " + requestCode + "," + options + ") called");
+ 		if (intent.getComponent() != null) {
+ 			try {
+@@ -737,4 +739,59 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, La
+ 	public void setExitSharedElementCallback(SharedElementCallback callback) {}
+ 
+ 	public void setEnterSharedElementCallback(SharedElementCallback callback) {}
++
++// Generated by Peel genstubs.py
++	public void addContentView(android.view.View a0, android.view.ViewGroup.LayoutParams a1) {
++	}
++	public boolean dispatchKeyShortcutEvent(android.view.KeyEvent a0) {
++		return false;
++	}
++	public void dump(java.lang.String a0, java.io.FileDescriptor a1, java.io.PrintWriter a2, java.lang.String[] a3) {
++	}
++	public android.window.OnBackInvokedDispatcher getOnBackInvokedDispatcher() {
++		return null;
++	}
++	public boolean isLaunchedFromBubble() {
++		return false;
++	}
++	public boolean navigateUpTo(android.content.Intent a0) {
++		return false;
++	}
++	public void onCreateContextMenu(android.view.ContextMenu a0, android.view.View a1, android.view.ContextMenu.ContextMenuInfo a2) {
++	}
++	public android.view.View onCreateView(java.lang.String a0, android.content.Context a1, android.util.AttributeSet a2) {
++		return null;
++	}
++	public boolean onKeyUp(int a0, android.view.KeyEvent a1) {
++		return false;
++	}
++	public void onMultiWindowModeChanged(boolean a0, android.content.res.Configuration a1) {
++	}
++	public void onPictureInPictureModeChanged(boolean a0, android.content.res.Configuration a1) {
++	}
++	public void onRequestPermissionsResult(int a0, java.lang.String[] a1, int[] a2) {
++	}
++	public void onTrimMemory(int a0) {
++	}
++	public void openOptionsMenu() {
++	}
++	public android.view.DragAndDropPermissions requestDragAndDropPermissions(android.view.DragEvent a0) {
++		return null;
++	}
++	public boolean shouldUpRecreateTask(android.content.Intent a0) {
++		return false;
++	}
++	public void startIntentSenderForResult(android.content.IntentSender a0, int a1, android.content.Intent a2, int a3, int a4, int a5) throws android.content.IntentSender.SendIntentException {
++	}
++	public void startIntentSenderForResult(android.content.IntentSender a0, int a1, android.content.Intent a2, int a3, int a4, int a5, android.os.Bundle a6) throws android.content.IntentSender.SendIntentException {
++	}
++	protected void onRestoreInstanceState(android.os.Bundle a0) {
++	}
++	protected void onTitleChanged(java.lang.CharSequence a0, int a1) {
++	}
++	public android.media.session.MediaController getMediaController() {
++		return null;
++	}
++	public void setMediaController(android.media.session.MediaController a0) {
++	}
+ }
+diff --git a/src/api-impl/android/app/ContextImpl.java b/src/api-impl/android/app/ContextImpl.java
+index ee1870f3..f21ca4cf 100644
+--- a/src/api-impl/android/app/ContextImpl.java
++++ b/src/api-impl/android/app/ContextImpl.java
+@@ -311,9 +311,32 @@ public final class ContextImpl extends Context {
+ 		return targetApp.startOrBindService(intent, serviceConnection) != null;
+ 	}
+ 
++	/**
++	 * androidx.credentials asks Google Play Services for saved credentials through an invisible
++	 * HiddenActivity. Our fake Play Services cannot answer, so the activity would wait forever on top
++	 * of the app. Answer the way HiddenActivity does when Play Services has no credentials.
++	 */
++	static boolean atl_answer_credentials_hidden_activity(Intent intent) {
++		if (intent.getComponent() == null || !"androidx.credentials.playservices.HiddenActivity".equals(intent.getComponent().getClassName()))
++			return false;
++		android.os.ResultReceiver receiver = (android.os.ResultReceiver)intent.getParcelableExtra("RESULT_RECEIVER");
++		if (receiver == null)
++			return false;
++		Slog.i(TAG, "no Play Services credential provider, answering " + intent.getStringExtra("TYPE") + " with no credentials");
++		Bundle bundle = new Bundle();
++		bundle.putBoolean("FAILURE_RESPONSE", true);
++		boolean create = String.valueOf(intent.getStringExtra("TYPE")).startsWith("CREATE");
++		bundle.putString("EXCEPTION_TYPE", create ? "CREATE_UNKNOWN" : "GET_NO_CREDENTIALS");
++		bundle.putString("EXCEPTION_MESSAGE", "Google Play Services is not available");
++		receiver.send(Integer.MAX_VALUE, bundle);
++		return true;
++	}
++
+ 	@Override
+ 	public void startActivity(Intent intent) {
+ 		Slog.i(TAG, "startActivity(" + intent + ") called");
++		if (atl_answer_credentials_hidden_activity(intent))
++			return;
+ 		if (intent.getAction() != null && intent.getAction().equals("android.intent.action.CHOOSER")) {
+ 			intent = (Intent)intent.getExtras().get("android.intent.extra.INTENT");
+ 		}
+diff --git a/src/api-impl/android/app/Dialog.java b/src/api-impl/android/app/Dialog.java
+index 507b9c0d..73ef94da 100644
+--- a/src/api-impl/android/app/Dialog.java
++++ b/src/api-impl/android/app/Dialog.java
+@@ -236,4 +236,41 @@ public class Dialog implements Window.Callback, DialogInterface {
+ 	public View getCurrentFocus() {
+ 		return null;
+ 	}
++
++// Generated by Peel genstubs.py
++	public void addContentView(android.view.View a0, android.view.ViewGroup.LayoutParams a1) {
++	}
++	public boolean dispatchKeyEvent(android.view.KeyEvent a0) {
++		return false;
++	}
++	public boolean dispatchTouchEvent(android.view.MotionEvent a0) {
++		return false;
++	}
++	public android.view.LayoutInflater getLayoutInflater() {
++		return null;
++	}
++	public android.window.OnBackInvokedDispatcher getOnBackInvokedDispatcher() {
++		return null;
++	}
++	public void onAttachedToWindow() {
++	}
++	public void onBackPressed() {
++	}
++	public void onDetachedFromWindow() {
++	}
++	public boolean onKeyDown(int a0, android.view.KeyEvent a1) {
++		return false;
++	}
++	public boolean onKeyUp(int a0, android.view.KeyEvent a1) {
++		return false;
++	}
++	public void onRestoreInstanceState(android.os.Bundle a0) {
++	}
++	public android.os.Bundle onSaveInstanceState() {
++		return null;
++	}
++	protected void onStart() {
++	}
++	protected void onStop() {
++	}
+ }
+diff --git a/src/api-impl/android/app/UiModeManager.java b/src/api-impl/android/app/UiModeManager.java
+index 92d565e1..f974fb51 100644
+--- a/src/api-impl/android/app/UiModeManager.java
++++ b/src/api-impl/android/app/UiModeManager.java
+@@ -12,4 +12,8 @@ public class UiModeManager {
+ 	public int getNightMode() {
+ 		return Context.sys_config.uiMode & Configuration.UI_MODE_NIGHT_MASK;
+ 	}
++
++// Generated by Peel genstubs.py
++	public static java.lang.String ACTION_ENTER_CAR_MODE;
++	public static java.lang.String ACTION_EXIT_CAR_MODE;
+ }
+diff --git a/src/api-impl/android/content/pm/PackageManager.java b/src/api-impl/android/content/pm/PackageManager.java
+index 82e54538..1c3394d9 100644
+--- a/src/api-impl/android/content/pm/PackageManager.java
++++ b/src/api-impl/android/content/pm/PackageManager.java
+@@ -1877,6 +1877,15 @@ public class PackageManager {
+ 			case "com.google.android.c2dm.permission.SEND":
+ 				return PERMISSION_GRANTED;
+ 			case "android.permission.ACCESS_NETWORK_STATE":
++			// normal (install-time) permissions, which Android grants without asking
++			case "android.permission.INTERNET":
++			case "android.permission.ACCESS_WIFI_STATE":
++			case "android.permission.WAKE_LOCK":
++			case "android.permission.FOREGROUND_SERVICE":
++			case "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK":
++			case "android.permission.RECEIVE_BOOT_COMPLETED":
++			case "android.permission.VIBRATE":
++			case "android.permission.MODIFY_AUDIO_SETTINGS":
+ 				return PERMISSION_GRANTED;
+ 			// only tell the app that it can access location if it *actually* can
+ 			// (until we find apps that refuse to launch without being lied to anyway)
+@@ -3627,4 +3636,20 @@ public class PackageManager {
+ 	public boolean canRequestPackageInstalls() {
+ 		return false;
+ 	}
++
++// Generated by Peel genstubs.py
++	public android.content.pm.InstallSourceInfo getInstallSourceInfo(java.lang.String a0) throws android.content.pm.PackageManager.NameNotFoundException {
++		return null;
++	}
++	public android.content.pm.PackageInfo getPackageInfo(java.lang.String a0, android.content.pm.PackageManager.PackageInfoFlags a1) throws android.content.pm.PackageManager.NameNotFoundException {
++		return null;
++	}
++	public static class PackageInfoFlags {
++		public PackageInfoFlags() {
++			super();
++		}
++		public static android.content.pm.PackageManager.PackageInfoFlags of(long a0) {
++			return new android.content.pm.PackageManager.PackageInfoFlags();
++		}
++	}
+ }
+diff --git a/src/api-impl/android/content/res/Resources.java b/src/api-impl/android/content/res/Resources.java
+index 0f7091fb..b07634ba 100644
+--- a/src/api-impl/android/content/res/Resources.java
++++ b/src/api-impl/android/content/res/Resources.java
+@@ -2551,4 +2551,15 @@ public class Resources {
+ 
+ 		return theme.obtainStyledAttributes(set, attrs, 0, 0);
+ 	}
++
++// Generated by Peel genstubs.py
++	public android.graphics.drawable.Drawable getDrawableForDensity(int a0, int a1, android.content.res.Resources.Theme a2) {
++		return null;
++	}
++	public float getFloat(int a0) {
++		return 0;
++	}
++	public android.graphics.Typeface getFont(int a0) throws android.content.res.Resources.NotFoundException {
++		return null;
++	}
+ }
+diff --git a/src/api-impl/android/net/ConnectivityManager.java b/src/api-impl/android/net/ConnectivityManager.java
+index dd9dd7e7..67cb261c 100644
+--- a/src/api-impl/android/net/ConnectivityManager.java
++++ b/src/api-impl/android/net/ConnectivityManager.java
+@@ -13,6 +13,10 @@ public class ConnectivityManager {
+ 
+ 		@Export
+ 		public void onLost(Network network) {}
++	
++	// Generated by Peel genstubs.py
++		public void onCapabilitiesChanged(android.net.Network a0, android.net.NetworkCapabilities a1) {
++		}
+ 	}
+ 
+ 	public NetworkInfo getNetworkInfo(int networkType) {
+@@ -23,9 +27,78 @@ public class ConnectivityManager {
+ 		return new NetworkInfo(nativeGetNetworkAvailable());
+ 	}
+ 
+-	public native void registerNetworkCallback(NetworkRequest request, NetworkCallback callback);
++	private native long nativeRegisterNetworkCallback(Registration registration);
++	private static native void nativeUnregisterNetworkCallback(long handlerId);
++
++	private static final java.util.Map<NetworkCallback, Registration> registrations = new java.util.HashMap<>();
++
++	/* One registered callback. The host only reports whether a network is available, so the
++	 * callback hears onAvailable and onLost when that changes, on its own handler and never after
++	 * unregisterNetworkCallback(). */
++	private class Registration {
++		final NetworkCallback callback;
++		final Handler handler;
++		long handlerId;
++		volatile boolean active = true;
++		boolean available; // only touched on the handler
++
++		Registration(NetworkCallback callback, Handler handler) {
++			this.callback = callback;
++			this.handler = handler != null ? handler : new Handler(android.os.Looper.getMainLooper());
++		}
++
++		/* called from native code on the GLib main thread */
++		void onNetworkChanged(final boolean nowAvailable) {
++			if (!active)
++				return;
++			handler.post(new Runnable() {
++				@Override
++				public void run() {
++					if (!active || nowAvailable == available)
++						return;
++					available = nowAvailable;
++					Network net = getActiveNetwork();
++					if (nowAvailable) {
++						callback.onAvailable(net);
++						NetworkCapabilities caps = getNetworkCapabilities(net);
++						if (caps != null)
++							callback.onCapabilitiesChanged(net, caps);
++					} else {
++						callback.onLost(net);
++					}
++				}
++			});
++		}
++	}
++
++	private void register(NetworkCallback callback, Handler handler) {
++		if (callback == null)
++			throw new IllegalArgumentException("null NetworkCallback");
++		Registration registration = new Registration(callback, handler);
++		synchronized (registrations) {
++			if (registrations.containsKey(callback))
++				return;
++			registrations.put(callback, registration);
++			registration.handlerId = nativeRegisterNetworkCallback(registration);
++		}
++		if (nativeGetNetworkAvailable())
++			registration.onNetworkChanged(true);
++	}
+ 
+-	public void unregisterNetworkCallback(NetworkCallback callback) {}
++	public void registerNetworkCallback(NetworkRequest request, NetworkCallback callback) {
++		register(callback, null);
++	}
++
++	public void unregisterNetworkCallback(NetworkCallback callback) {
++		Registration registration;
++		synchronized (registrations) {
++			registration = registrations.remove(callback);
++		}
++		if (registration == null)
++			return;
++		registration.active = false;
++		nativeUnregisterNetworkCallback(registration.handlerId);
++	}
+ 
+ 	public native boolean isActiveNetworkMetered();
+ 
+@@ -50,6 +123,12 @@ public class ConnectivityManager {
+ 
+ 		NetworkCapabilities capabilities = new NetworkCapabilities();
+ 		capabilities.addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
++		// a working host connection is what Android reports as validated, foreground and not suspended
++		capabilities.addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
++		capabilities.addCapability(NetworkCapabilities.NET_CAPABILITY_FOREGROUND);
++		capabilities.addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED);
++		capabilities.addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED);
++		capabilities.addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING);
+ 
+ 		if (!isActiveNetworkMetered())
+ 			capabilities.addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+@@ -59,11 +138,22 @@ public class ConnectivityManager {
+ 		return capabilities;
+ 	}
+ 
+-	public void registerDefaultNetworkCallback(NetworkCallback cb, Handler hdl) {}
++	public void registerDefaultNetworkCallback(NetworkCallback cb, Handler hdl) {
++		register(cb, hdl);
++	}
+ 
+-	public void registerDefaultNetworkCallback(NetworkCallback cb) {}
++	public void registerDefaultNetworkCallback(NetworkCallback cb) {
++		registerDefaultNetworkCallback(cb, null);
++	}
+ 
+ 	public ProxyInfo getDefaultProxy() { return null; }
+ 
+ 	public LinkProperties getLinkProperties(Network network) { return null; }
++
++// Generated by Peel genstubs.py
++	public int getRestrictBackgroundStatus() {
++		return 0;
++	}
++	public void requestNetwork(android.net.NetworkRequest a0, android.net.ConnectivityManager.NetworkCallback a1, android.os.Handler a2, int a3) {
++	}
+ }
+diff --git a/src/api-impl/android/net/NetworkInfo.java b/src/api-impl/android/net/NetworkInfo.java
+index 75fba76d..8816945a 100644
+--- a/src/api-impl/android/net/NetworkInfo.java
++++ b/src/api-impl/android/net/NetworkInfo.java
+@@ -10,7 +10,21 @@ public class NetworkInfo {
+ 		UNKNOWN
+ 	}
+ 
+-	public enum DetailedState {}
++	public enum DetailedState {
++		IDLE,
++		SCANNING,
++		CONNECTING,
++		AUTHENTICATING,
++		OBTAINING_IPADDR,
++		CONNECTED,
++		SUSPENDED,
++		DISCONNECTING,
++		DISCONNECTED,
++		FAILED,
++		BLOCKED,
++		VERIFYING_POOR_LINK,
++		CAPTIVE_PORTAL_CHECK
++	}
+ 
+ 	private State state = State.DISCONNECTED;
+ 
+@@ -47,19 +61,19 @@ public class NetworkInfo {
+ 	}
+ 
+ 	public String getTypeName() {
+-		return "UNKNOWN";
++		return state == State.CONNECTED ? "WIFI" : "UNKNOWN";
+ 	}
+ 
+ 	public String getSubtypeName() {
+-		return "UNKNOWN";
++		return "";
+ 	}
+ 
+ 	public boolean isAvailable() {
+-		return false;
++		return state == State.CONNECTED;
+ 	}
+ 
+ 	public DetailedState getDetailedState() {
+-		return null;
++		return state == State.CONNECTED ? DetailedState.CONNECTED : DetailedState.DISCONNECTED;
+ 	}
+ 
+ 	public String getExtraInfo() {
+diff --git a/src/api-impl/android/os/Parcel.java b/src/api-impl/android/os/Parcel.java
+index 7dbc5c63..4b67d7c6 100644
+--- a/src/api-impl/android/os/Parcel.java
++++ b/src/api-impl/android/os/Parcel.java
+@@ -399,7 +399,14 @@ public class Parcel {
+ 	}
+ 
+ 	public Bundle readBundle() throws ReflectiveOperationException {
+-		return readBundle(getClass().getClassLoader());
++		/* Bundles can hold app classes (e.g. androidx RatingCompat); the app loader also finds framework classes. */
++		ClassLoader loader = getClass().getClassLoader();
++		try {
++			ClassLoader app = android.atl.ATLLoadedApp.getPrimaryApplication().class_loader;
++			if (app != null)
++				loader = app;
++		} catch (Exception e) {}
++		return readBundle(loader);
+ 	}
+ 
+ 	public void writeInterfaceToken(String value) {
+@@ -423,8 +430,12 @@ public class Parcel {
+ 		String className = readString();
+ 		if (className == null)
+ 			return null;
++		if (loader == null)
++			loader = getClass().getClassLoader();
+ 		try {
+ 			Parcelable.Creator<?> creator = (Parcelable.Creator<?>)loader.loadClass(className).getField("CREATOR").get(null);
++			if (creator == null)
++				throw new BadParcelableException("Parcelable " + className + " has a null CREATOR");
+ 			return (Parcelable)creator.createFromParcel(this);
+ 		} catch (ReflectiveOperationException | IllegalArgumentException e) {
+ 			throw new BadParcelableException(e);
+diff --git a/src/api-impl/android/os/RemoteCallbackList.java b/src/api-impl/android/os/RemoteCallbackList.java
+index 68b2bf33..a7783a32 100644
+--- a/src/api-impl/android/os/RemoteCallbackList.java
++++ b/src/api-impl/android/os/RemoteCallbackList.java
+@@ -1,12 +1,98 @@
+ package android.os;
+ 
+-public class RemoteCallbackList {
++import java.util.HashMap;
++
++public class RemoteCallbackList<E extends IInterface> {
++	private static final class Entry<E extends IInterface> {
++		final E callback;
++		final Object cookie;
++		Entry(E callback, Object cookie) {
++			this.callback = callback;
++			this.cookie = cookie;
++		}
++	}
++
++	private final HashMap<IBinder, Entry<E>> callbacks = new HashMap<IBinder, Entry<E>>();
++	private Object[] activeBroadcast;
++	private int broadcastCount = -1;
++	private boolean killed = false;
++
++	public boolean register(E callback) {
++		return register(callback, null);
++	}
++
++	public boolean register(E callback, Object cookie) {
++		if (callback == null)
++			return false;
++		synchronized (callbacks) {
++			if (killed)
++				return false;
++			IBinder binder = callback.asBinder();
++			callbacks.put(binder, new Entry<E>(callback, cookie));
++			return true;
++		}
++	}
++
++	public boolean unregister(E callback) {
++		if (callback == null)
++			return false;
++		synchronized (callbacks) {
++			return callbacks.remove(callback.asBinder()) != null;
++		}
++	}
++
++	public void kill() {
++		synchronized (callbacks) {
++			callbacks.clear();
++			killed = true;
++		}
++	}
++
++	public void onCallbackDied(E callback) {}
++	public void onCallbackDied(E callback, Object cookie) { onCallbackDied(callback); }
+ 
+ 	public int beginBroadcast() {
+-		return 0;
++		synchronized (callbacks) {
++			if (broadcastCount > 0)
++				throw new IllegalStateException("beginBroadcast() called while already in a broadcast");
++			int n = callbacks.size();
++			broadcastCount = n;
++			if (n <= 0)
++				return 0;
++			if (activeBroadcast == null || activeBroadcast.length < n)
++				activeBroadcast = new Object[n];
++			int i = 0;
++			for (Entry<E> entry : callbacks.values())
++				activeBroadcast[i++] = entry;
++			return n;
++		}
+ 	}
+ 
+-	public void finishBroadcast() {}
++	@SuppressWarnings("unchecked")
++	public E getBroadcastItem(int index) {
++		return ((Entry<E>)activeBroadcast[index]).callback;
++	}
+ 
+-	public void kill() {}
++	@SuppressWarnings("unchecked")
++	public Object getBroadcastCookie(int index) {
++		return ((Entry<E>)activeBroadcast[index]).cookie;
++	}
++
++	public void finishBroadcast() {
++		synchronized (callbacks) {
++			if (broadcastCount < 0)
++				throw new IllegalStateException("finishBroadcast() called outside of a broadcast");
++			if (activeBroadcast != null) {
++				for (int i = 0; i < broadcastCount; i++)
++					activeBroadcast[i] = null;
++			}
++			broadcastCount = -1;
++		}
++	}
++
++	public int getRegisteredCallbackCount() {
++		synchronized (callbacks) {
++			return killed ? 0 : callbacks.size();
++		}
++	}
+ }
+diff --git a/src/api-impl/android/text/Html.java b/src/api-impl/android/text/Html.java
+index 1745539f..cb37b2f9 100644
+--- a/src/api-impl/android/text/Html.java
++++ b/src/api-impl/android/text/Html.java
+@@ -54,4 +54,9 @@ public class Html {
+ 		 */
+ 		public void handleTag(boolean opening, String tag, Editable output, XMLReader xmlReader);
+ 	}
++
++// Generated by Peel genstubs.py
++	public static java.lang.String toHtml(android.text.Spanned a0, int a1) {
++		return null;
++	}
+ }
+diff --git a/src/api-impl/android/text/TextUtils.java b/src/api-impl/android/text/TextUtils.java
+index 70f2b69c..092de7f2 100644
+--- a/src/api-impl/android/text/TextUtils.java
++++ b/src/api-impl/android/text/TextUtils.java
+@@ -453,4 +453,26 @@ public class TextUtils {
+ 			throw new UnsupportedOperationException();
+ 		}
+ 	}
++
++// Generated by Peel genstubs.py
++	/* Spans are dropped: ATL parcels stay in-process and only carry the text. */
++	public static final android.os.Parcelable.Creator<CharSequence> CHAR_SEQUENCE_CREATOR = new android.os.Parcelable.Creator<CharSequence>() {
++		@Override
++		public CharSequence createFromParcel(android.os.Parcel p) {
++			return p.readInt() == 0 ? null : p.readString();
++		}
++
++		@Override
++		public CharSequence[] newArray(int size) {
++			return new CharSequence[size];
++		}
++	};
++	public static void writeToParcel(java.lang.CharSequence cs, android.os.Parcel p, int flags) {
++		p.writeInt(cs == null ? 0 : 1);
++		if (cs != null)
++			p.writeString(cs.toString());
++	}
++	public static java.lang.CharSequence expandTemplate(java.lang.CharSequence a0, java.lang.CharSequence[] a1) {
++		return null;
++	}
+ }
+diff --git a/src/api-impl/android/util/Range.java b/src/api-impl/android/util/Range.java
+new file mode 100644
+index 00000000..00fe02cb
+--- /dev/null
++++ b/src/api-impl/android/util/Range.java
+@@ -0,0 +1,96 @@
++package android.util;
++
++/** Immutable range of comparable values, inclusive on both ends (as in AOSP). */
++public final class Range<T extends Comparable<? super T>> {
++	private final T lower;
++	private final T upper;
++
++	public Range(T lower, T upper) {
++		if (lower == null || upper == null)
++			throw new NullPointerException("lower and upper must not be null");
++		if (lower.compareTo(upper) > 0)
++			throw new IllegalArgumentException("lower must be less than or equal to upper");
++		this.lower = lower;
++		this.upper = upper;
++	}
++
++	public static <T extends Comparable<? super T>> Range<T> create(T lower, T upper) {
++		return new Range<T>(lower, upper);
++	}
++
++	public T getLower() {
++		return lower;
++	}
++
++	public T getUpper() {
++		return upper;
++	}
++
++	public boolean contains(T value) {
++		if (value == null)
++			throw new NullPointerException("value must not be null");
++		return value.compareTo(lower) >= 0 && value.compareTo(upper) <= 0;
++	}
++
++	public boolean contains(Range<T> range) {
++		if (range == null)
++			throw new NullPointerException("range must not be null");
++		return range.lower.compareTo(lower) >= 0 && range.upper.compareTo(upper) <= 0;
++	}
++
++	public T clamp(T value) {
++		if (value == null)
++			throw new NullPointerException("value must not be null");
++		if (value.compareTo(lower) < 0)
++			return lower;
++		if (value.compareTo(upper) > 0)
++			return upper;
++		return value;
++	}
++
++	public Range<T> intersect(Range<T> range) {
++		if (range == null)
++			throw new NullPointerException("range must not be null");
++		return intersect(range.lower, range.upper);
++	}
++
++	public Range<T> intersect(T lower, T upper) {
++		T l = lower.compareTo(this.lower) > 0 ? lower : this.lower;
++		T u = upper.compareTo(this.upper) < 0 ? upper : this.upper;
++		return create(l, u);
++	}
++
++	public Range<T> extend(Range<T> range) {
++		return extend(range.lower, range.upper);
++	}
++
++	public Range<T> extend(T lower, T upper) {
++		T l = lower.compareTo(this.lower) < 0 ? lower : this.lower;
++		T u = upper.compareTo(this.upper) > 0 ? upper : this.upper;
++		return create(l, u);
++	}
++
++	public Range<T> extend(T value) {
++		return extend(value, value);
++	}
++
++	@Override
++	public boolean equals(Object obj) {
++		if (this == obj)
++			return true;
++		if (!(obj instanceof Range))
++			return false;
++		Range<?> other = (Range<?>)obj;
++		return lower.equals(other.lower) && upper.equals(other.upper);
++	}
++
++	@Override
++	public int hashCode() {
++		return 31 * lower.hashCode() + upper.hashCode();
++	}
++
++	@Override
++	public String toString() {
++		return "[" + lower + ", " + upper + "]";
++	}
++}
+diff --git a/src/api-impl/android/view/WindowInsets.java b/src/api-impl/android/view/WindowInsets.java
+index 15b38c45..b1458c8a 100644
+--- a/src/api-impl/android/view/WindowInsets.java
++++ b/src/api-impl/android/view/WindowInsets.java
+@@ -405,4 +405,12 @@ public class WindowInsets {
+ 			return (types & (STATUS_BARS | NAVIGATION_BARS)) != 0;
+ 		}
+ 	}
++
++// Generated by Peel genstubs.py
++	public android.graphics.Insets getInsetsIgnoringVisibility(int a0) {
++		return android.graphics.Insets.NONE;
++	}
++	public android.view.WindowInsets inset(int a0, int a1, int a2, int a3) {
++		return this;
++	}
+ }
+diff --git a/src/api-impl/android/view/WindowInsetsAnimation.java b/src/api-impl/android/view/WindowInsetsAnimation.java
+index 0c7f307a..f21023b7 100644
+--- a/src/api-impl/android/view/WindowInsetsAnimation.java
++++ b/src/api-impl/android/view/WindowInsetsAnimation.java
+@@ -4,4 +4,36 @@ public class WindowInsetsAnimation {
+ 	public static class Callback {
+ 		public Callback(int dispatchMode) {}
+ 	}
++
++// Generated by Peel genstubs.py
++	public WindowInsetsAnimation(int a0, android.view.animation.Interpolator a1, long a2) {
++		super();
++	}
++	public long getDurationMillis() {
++		return 0;
++	}
++	public float getFraction() {
++		return 0;
++	}
++	public float getInterpolatedFraction() {
++		return 0;
++	}
++	public void setFraction(float a0) {
++	}
++	public static class Bounds {
++		public Bounds() {
++			super();
++		}
++		public Bounds(android.graphics.Insets a0, android.graphics.Insets a1) {
++			super();
++		}
++		public android.graphics.Insets getLowerBound() {
++			return android.graphics.Insets.NONE;
++		}
++		public android.graphics.Insets getUpperBound() {
++			return android.graphics.Insets.NONE;
++		}
++	}
++	public WindowInsetsAnimation() {
++	}
+ }
+diff --git a/src/api-impl/android/widget/PopupWindow.java b/src/api-impl/android/widget/PopupWindow.java
+index 0c740af6..2129d055 100644
+--- a/src/api-impl/android/widget/PopupWindow.java
++++ b/src/api-impl/android/widget/PopupWindow.java
+@@ -219,4 +219,19 @@ public class PopupWindow {
+ 	public native int native_getHeight(long widget);
+ 	public native boolean native_isTouchable(long widget);
+ 	protected native void native_destructor(long widget);
++
++// Generated by Peel genstubs.py
++	public PopupWindow(android.content.Context a0, android.util.AttributeSet a1, int a2) {
++		super();
++	}
++	public boolean getOverlapAnchor() {
++		return false;
++	}
++	public int getWindowLayoutType() {
++		return 0;
++	}
++	public void setEnterTransition(android.transition.Transition a0) {
++	}
++	public void setExitTransition(android.transition.Transition a0) {
++	}
+ }

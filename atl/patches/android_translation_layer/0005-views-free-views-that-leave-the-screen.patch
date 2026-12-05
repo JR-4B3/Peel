@@ -1,7 +1,7 @@
-From 970832cb8bfd2039aa9116f3c0dec2bd602366c9 Mon Sep 17 00:00:00 2001
+From d40c7e84bcd8aebe81464ae7db9d04a2ac28be54 Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
-Date: Thu, 3 Dec 2026 20:25:05 +0100
-Subject: [PATCH 13/18] views: free views that leave the screen
+Date: Sat, 5 Dec 2026 13:40:38 +0100
+Subject: [PATCH 5/7] views: free views that leave the screen
 
 A few hundred screen changes filled ART's weak global reference table
 (51200 entries) and the app aborted. Views stayed alive for several
@@ -11,45 +11,43 @@ reasons:
 - CompoundButton, CheckBox, RadioButton and SeekBar held their listeners
   in global references. Keep them in Java fields.
 - Drawable held its callback strongly. Hold it weakly, as Android does.
-- A detached view got a new ViewTreeObserver on every call, so
-  listeners added while detached were never removed. Reuse one.
-- addOnAttachStateChangeListener() replaced the previous listener. Keep
-  a list, so every listener gets onViewDetachedFromWindow().
+- A detached view got a new ViewTreeObserver on every call, so listeners
+  added while detached were never removed. Reuse one.
+- addOnAttachStateChangeListener() replaced the previous listener. Keep a
+  list, so every listener gets onViewDetachedFromWindow().
 - ViewGroup.removeViews() and removeViewsInLayout() were stubs.
 
 Dispose also clears the weak reference and canvas it releases, and
-View.native_get_window() no longer passes NULL to g_object_get_data()
-for a detached view. View.atl_live counts live views for debugging.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+View.native_get_window() no longer passes NULL to g_object_get_data() for
+a detached view. View.atl_live counts live views.
 ---
- src/api-impl-jni/views/android_view_View.c    |  6 +--
- src/api-impl-jni/widgets/WrapperWidget.c      |  2 +
- .../widgets/android_view_SurfaceView.c        |  2 +-
- .../widgets/android_webkit_WebView.c          |  2 +-
- .../widgets/android_widget_Button.c           |  2 +-
- .../widgets/android_widget_CheckBox.c         | 21 ++++++---
- .../widgets/android_widget_CompoundButton.c   | 21 ++++++---
- .../widgets/android_widget_DatePicker.c       |  2 +-
- .../widgets/android_widget_EditText.c         |  2 +-
- .../widgets/android_widget_ImageButton.c      |  2 +-
- .../widgets/android_widget_ImageView.c        |  2 +-
- .../widgets/android_widget_Progressbar.c      |  2 +-
- .../widgets/android_widget_RadioButton.c      | 21 ++++++---
- .../widgets/android_widget_ScrollView.c       |  2 +-
- .../widgets/android_widget_SeekBar.c          | 25 +++++++----
- .../widgets/android_widget_Spinner.c          |  2 +-
- .../widgets/android_widget_TextView.c         |  2 +-
- .../widgets/android_widget_TimePicker.c       |  2 +-
- .../android/graphics/drawable/Drawable.java   | 17 ++++---
- src/api-impl/android/view/View.java           | 44 +++++++++++++------
- src/api-impl/android/view/ViewGroup.java      |  9 +++-
- .../android/widget/CompoundButton.java        |  4 ++
- src/api-impl/android/widget/SeekBar.java      |  3 ++
- 23 files changed, 132 insertions(+), 65 deletions(-)
+ src/api-impl-jni/views/android_view_View.c    |   6 +-
+ src/api-impl-jni/widgets/WrapperWidget.c      |   2 +
+ .../widgets/android_view_SurfaceView.c        |   2 +-
+ .../widgets/android_webkit_WebView.c          |   2 +-
+ .../widgets/android_widget_Button.c           |   2 +-
+ .../widgets/android_widget_CheckBox.c         |  21 +-
+ .../widgets/android_widget_CompoundButton.c   |  21 +-
+ .../widgets/android_widget_DatePicker.c       |   2 +-
+ .../widgets/android_widget_EditText.c         |   2 +-
+ .../widgets/android_widget_ImageButton.c      |   2 +-
+ .../widgets/android_widget_ImageView.c        |   2 +-
+ .../widgets/android_widget_Progressbar.c      |   2 +-
+ .../widgets/android_widget_RadioButton.c      |  21 +-
+ .../widgets/android_widget_ScrollView.c       |   2 +-
+ .../widgets/android_widget_SeekBar.c          |  25 +-
+ .../widgets/android_widget_Spinner.c          |   2 +-
+ .../widgets/android_widget_TextView.c         |   2 +-
+ .../widgets/android_widget_TimePicker.c       |   2 +-
+ src/api-impl/android/view/View.java           | 326 +++++++++++++++++-
+ src/api-impl/android/view/ViewGroup.java      |  55 +++
+ .../android/widget/CompoundButton.java        |  13 +
+ src/api-impl/android/widget/SeekBar.java      |   3 +
+ src/api-impl/android/widget/TextView.java     |  69 ++++
+ 23 files changed, 527 insertions(+), 59 deletions(-)
 
 diff --git a/src/api-impl-jni/views/android_view_View.c b/src/api-impl-jni/views/android_view_View.c
-index 8ed7552..64b8f2a 100644
+index 8ed7552a..64b8f2a9 100644
 --- a/src/api-impl-jni/views/android_view_View.c
 +++ b/src/api-impl-jni/views/android_view_View.c
 @@ -623,7 +623,7 @@ JNIEXPORT void JNICALL Java_android_view_View_native_1setVisibility(JNIEnv *env,
@@ -73,7 +71,7 @@ index 8ed7552..64b8f2a 100644
  
  extern GtkWindow *window;
 diff --git a/src/api-impl-jni/widgets/WrapperWidget.c b/src/api-impl-jni/widgets/WrapperWidget.c
-index baa8d00..fce8be9 100644
+index baa8d00f..fce8be9e 100644
 --- a/src/api-impl-jni/widgets/WrapperWidget.c
 +++ b/src/api-impl-jni/widgets/WrapperWidget.c
 @@ -109,8 +109,10 @@ static void wrapper_widget_dispose(GObject *wrapper_widget)
@@ -88,7 +86,7 @@ index baa8d00..fce8be9 100644
  	G_OBJECT_CLASS(wrapper_widget_parent_class)->dispose(wrapper_widget);
  }
 diff --git a/src/api-impl-jni/widgets/android_view_SurfaceView.c b/src/api-impl-jni/widgets/android_view_SurfaceView.c
-index 11b6564..8a4f093 100644
+index 11b65646..8a4f0931 100644
 --- a/src/api-impl-jni/widgets/android_view_SurfaceView.c
 +++ b/src/api-impl-jni/widgets/android_view_SurfaceView.c
 @@ -157,7 +157,7 @@ static void on_realize(GtkWidget *self, struct jni_callback_data *d)
@@ -101,7 +99,7 @@ index 11b6564..8a4f093 100644
  	gtk_widget_set_name(dummy, "dummy widget for SurfaceView");
  	GtkWidget *graphics_offload = gtk_graphics_offload_new(dummy);
 diff --git a/src/api-impl-jni/widgets/android_webkit_WebView.c b/src/api-impl-jni/widgets/android_webkit_WebView.c
-index ef0513d..4c333c4 100644
+index ef0513d5..4c333c4f 100644
 --- a/src/api-impl-jni/widgets/android_webkit_WebView.c
 +++ b/src/api-impl-jni/widgets/android_webkit_WebView.c
 @@ -65,7 +65,7 @@ JNIEXPORT jlong JNICALL Java_android_webkit_WebView_native_1constructor(JNIEnv *
@@ -114,7 +112,7 @@ index ef0513d..4c333c4 100644
  	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), webview);
  	wrapper_widget_set_jobject(WRAPPER_WIDGET(wrapper), env, this);
 diff --git a/src/api-impl-jni/widgets/android_widget_Button.c b/src/api-impl-jni/widgets/android_widget_Button.c
-index 07c7605..bee0cdf 100644
+index 07c76053..bee0cdfe 100644
 --- a/src/api-impl-jni/widgets/android_widget_Button.c
 +++ b/src/api-impl-jni/widgets/android_widget_Button.c
 @@ -19,7 +19,7 @@ JNIEXPORT jlong JNICALL Java_android_widget_Button_native_1constructor(JNIEnv *e
@@ -127,7 +125,7 @@ index 07c7605..bee0cdf 100644
  	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
  	gtk_button_set_child(GTK_BUTTON(button), box);
 diff --git a/src/api-impl-jni/widgets/android_widget_CheckBox.c b/src/api-impl-jni/widgets/android_widget_CheckBox.c
-index 52cec24..cbeb24f 100644
+index 52cec249..cbeb24f8 100644
 --- a/src/api-impl-jni/widgets/android_widget_CheckBox.c
 +++ b/src/api-impl-jni/widgets/android_widget_CheckBox.c
 @@ -13,7 +13,7 @@ static void on_checked_state_changed(GObject *self, GParamSpec *pspec, WrapperWi
@@ -176,7 +174,7 @@ index 52cec24..cbeb24f 100644
  
  JNIEXPORT void JNICALL Java_android_widget_CheckBox_native_1setText(JNIEnv *env, jobject this, jlong widget_ptr, jstring text)
 diff --git a/src/api-impl-jni/widgets/android_widget_CompoundButton.c b/src/api-impl-jni/widgets/android_widget_CompoundButton.c
-index 730db24..609d67c 100644
+index 730db244..609d67c5 100644
 --- a/src/api-impl-jni/widgets/android_widget_CompoundButton.c
 +++ b/src/api-impl-jni/widgets/android_widget_CompoundButton.c
 @@ -13,7 +13,7 @@ static void on_checked_state_changed(GObject *self, GParamSpec *pspec, WrapperWi
@@ -225,7 +223,7 @@ index 730db24..609d67c 100644
  
  JNIEXPORT void JNICALL Java_android_widget_CompoundButton_native_1setText(JNIEnv *env, jobject this, jlong widget_ptr, jstring text)
 diff --git a/src/api-impl-jni/widgets/android_widget_DatePicker.c b/src/api-impl-jni/widgets/android_widget_DatePicker.c
-index 0a8b7ce..ca687a7 100644
+index 0a8b7ce7..ca687a72 100644
 --- a/src/api-impl-jni/widgets/android_widget_DatePicker.c
 +++ b/src/api-impl-jni/widgets/android_widget_DatePicker.c
 @@ -9,7 +9,7 @@
@@ -238,7 +236,7 @@ index 0a8b7ce..ca687a7 100644
  
  	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), calendar);
 diff --git a/src/api-impl-jni/widgets/android_widget_EditText.c b/src/api-impl-jni/widgets/android_widget_EditText.c
-index af3cbf4..8e9ce9a 100644
+index af3cbf4a..8e9ce9ac 100644
 --- a/src/api-impl-jni/widgets/android_widget_EditText.c
 +++ b/src/api-impl-jni/widgets/android_widget_EditText.c
 @@ -31,7 +31,7 @@ static void on_activate(GtkText *gtk_text)
@@ -251,7 +249,7 @@ index af3cbf4..8e9ce9a 100644
  	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), gtk_text);
  	wrapper_widget_set_jobject(WRAPPER_WIDGET(wrapper), env, this);
 diff --git a/src/api-impl-jni/widgets/android_widget_ImageButton.c b/src/api-impl-jni/widgets/android_widget_ImageButton.c
-index de0b6ea..aef67ff 100644
+index de0b6ea8..aef67ff7 100644
 --- a/src/api-impl-jni/widgets/android_widget_ImageButton.c
 +++ b/src/api-impl-jni/widgets/android_widget_ImageButton.c
 @@ -9,7 +9,7 @@
@@ -264,7 +262,7 @@ index de0b6ea..aef67ff 100644
  	GtkWidget *image = gtk_picture_new_for_resource("/org/gtk/libgtk/icons/16x16/status/image-missing.png"); // show "broken image" icon
  	gtk_button_set_child(GTK_BUTTON(button), image);
 diff --git a/src/api-impl-jni/widgets/android_widget_ImageView.c b/src/api-impl-jni/widgets/android_widget_ImageView.c
-index 93753b9..bfa1485 100644
+index 93753b90..bfa14851 100644
 --- a/src/api-impl-jni/widgets/android_widget_ImageView.c
 +++ b/src/api-impl-jni/widgets/android_widget_ImageView.c
 @@ -18,7 +18,7 @@
@@ -277,7 +275,7 @@ index 93753b9..bfa1485 100644
  	wrapper_widget_set_child(WRAPPER_WIDGET(wrapper), image);
  	wrapper_widget_set_jobject(WRAPPER_WIDGET(wrapper), env, this);
 diff --git a/src/api-impl-jni/widgets/android_widget_Progressbar.c b/src/api-impl-jni/widgets/android_widget_Progressbar.c
-index d63ac3a..8f72b8c 100644
+index d63ac3af..8f72b8c4 100644
 --- a/src/api-impl-jni/widgets/android_widget_Progressbar.c
 +++ b/src/api-impl-jni/widgets/android_widget_Progressbar.c
 @@ -10,7 +10,7 @@
@@ -290,7 +288,7 @@ index d63ac3a..8f72b8c 100644
  	GtkWidget *progress_bar = gtk_progress_bar_new();
  	GtkWidget *spinner = gtk_spinner_new();
 diff --git a/src/api-impl-jni/widgets/android_widget_RadioButton.c b/src/api-impl-jni/widgets/android_widget_RadioButton.c
-index 2641acf..2b9bde7 100644
+index 2641acf3..2b9bde7b 100644
 --- a/src/api-impl-jni/widgets/android_widget_RadioButton.c
 +++ b/src/api-impl-jni/widgets/android_widget_RadioButton.c
 @@ -13,7 +13,7 @@ static void on_checked_state_changed(GObject *self, GParamSpec *pspec, WrapperWi
@@ -339,7 +337,7 @@ index 2641acf..2b9bde7 100644
  
  JNIEXPORT void JNICALL Java_android_widget_RadioButton_setText(JNIEnv *env, jobject this, jstring text)
 diff --git a/src/api-impl-jni/widgets/android_widget_ScrollView.c b/src/api-impl-jni/widgets/android_widget_ScrollView.c
-index 78f5eb8..9b3deaa 100644
+index 78f5eb89..9b3deaaa 100644
 --- a/src/api-impl-jni/widgets/android_widget_ScrollView.c
 +++ b/src/api-impl-jni/widgets/android_widget_ScrollView.c
 @@ -9,7 +9,7 @@
@@ -352,7 +350,7 @@ index 78f5eb8..9b3deaa 100644
  	GtkWidget *viewport = gtk_viewport_new(NULL, NULL);
  	gtk_scrollable_set_vscroll_policy(GTK_SCROLLABLE(viewport), GTK_SCROLL_NATURAL);
 diff --git a/src/api-impl-jni/widgets/android_widget_SeekBar.c b/src/api-impl-jni/widgets/android_widget_SeekBar.c
-index 38f0804..5af7e00 100644
+index 38f0804d..5af7e00a 100644
 --- a/src/api-impl-jni/widgets/android_widget_SeekBar.c
 +++ b/src/api-impl-jni/widgets/android_widget_SeekBar.c
 @@ -11,7 +11,7 @@
@@ -404,7 +402,7 @@ index 38f0804..5af7e00 100644
  
  JNIEXPORT jint JNICALL Java_android_widget_SeekBar_native_1getProgress(JNIEnv *env, jobject this, jlong widget_ptr)
 diff --git a/src/api-impl-jni/widgets/android_widget_Spinner.c b/src/api-impl-jni/widgets/android_widget_Spinner.c
-index f4ccfd4..fa764f9 100644
+index f4ccfd4a..fa764f9d 100644
 --- a/src/api-impl-jni/widgets/android_widget_Spinner.c
 +++ b/src/api-impl-jni/widgets/android_widget_Spinner.c
 @@ -62,7 +62,7 @@ static void bind_listitem_cb(GtkListItemFactory *factory, GtkListItem *list_item
@@ -417,7 +415,7 @@ index f4ccfd4..fa764f9 100644
  	GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
  	g_signal_connect(factory, "bind", G_CALLBACK(bind_listitem_cb), wrapper->jobj);
 diff --git a/src/api-impl-jni/widgets/android_widget_TextView.c b/src/api-impl-jni/widgets/android_widget_TextView.c
-index e59b652..7f23dce 100644
+index e59b652d..7f23dcea 100644
 --- a/src/api-impl-jni/widgets/android_widget_TextView.c
 +++ b/src/api-impl-jni/widgets/android_widget_TextView.c
 @@ -21,7 +21,7 @@ JNIEXPORT jlong JNICALL Java_android_widget_TextView_native_1constructor(JNIEnv
@@ -430,7 +428,7 @@ index e59b652..7f23dce 100644
  	GtkWidget *label = gtk_label_new(text);
  	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
 diff --git a/src/api-impl-jni/widgets/android_widget_TimePicker.c b/src/api-impl-jni/widgets/android_widget_TimePicker.c
-index 17f4260..5cac833 100644
+index 17f4260e..5cac8332 100644
 --- a/src/api-impl-jni/widgets/android_widget_TimePicker.c
 +++ b/src/api-impl-jni/widgets/android_widget_TimePicker.c
 @@ -17,7 +17,7 @@ static gboolean transform_spin_txt_cb(GtkSpinButton *widget, gpointer user_data
@@ -442,69 +440,15 @@ index 17f4260..5cac833 100644
  	GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
  	gtk_widget_set_margin_start(vbox, 10);
  	gtk_widget_set_margin_top(vbox, 10);
-diff --git a/src/api-impl/android/graphics/drawable/Drawable.java b/src/api-impl/android/graphics/drawable/Drawable.java
-index 5da4972..44a647d 100644
---- a/src/api-impl/android/graphics/drawable/Drawable.java
-+++ b/src/api-impl/android/graphics/drawable/Drawable.java
-@@ -44,7 +44,9 @@ public class Drawable {
- 	private int[] mStateSet = new int[0];
- 	public long paintable;
- 
--	private Callback callback = null;
-+	/* weak, as on Android: drawables are cached and shared, and a strong reference kept the
-+	 * last view (and its whole window of views) that used a cached drawable alive */
-+	private java.lang.ref.WeakReference<Callback> callback = null;
- 
- 	public Drawable() {
- 		this.paintable = native_constructor();
-@@ -145,30 +147,33 @@ public class Drawable {
- 	}
- 
- 	public void setCallback(Callback callback) {
--		this.callback = callback;
-+		this.callback = callback == null ? null : new java.lang.ref.WeakReference<Callback>(callback);
- 	}
- 
- 	public Callback getCallback() {
--		return this.callback;
-+		return callback == null ? null : callback.get();
- 	}
- 
- 	public void invalidateSelf() {
- 		native_invalidate(paintable);
- 
- 		/* this shouldn't ever be needed with Gtk, but let's play it safe for now */
--		if (this.callback != null) {
-+		Callback callback = getCallback();
-+		if (callback != null) {
- 			callback.invalidateDrawable(this);
- 		}
- 	}
- 
- 	public void scheduleSelf(Runnable runnable, long time) {
--		if (this.callback != null) {
-+		Callback callback = getCallback();
-+		if (callback != null) {
- 			callback.scheduleDrawable(this, runnable, time);
- 		}
- 	}
- 
- 	public void unscheduleSelf(Runnable runnable) {
--		if (this.callback != null) {
-+		Callback callback = getCallback();
-+		if (callback != null) {
- 			callback.unscheduleDrawable(this, runnable);
- 		}
- 	}
 diff --git a/src/api-impl/android/view/View.java b/src/api-impl/android/view/View.java
-index 9ae60b7..91007f1 100644
+index d4dec6b0..3a197cbc 100644
 --- a/src/api-impl/android/view/View.java
 +++ b/src/api-impl/android/view/View.java
 @@ -60,6 +60,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  class WindowId {}
  
  public class View implements Drawable.Callback {
-+	/* live View objects, for the "gc" debug command */
++	/* live View objects, reported by PeelControl's "memory" command */
 +	public static final java.util.concurrent.atomic.AtomicInteger atl_live = new java.util.concurrent.atomic.AtomicInteger();
 +	{
 +		atl_live.incrementAndGet();
@@ -512,7 +456,30 @@ index 9ae60b7..91007f1 100644
  
  	// --- constants from android source
  
-@@ -1548,16 +1553,25 @@ public class View implements Drawable.Callback {
+@@ -720,6 +725,11 @@ public class View implements Drawable.Callback {
+ 
+ 	public interface OnApplyWindowInsetsListener {
+ 		// TODO
++	
++	// Generated by Peel genstubs.py
++		default android.view.WindowInsets onApplyWindowInsets(android.view.View a0, android.view.WindowInsets a1) {
++			return null;
++		}
+ 	}
+ 
+ 	public interface OnLayoutChangeListener {
+@@ -732,6 +742,10 @@ public class View implements Drawable.Callback {
+ 
+ 	public interface OnFocusChangeListener {
+ 		// TODO
++	
++	// Generated by Peel genstubs.py
++		default void onFocusChange(android.view.View a0, boolean a1) {
++		}
+ 	}
+ 
+ 	public interface OnCreateContextMenuListener {
+@@ -1539,16 +1553,25 @@ public class View implements Drawable.Callback {
  	}
  
  	public native Window native_get_window(long widget);
@@ -542,7 +509,7 @@ index 9ae60b7..91007f1 100644
  	}
  
  	protected void onFinishInflate() {}
-@@ -1732,7 +1746,9 @@ public class View implements Drawable.Callback {
+@@ -1723,7 +1746,9 @@ public class View implements Drawable.Callback {
  	}
  
  	public void addOnAttachStateChangeListener(OnAttachStateChangeListener l) {
@@ -553,7 +520,36 @@ index 9ae60b7..91007f1 100644
  	}
  
  	public Context getContext() {
-@@ -2103,6 +2119,7 @@ public class View implements Drawable.Callback {
+@@ -1742,6 +1767,28 @@ public class View implements Drawable.Callback {
+ 
+ 	public static class AccessibilityDelegate {
+ 		public void sendAccessibilityEvent(View view, int eventType) {}
++	
++	// Generated by Peel genstubs.py
++		public boolean dispatchPopulateAccessibilityEvent(android.view.View a0, android.view.accessibility.AccessibilityEvent a1) {
++			return false;
++		}
++		public android.view.accessibility.AccessibilityNodeProvider getAccessibilityNodeProvider(android.view.View a0) {
++			return null;
++		}
++		public void onInitializeAccessibilityEvent(android.view.View a0, android.view.accessibility.AccessibilityEvent a1) {
++		}
++		public void onInitializeAccessibilityNodeInfo(android.view.View a0, android.view.accessibility.AccessibilityNodeInfo a1) {
++		}
++		public void onPopulateAccessibilityEvent(android.view.View a0, android.view.accessibility.AccessibilityEvent a1) {
++		}
++		public boolean onRequestSendAccessibilityEvent(android.view.ViewGroup a0, android.view.View a1, android.view.accessibility.AccessibilityEvent a2) {
++			return false;
++		}
++		public boolean performAccessibilityAction(android.view.View a0, int a1, android.os.Bundle a2) {
++			return false;
++		}
++		public void sendAccessibilityEventUnchecked(android.view.View a0, android.view.accessibility.AccessibilityEvent a1) {
++		}
+ 	}
+ 
+ 	public Drawable getBackground() {
+@@ -2072,6 +2119,7 @@ public class View implements Drawable.Callback {
  	@SuppressWarnings("deprecation")
  	protected void finalize() throws Throwable {
  		try {
@@ -561,7 +557,39 @@ index 9ae60b7..91007f1 100644
  			native_destructor(widget);
  		} finally {
  			super.finalize();
-@@ -2456,8 +2473,9 @@ public class View implements Drawable.Callback {
+@@ -2197,6 +2245,18 @@ public class View implements Drawable.Callback {
+ 	}
+ 
+ 	public static class BaseSavedState extends AbsSavedState {
++	
++	// Generated by Peel genstubs.py
++		public BaseSavedState(android.os.Parcel a0) {
++		}
++		public BaseSavedState(android.os.Parcel a0, java.lang.ClassLoader a1) {
++		}
++		public BaseSavedState(android.os.Parcelable a0) {
++		}
++		public void writeToParcel(android.os.Parcel a0, int a1) {
++		}
++		public BaseSavedState() {
++		}
+ 	}
+ 
+ 	public void clearFocus() {}
+@@ -2345,8 +2405,10 @@ public class View implements Drawable.Callback {
+ 		cancelLongPress();
+ 	}
+ 
+-	public ViewOutlineProvider getOutlineProvider() { return new ViewOutlineProvider(); }
+-	public void setOutlineProvider(ViewOutlineProvider provider) {}
++	/* ATL draws no outlines, but apps read back the provider they set (and cast it to their own class). */
++	private ViewOutlineProvider outlineProvider = ViewOutlineProvider.BACKGROUND;
++	public ViewOutlineProvider getOutlineProvider() { return outlineProvider; }
++	public void setOutlineProvider(ViewOutlineProvider provider) { outlineProvider = provider; }
+ 
+ 	public void setStateListAnimator(StateListAnimator stateListAnimator) {
+ 		if (stateListAnimator != null && stateListAnimator.enabledAnimator != null) {
+@@ -2411,8 +2473,9 @@ public class View implements Drawable.Callback {
  
  	@Export
  	protected void onAttachedToWindow() {
@@ -573,7 +601,7 @@ index 9ae60b7..91007f1 100644
  		}
  		if (keepScreenOn)
  			native_keep_screen_on(widget, true);
-@@ -2469,8 +2487,9 @@ public class View implements Drawable.Callback {
+@@ -2424,8 +2487,9 @@ public class View implements Drawable.Callback {
  
  	@Export
  	protected void onDetachedFromWindow() {
@@ -585,7 +613,7 @@ index 9ae60b7..91007f1 100644
  		}
  		if (keepScreenOn)
  			native_keep_screen_on(widget, false);
-@@ -2523,11 +2542,10 @@ public class View implements Drawable.Callback {
+@@ -2478,11 +2542,10 @@ public class View implements Drawable.Callback {
  		}
  	}
  
@@ -600,29 +628,310 @@ index 9ae60b7..91007f1 100644
  	}
  
  	@Export
+@@ -2910,4 +2973,237 @@ public class View implements Drawable.Callback {
+ 			invalidate();
+ 		}
+ 	}
++
++// Generated by Peel genstubs.py
++	public static android.util.Property ROTATION_X;
++	public static android.util.Property Y;
++	public static int[] FOCUSED_STATE_SET;
++	public void addFocusables(java.util.ArrayList a0, int a1, int a2) {
++	}
++	public void addKeyboardNavigationClusters(java.util.Collection a0, int a1) {
++	}
++	public void addOnUnhandledKeyEventListener(android.view.View.OnUnhandledKeyEventListener a0) {
++	}
++	public void addTouchables(java.util.ArrayList a0) {
++	}
++	public android.view.accessibility.AccessibilityNodeInfo createAccessibilityNodeInfo() {
++		return null;
++	}
++	public android.view.WindowInsets dispatchApplyWindowInsets(android.view.WindowInsets a0) {
++		return null;
++	}
++	public void dispatchFinishTemporaryDetach() {
++	}
++	public boolean dispatchNestedFling(float a0, float a1, boolean a2) {
++		return false;
++	}
++	public boolean dispatchNestedPreFling(float a0, float a1) {
++		return false;
++	}
++	public boolean dispatchNestedPreScroll(int a0, int a1, int[] a2, int[] a3) {
++		return false;
++	}
++	public boolean dispatchNestedScroll(int a0, int a1, int a2, int a3, int[] a4) {
++		return false;
++	}
++	public boolean dispatchPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent a0) {
++		return false;
++	}
++	public void dispatchProvideAutofillStructure(android.view.ViewStructure a0, int a1) {
++	}
++	public void dispatchStartTemporaryDetach() {
++	}
++	public void drawableHotspotChanged(float a0, float a1) {
++	}
++	public void findViewsWithText(java.util.ArrayList a0, java.lang.CharSequence a1, int a2) {
++	}
++	public java.lang.CharSequence getAccessibilityPaneTitle() {
++		return null;
++	}
++	public android.graphics.Rect getClipBounds() {
++		return null;
++	}
++	public int getImportantForContentCapture() {
++		return 0;
++	}
++	public android.view.KeyEvent.DispatcherState getKeyDispatcherState() {
++		return null;
++	}
++	public int getNextClusterForwardId() {
++		return 0;
++	}
++	public android.view.ViewParent getParentForAccessibility() {
++		return null;
++	}
++	public java.lang.String[] getReceiveContentMimeTypes() {
++		return new java.lang.String[0];
++	}
++	public int getScrollIndicators() {
++		return 0;
++	}
++	public java.util.List getSystemGestureExclusionRects() {
++		return new java.util.ArrayList();
++	}
++	public long getUniqueDrawingId() {
++		return 0;
++	}
++	public boolean hasExplicitFocusable() {
++		return false;
++	}
++	public boolean hasNestedScrollingParent() {
++		return false;
++	}
++	public boolean hasOverlappingRendering() {
++		return false;
++	}
++	public boolean isAccessibilityHeading() {
++		return false;
++	}
++	public boolean isImportantForAccessibility() {
++		return false;
++	}
++	public boolean isOpaque() {
++		return false;
++	}
++	public boolean isScreenReaderFocusable() {
++		return false;
++	}
++	public android.view.View keyboardNavigationClusterSearch(android.view.View a0, int a1) {
++		return this;
++	}
++	public boolean onDragEvent(android.view.DragEvent a0) {
++		return false;
++	}
++	public boolean onHoverEvent(android.view.MotionEvent a0) {
++		return false;
++	}
++	public void onInitializeAccessibilityEvent(android.view.accessibility.AccessibilityEvent a0) {
++	}
++	public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo a0) {
++	}
++	public boolean onKeyPreIme(int a0, android.view.KeyEvent a1) {
++		return false;
++	}
++	public void onPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent a0) {
++	}
++	public void onProvideAutofillStructure(android.view.ViewStructure a0, int a1) {
++	}
++	public void onProvideAutofillVirtualStructure(android.view.ViewStructure a0, int a1) {
++	}
++	public void onRtlPropertiesChanged(int a0) {
++	}
++	public void onWindowSystemUiVisibilityChanged(int a0) {
++	}
++	public android.view.ContentInfo performReceiveContent(android.view.ContentInfo a0) {
++		return null;
++	}
++	public void postInvalidateDelayed(long a0) {
++	}
++	public void removeOnUnhandledKeyEventListener(android.view.View.OnUnhandledKeyEventListener a0) {
++	}
++	public void resetPivot() {
++	}
++	public boolean restoreDefaultFocus() {
++		return false;
++	}
++	public void sendAccessibilityEventUnchecked(android.view.accessibility.AccessibilityEvent a0) {
++	}
++	public void setAnimationMatrix(android.graphics.Matrix a0) {
++	}
++	public void setAutofillId(android.view.autofill.AutofillId a0) {
++	}
++	public void setContentCaptureSession(android.view.contentcapture.ContentCaptureSession a0) {
++	}
++	public void setFocusedByDefault(boolean a0) {
++	}
++	public void setImportantForContentCapture(int a0) {
++	}
++	public void setNextClusterForwardId(int a0) {
++	}
++	public void setOnReceiveContentListener(java.lang.String[] a0, android.view.OnReceiveContentListener a1) {
++	}
++	public void setOutlineAmbientShadowColor(int a0) {
++	}
++	public void setOutlineSpotShadowColor(int a0) {
++	}
++	public void setRenderEffect(android.graphics.RenderEffect a0) {
++	}
++	public void setScreenReaderFocusable(boolean a0) {
++	}
++	public void setScrollIndicators(int a0) {
++	}
++	public void setStateDescription(java.lang.CharSequence a0) {
++	}
++	public void setSystemGestureExclusionRects(java.util.List a0) {
++	}
++	public void setTransitionAlpha(float a0) {
++	}
++	public void setTransitionVisibility(int a0) {
++	}
++	public boolean startNestedScroll(int a0) {
++		return false;
++	}
++	public void transformMatrixToLocal(android.graphics.Matrix a0) {
++	}
++	protected int computeHorizontalScrollOffset() {
++		return 0;
++	}
++	protected void dispatchRestoreInstanceState(android.util.SparseArray a0) {
++	}
++	protected boolean fitSystemWindows(android.graphics.Rect a0) {
++		return false;
++	}
++	protected float getLeftFadingEdgeStrength() {
++		return 0;
++	}
++	protected float getRightFadingEdgeStrength() {
++		return 0;
++	}
++	protected void onFocusChanged(boolean a0, int a1, android.graphics.Rect a2) {
++	}
++	protected void onRestoreInstanceState(android.os.Parcelable a0) {
++	}
++	protected android.os.Parcelable onSaveInstanceState() {
++		return null;
++	}
++	protected void onWindowVisibilityChanged(int a0) {
++	}
++	protected boolean verifyDrawable(android.graphics.drawable.Drawable a0) {
++		return false;
++	}
++	public void cancelDragAndDrop() {
++	}
++	public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcher() {
++		return null;
++	}
++	public android.view.contentcapture.ContentCaptureSession getContentCaptureSession() {
++		return null;
++	}
++	public int getMeasuredHeightAndState() {
++		return 0;
++	}
++	public java.lang.CharSequence getStateDescription() {
++		return null;
++	}
++	public boolean isFocusableInTouchMode() {
++		return false;
++	}
++	public boolean isFocusedByDefault() {
++		return false;
++	}
++	public boolean isImportantForAutofill() {
++		return false;
++	}
++	public boolean isImportantForContentCapture() {
++		return false;
++	}
++	public void setLeftTopRightBottom(int a0, int a1, int a2, int a3) {
++	}
++	public boolean startDragAndDrop(android.content.ClipData a0, android.view.View.DragShadowBuilder a1, java.lang.Object a2, int a3) {
++		return false;
++	}
++	public void updateDragShadow(android.view.View.DragShadowBuilder a0) {
++	}
++	public void setAutofillHints(java.lang.String[] a0) {
++	}
+ }
 diff --git a/src/api-impl/android/view/ViewGroup.java b/src/api-impl/android/view/ViewGroup.java
-index e4c8d96..24e66ba 100644
+index fedcbdc9..24e66ba5 100644
 --- a/src/api-impl/android/view/ViewGroup.java
 +++ b/src/api-impl/android/view/ViewGroup.java
-@@ -870,9 +870,14 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
- 	public android.view.PointerIcon onResolvePointerIcon(android.view.MotionEvent a0, int a1) {
- 		return null;
- 	}
--	public void removeViews(int a0, int a1) {
+@@ -851,4 +851,59 @@ public class ViewGroup extends View implements ViewParent, ViewManager {
+ 	public void scheduleLayoutAnimation() {}
+ 
+ 	public boolean addStatesFromChildren() { return false; }
++
++// Generated by Peel genstubs.py
++	public void addFocusables(java.util.ArrayList a0, int a1, int a2) {
++	}
++	public boolean dispatchKeyEventPreIme(android.view.KeyEvent a0) {
++		return false;
++	}
++	public android.view.View focusSearch(android.view.View a0, int a1) {
++		return null;
++	}
++	public int getNestedScrollAxes() {
++		return 0;
++	}
++	public android.view.ViewParent invalidateChildInParent(int[] a0, android.graphics.Rect a1) {
++		return null;
++	}
++	public android.view.PointerIcon onResolvePointerIcon(android.view.MotionEvent a0, int a1) {
++		return null;
++	}
 +	public void removeViews(int start, int count) {
 +		removeViewsInLayout(start, count);
 +		requestLayout();
- 	}
--	public void removeViewsInLayout(int a0, int a1) {
++	}
 +	/* the generated stubs did nothing, so the removed views stayed in the GTK tree for good */
 +	public void removeViewsInLayout(int start, int count) {
 +		for (int i = start + count - 1; i >= start; i--)
 +			removeViewInternal(children.get(i));
- 	}
- 	public boolean requestChildRectangleOnScreen(android.view.View a0, android.graphics.Rect a1, boolean a2) {
- 		return false;
++	}
++	public boolean requestChildRectangleOnScreen(android.view.View a0, android.graphics.Rect a1, boolean a2) {
++		return false;
++	}
++	public void setTransitionGroup(boolean a0) {
++	}
++	public android.view.ActionMode startActionModeForChild(android.view.View a0, android.view.ActionMode.Callback a1, int a2) {
++		return null;
++	}
++	public void suppressLayout(boolean a0) {
++	}
++	protected void dispatchFreezeSelfOnly(android.util.SparseArray a0) {
++	}
++	protected void dispatchRestoreInstanceState(android.util.SparseArray a0) {
++	}
++	protected void dispatchThawSelfOnly(android.util.SparseArray a0) {
++	}
++	protected int getChildDrawingOrder(int a0, int a1) {
++		return 0;
++	}
++	protected boolean onRequestFocusInDescendants(int a0, android.graphics.Rect a1) {
++		return false;
++	}
++	protected void setChildrenDrawingCacheEnabled(boolean a0) {
++	}
++	public int getChildDrawingOrder(int a0) {
++		return 0;
++	}
+ }
 diff --git a/src/api-impl/android/widget/CompoundButton.java b/src/api-impl/android/widget/CompoundButton.java
-index a2f6169..70cae51 100644
+index 63f22ec2..70cae519 100644
 --- a/src/api-impl/android/widget/CompoundButton.java
 +++ b/src/api-impl/android/widget/CompoundButton.java
 @@ -47,6 +47,10 @@ public abstract class CompoundButton extends Button implements Checkable {
@@ -636,8 +945,22 @@ index a2f6169..70cae51 100644
  	public native void setOnCheckedChangeListener(OnCheckedChangeListener listener);
  
  	@Override
+@@ -114,4 +118,13 @@ public abstract class CompoundButton extends Button implements Checkable {
+ 	public PorterDuff.Mode getButtonTintMode() {
+ 		return null;
+ 	}
++
++// Generated by Peel genstubs.py
++	public void drawableHotspotChanged(float a0, float a1) {
++	}
++	public void setButtonTintMode(android.graphics.PorterDuff.Mode a0) {
++	}
++	protected boolean verifyDrawable(android.graphics.drawable.Drawable a0) {
++		return false;
++	}
+ }
 diff --git a/src/api-impl/android/widget/SeekBar.java b/src/api-impl/android/widget/SeekBar.java
-index 70e6bf0..37dc182 100644
+index 70e6bf09..37dc1820 100644
 --- a/src/api-impl/android/widget/SeekBar.java
 +++ b/src/api-impl/android/widget/SeekBar.java
 @@ -34,6 +34,9 @@ public class SeekBar extends AbsSeekBar {
@@ -650,6 +973,81 @@ index 70e6bf0..37dc182 100644
  	public native void setOnSeekBarChangeListener(final OnSeekBarChangeListener l);
  
  	@Override
--- 
-2.56.1
-
+diff --git a/src/api-impl/android/widget/TextView.java b/src/api-impl/android/widget/TextView.java
+index 37d6d95c..e9abdab7 100644
+--- a/src/api-impl/android/widget/TextView.java
++++ b/src/api-impl/android/widget/TextView.java
+@@ -611,4 +611,73 @@ public class TextView extends View {
+ 		}
+ 		return alignment;
+ 	}
++
++// Generated by Peel genstubs.py
++	public void beginBatchEdit() {
++	}
++	public void endBatchEdit() {
++	}
++	public int getAutoSizeMaxTextSize() {
++		return 0;
++	}
++	public int getAutoSizeMinTextSize() {
++		return 0;
++	}
++	public int[] getAutoSizeTextAvailableSizes() {
++		return new int[0];
++	}
++	public int getAutoSizeTextType() {
++		return 0;
++	}
++	public android.content.res.ColorStateList getCompoundDrawableTintList() {
++		return null;
++	}
++	public android.graphics.PorterDuff.Mode getCompoundDrawableTintMode() {
++		return null;
++	}
++	public android.view.ActionMode.Callback getCustomSelectionActionModeCallback() {
++		return null;
++	}
++	public int getOffsetForPosition(float a0, float a1) {
++		return 0;
++	}
++	public int getShadowColor() {
++		return 0;
++	}
++	public android.view.textclassifier.TextClassifier getTextClassifier() {
++		return null;
++	}
++	public android.text.PrecomputedText.Params getTextMetricsParams() {
++		return null;
++	}
++	public void setAutoSizeTextTypeUniformWithConfiguration(int a0, int a1, int a2, int a3) {
++	}
++	public void setAutoSizeTextTypeWithDefaults(int a0) {
++	}
++	public void setCompoundDrawableTintMode(android.graphics.PorterDuff.Mode a0) {
++	}
++	public void setElegantTextHeight(boolean a0) {
++	}
++	public void setFirstBaselineToTopHeight(int a0) {
++	}
++	public boolean setFontVariationSettings(java.lang.String a0) {
++		return false;
++	}
++	public void setImeHintLocales(android.os.LocaleList a0) {
++	}
++	public void setLastBaselineToBottomHeight(int a0) {
++	}
++	public void setPrivateImeOptions(java.lang.String a0) {
++	}
++	public void setTextClassifier(android.view.textclassifier.TextClassifier a0) {
++	}
++	public void setTextLocale(java.util.Locale a0) {
++	}
++	public void setTextLocales(android.os.LocaleList a0) {
++	}
++	public void setTextMetricsParams(android.text.PrecomputedText.Params a0) {
++	}
++	public android.content.res.ColorStateList getHintTextColors() {
++		return null;
++	}
+ }

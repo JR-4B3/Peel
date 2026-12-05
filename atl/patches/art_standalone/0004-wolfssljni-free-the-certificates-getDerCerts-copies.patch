@@ -1,0 +1,58 @@
+From 58362c3b71715b0744c73a4672b464b883443721 Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Sat, 5 Dec 2026 13:41:20 +0100
+Subject: [PATCH 4/4] wolfssljni: free the certificates getDerCerts() copies
+
+wolfSSL_X509_STORE_GetCerts() returns a new stack of new X509 objects.
+X509_STORE_CTX_getDerCerts() freed only the stack with
+wolfSSL_sk_X509_free(), so every certificate check leaked the chain's
+X509 and key objects, and it leaked the stack itself when the chain was
+empty. Free the stack and its certificates with wolfSSL_sk_X509_pop_free().
+
+Apple Music opens a TLS connection for every HLS segment and seek, so the
+process grew by about 100 MB an hour of playback and 1.2 MB per seek.
+After the fix, native memory stays flat over three hours.
+---
+ .../wolfssljni/native/com_wolfssl_WolfSSLX509StoreCtx.c   | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/external/wolfssljni/native/com_wolfssl_WolfSSLX509StoreCtx.c b/external/wolfssljni/native/com_wolfssl_WolfSSLX509StoreCtx.c
+index d82e34db..b488b2c8 100644
+--- a/external/wolfssljni/native/com_wolfssl_WolfSSLX509StoreCtx.c
++++ b/external/wolfssljni/native/com_wolfssl_WolfSSLX509StoreCtx.c
+@@ -56,6 +56,8 @@ JNIEXPORT jobjectArray JNICALL Java_com_wolfssl_WolfSSLX509StoreCtx_X509_1STORE_
+     skNum = wolfSSL_sk_X509_num(sk);
+ 
+     if (sk == NULL || skNum == 0) {
++        if (sk != NULL)
++            wolfSSL_sk_X509_pop_free(sk, NULL);
+         return NULL;
+     }
+ 
+@@ -73,7 +75,7 @@ JNIEXPORT jobjectArray JNICALL Java_com_wolfssl_WolfSSLX509StoreCtx_X509_1STORE_
+             if (!derArr) {
+                 (*jenv)->ThrowNew(jenv, excClass,
+                     "Failed to create byte array in native getDerCerts()");
+-                wolfSSL_sk_X509_free(sk);
++                wolfSSL_sk_X509_pop_free(sk, NULL);
+                 return NULL;
+             }
+ 
+@@ -81,7 +83,7 @@ JNIEXPORT jobjectArray JNICALL Java_com_wolfssl_WolfSSLX509StoreCtx_X509_1STORE_
+             if ((*jenv)->ExceptionOccurred(jenv)) {
+                 (*jenv)->ExceptionDescribe(jenv);
+                 (*jenv)->ExceptionClear(jenv);
+-                wolfSSL_sk_X509_free(sk);
++                wolfSSL_sk_X509_pop_free(sk, NULL);
+                 return NULL;
+             }
+             XMEMCPY(buf, der, derSz);
+@@ -90,7 +92,7 @@ JNIEXPORT jobjectArray JNICALL Java_com_wolfssl_WolfSSLX509StoreCtx_X509_1STORE_
+             (*jenv)->DeleteLocalRef(jenv, derArr);
+         }
+     }
+-    wolfSSL_sk_X509_free(sk);
++    wolfSSL_sk_X509_pop_free(sk, NULL);
+ 
+     (*jenv)->DeleteLocalRef(jenv, arrType);
+ 

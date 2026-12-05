@@ -1,7 +1,7 @@
 From 6bb25c95b8ee7420f20010d184488b49cd798b9c Mon Sep 17 00:00:00 2001
 From: Val Packett <val@packett.cool>
 Date: Sun, 10 May 2026 18:55:56 -0300
-Subject: [PATCH 2/4] libc(musl): add missing imps for flutter
+Subject: [PATCH 2/5] libc(musl): add missing imps for flutter
 
 ---
  libc/libc-musl.c |  6 ++++++
@@ -61,6 +61,3 @@ index 0f57724..124d400 100644
  #ifdef VERBOSE_FUNCTIONS
  #include "libc-verbose.h"
  #endif
--- 
-2.56.1
-

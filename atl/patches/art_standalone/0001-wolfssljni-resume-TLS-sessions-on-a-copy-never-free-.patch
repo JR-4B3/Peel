@@ -1,4 +1,8 @@
-Subject: wolfssljni: resume TLS sessions on a copy, never free a session in use
+From 9beb27b118e74ea4efcfb4ef689718d4dbc507ff Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Sat, 5 Dec 2026 13:41:08 +0100
+Subject: [PATCH 1/4] wolfssljni: resume TLS sessions on a copy, never free a
+ session in use
 
 WolfSSLAuthStore keeps one WolfSSLImplementSSLSession per host and port.
 Resuming pointed that shared object at the new connection's WOLFSSL. When
@@ -17,6 +21,14 @@ mid-handshake on it, and the process crashed with SIGSEGV in native wolfSSL
 
 Apply in the art_standalone tree with `git apply`.
 ---
+ .../native/com_wolfssl_WolfSSLSession.c       |  58 ++++++
+ .../native/com_wolfssl_WolfSSLSession.h       |   9 +
+ .../src/java/com/wolfssl/WolfSSLSession.java  | 197 +++++++++++++-----
+ .../provider/jsse/WolfSSLAuthStore.java       |   9 +-
+ .../jsse/WolfSSLImplementSSLSession.java      |  75 ++++++-
+ .../wolfssl/provider/jsse/WolfSSLSocket.java  |  61 +++---
+ 6 files changed, 324 insertions(+), 85 deletions(-)
+
 diff --git a/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c b/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c
 index d2841901..f1af180c 100644
 --- a/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c

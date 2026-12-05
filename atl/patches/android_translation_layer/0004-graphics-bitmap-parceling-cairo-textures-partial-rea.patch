@@ -1,0 +1,711 @@
+From 841eaf6cdd8c508e69194f4ce4e3a80c414ca9ee Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Sat, 5 Dec 2026 13:40:38 +0100
+Subject: [PATCH 4/7] graphics: bitmap parceling, cairo textures, partial
+ reads, saveLayer
+
+- Bitmap parcels through an in-process weak table and reads back a copy.
+- AndroidBitmap_unlockPixels left bitmaps marked recycled after native code
+  (renderscript-toolkit) touched them, which crashed Glide.
+- Bitmap textures are uploaded with a cairo renderer. The GL renderer ran
+  on a second display and corrupted the window renderer's glyph cache, so
+  text turned into coloured blocks after a few screen changes.
+- Bitmap.getPixels() and getPixel() read any region inside the bitmap. A
+  partial read called exit(1), and exit() hangs in Apple Music's static
+  destructors with a work queue lock held.
+- BitmapFactory ends a decode as a failure when the Java input stream
+  throws, for example on a cover download that loses its connection,
+  instead of aborting with a pending exception.
+- Canvas.saveLayer() overloads keep the save stack balanced. GskCanvas
+  reports isHardwareAccelerated() false, so Compose draws directly.
+---
+ .../graphics/android_graphics_Bitmap.c        |  59 +++++----
+ .../graphics/android_graphics_BitmapFactory.c |  15 ++-
+ src/api-impl/android/atl/GskCanvas.java       |   7 +
+ src/api-impl/android/graphics/Bitmap.java     |  47 +++++++
+ .../android/graphics/BitmapShader.java        |   4 +
+ src/api-impl/android/graphics/Canvas.java     | 114 ++++++++++++++++
+ src/api-impl/android/graphics/Paint.java      |  24 ++++
+ .../android/graphics/RecordingCanvas.java     |   8 ++
+ src/api-impl/android/graphics/RenderNode.java | 125 ++++++++++++++++++
+ src/api-impl/android/graphics/Shader.java     |   7 +-
+ src/api-impl/android/graphics/Typeface.java   |  22 +++
+ .../android/graphics/drawable/Drawable.java   |  51 ++++++-
+ src/libandroid/bitmap.c                       |   3 +
+ 13 files changed, 449 insertions(+), 37 deletions(-)
+ create mode 100644 src/api-impl/android/graphics/RecordingCanvas.java
+ create mode 100644 src/api-impl/android/graphics/RenderNode.java
+
+diff --git a/src/api-impl-jni/graphics/android_graphics_Bitmap.c b/src/api-impl-jni/graphics/android_graphics_Bitmap.c
+index ccfbf23b..9c1b223d 100644
+--- a/src/api-impl-jni/graphics/android_graphics_Bitmap.c
++++ b/src/api-impl-jni/graphics/android_graphics_Bitmap.c
+@@ -1,3 +1,6 @@
++#include <stdlib.h>
++#include <string.h>
++
+ #include <gtk/gtk.h>
+ 
+ #include "../defines.h"
+@@ -22,34 +25,16 @@ extern GThread *main_thread_id;
+ 
+ JNIEXPORT jlong JNICALL Java_android_graphics_Bitmap_native_1create_1texture(JNIEnv *env, jclass class, jlong snapshot_ptr, jint width, jint height, jint stride, jint format)
+ {
+-	static GType renderer_type = 0;
+-	static GdkDisplay *off_screen_display;
+ 	GtkSnapshot *snapshot = _PTR(snapshot_ptr);
+ 	GskRenderNode *node = snapshot ? gtk_snapshot_free_to_node(snapshot) : NULL;
+ 	GdkTexture *texture = NULL;
+ 	if (node) {
+ 		graphene_rect_t bounds = GRAPHENE_RECT_INIT(0, 0, width, height);
+-		GskRenderer *renderer;
+-		if (g_thread_self() == main_thread_id) {
+-			GObject *default_display = G_OBJECT(gdk_display_get_default());
+-			while (default_display->ref_count < 100)
+-				g_object_ref(default_display); // workaround for https://gitlab.gnome.org/GNOME/gtk/-/issues/7848
+-			if (!off_screen_display) {
+-				off_screen_display = gdk_display_open(NULL);
+-				// Create and destroy a dummy surface to get the renderer type
+-				GdkSurface *surface = gdk_surface_new_toplevel(off_screen_display);
+-				GskRenderer *renderer = gsk_renderer_new_for_surface(surface);
+-				renderer_type = G_OBJECT_TYPE(renderer);
+-				gsk_renderer_unrealize(renderer);
+-				g_object_unref(renderer);
+-				gdk_surface_destroy(surface);
+-			}
+-			renderer = g_object_new(renderer_type, NULL);
+-			gsk_renderer_realize_for_display(renderer, off_screen_display, NULL);
+-		} else {
+-			renderer = gsk_cairo_renderer_new();
+-			gsk_renderer_realize(renderer, NULL, NULL);
+-		}
++		/* Render bitmaps in software on every thread. A GL renderer per bitmap on a second
++		 * display shared GL objects with the window's renderer; after a few hundred covers the
++		 * window's glyph cache was overwritten and all text turned into blocks. */
++		GskRenderer *renderer = gsk_cairo_renderer_new();
++		gsk_renderer_realize(renderer, NULL, NULL);
+ 		texture = gsk_renderer_render_texture(renderer, node, &bounds);
+ 		gsk_render_node_unref(node);
+ 		gsk_renderer_unrealize(renderer);
+@@ -107,12 +92,32 @@ JNIEXPORT jlong JNICALL Java_android_graphics_Bitmap_native_1ref_1texture(JNIEnv
+ JNIEXPORT void JNICALL Java_android_graphics_Bitmap_native_1get_1pixels(JNIEnv *env, jclass class, jlong texture_ptr, jintArray pixels, jint offset, jint stride, jint x, jint y, jint width, jint height)
+ {
+ 	GdkTexture *texture = GDK_TEXTURE(_PTR(texture_ptr));
+-	if (x != 0 || y != 0 || width != gdk_texture_get_width(texture) || height != gdk_texture_get_height(texture)) {
+-		printf("Bitmap.readPixels: partial read not supported\n");
+-		exit(1);
++	int texture_width = gdk_texture_get_width(texture);
++	int texture_height = gdk_texture_get_height(texture);
++	if (x < 0 || y < 0 || width < 0 || height < 0 || x + width > texture_width || y + height > texture_height || abs(stride) < width) {
++		(*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalArgumentException"), "pixel region outside the bitmap");
++		return;
++	}
++	if (width == 0 || height == 0)
++		return;
++	jsize length = (*env)->GetArrayLength(env, pixels);
++	jlong first = offset + (stride < 0 ? (jlong)(height - 1) * stride : 0);
++	jlong last = offset + (stride < 0 ? 0 : (jlong)(height - 1) * stride) + width;
++	if (first < 0 || last > length) {
++		(*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/ArrayIndexOutOfBoundsException"), "pixel array too small");
++		return;
+ 	}
+ 	jint *array = (*env)->GetIntArrayElements(env, pixels, NULL);
+-	gdk_texture_download(texture, (guchar *)(array + offset), stride * 4);
++	if (x == 0 && y == 0 && width == texture_width && height == texture_height && stride > 0) {
++		gdk_texture_download(texture, (guchar *)(array + offset), stride * 4);
++	} else {
++		/* GDK only downloads whole textures, so copy the requested rows out of a full download */
++		guint32 *full = g_malloc((gsize)texture_width * texture_height * 4);
++		gdk_texture_download(texture, (guchar *)full, (gsize)texture_width * 4);
++		for (int row = 0; row < height; row++)
++			memcpy(array + offset + (jlong)row * stride, full + (gsize)(y + row) * texture_width + x, (gsize)width * 4);
++		g_free(full);
++	}
+ 	(*env)->ReleaseIntArrayElements(env, pixels, array, 0);
+ }
+ 
+diff --git a/src/api-impl-jni/graphics/android_graphics_BitmapFactory.c b/src/api-impl-jni/graphics/android_graphics_BitmapFactory.c
+index 71bd89c2..e34f8128 100644
+--- a/src/api-impl-jni/graphics/android_graphics_BitmapFactory.c
++++ b/src/api-impl-jni/graphics/android_graphics_BitmapFactory.c
+@@ -23,10 +23,17 @@ static gssize java_input_stream_read(GInputStream *gstream, void *buffer, gsize
+ 
+ 	count = MIN(count, stream->storage_size);
+ 
+-	count = J__InputStream__read(env, stream->is, stream->storage, 0, count);
+-	if (count == -1) { // end of stream
+-		return 0;
++	jint ret = J__InputStream__read(env, stream->is, stream->storage, 0, count);
++	if ((*env)->ExceptionCheck(env)) {
++		/* e.g. the socket was closed because the image request was cancelled. Like Android,
++		 * clear the exception and let the decode fail; BitmapFactory then returns null. */
++		(*env)->ExceptionClear(env);
++		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "InputStream.read() threw an exception");
++		return -1;
+ 	}
++	if (ret < 0) // end of stream
++		return 0;
++	count = ret;
+ 	jbyte *storage_buf = (*env)->GetByteArrayElements(env, stream->storage, NULL);
+ 	memcpy(buffer, storage_buf, count);
+ 	(*env)->ReleaseByteArrayElements(env, stream->storage, storage_buf, 0);
+@@ -60,6 +67,8 @@ JNIEXPORT jlong JNICALL Java_android_graphics_BitmapFactory_nativeDecodeStream(J
+ 
+ 	GdkPixbuf *pixbuf = gdk_pixbuf_new_from_stream(stream, NULL, NULL);
+ 	g_object_unref(stream);
++	if (!pixbuf) /* truncated, unreadable or unsupported image */
++		return 0;
+ 	GdkTexture *texture = gdk_texture_new_for_pixbuf(pixbuf);
+ 	g_object_unref(pixbuf);
+ 	return _INTPTR(texture);
+diff --git a/src/api-impl/android/atl/GskCanvas.java b/src/api-impl/android/atl/GskCanvas.java
+index c4b02a60..4639910f 100644
+--- a/src/api-impl/android/atl/GskCanvas.java
++++ b/src/api-impl/android/atl/GskCanvas.java
+@@ -12,6 +12,13 @@ import java.util.Stack;
+  *   - implements Canvas for onscreen rendering inside GTKs snapshot function
+  */
+ public class GskCanvas extends DisplayListCanvas {
++
++	/* Compose (GraphicsLayer) calls drawRenderNode(android.graphics.RenderNode) on hardware canvases.
++	 * ATL only records android.view.RenderNode, so report software and let Compose draw directly. */
++	@Override
++	public boolean isHardwareAccelerated() {
++		return false;
++	}
+ 	public long snapshot;
+ 	private int[] push_history = null;
+ 	private Stack<Matrix> state_stack = new Stack<>();
+diff --git a/src/api-impl/android/graphics/Bitmap.java b/src/api-impl/android/graphics/Bitmap.java
+index 89ac5e6e..b962475b 100644
+--- a/src/api-impl/android/graphics/Bitmap.java
++++ b/src/api-impl/android/graphics/Bitmap.java
+@@ -306,4 +306,51 @@ public final class Bitmap implements Parcelable {
+ 	private static native void native_copy_to_buffer(long texture, Buffer buffer, int memory_format, int stride);
+ 	private static native byte[] native_save_to_png(long texture);
+ 	private static native void native_set_pixels(long snapshot, int[] pixels, int offset, int stride, int x, int y, int width, int height);
++
++// Generated by Peel genstubs.py
++	/* ATL has no cross-process IPC, so a parcel never leaves this process. Write an id into a weak
++	 * table instead of the pixels; androidx copies MediaMetadata (with album art) through a Parcel. */
++	private static final java.util.Map<Integer, java.lang.ref.WeakReference<Bitmap>> parcelled = new java.util.HashMap<Integer, java.lang.ref.WeakReference<Bitmap>>();
++	private static int next_parcel_id = 1;
++
++	public int describeContents() {
++		return 0;
++	}
++
++	public void writeToParcel(android.os.Parcel dest, int flags) {
++		int id;
++		synchronized (parcelled) {
++			java.util.Iterator<java.lang.ref.WeakReference<Bitmap>> it = parcelled.values().iterator();
++			while (it.hasNext())
++				if (it.next().get() == null)
++					it.remove();
++			id = next_parcel_id++;
++			parcelled.put(id, new java.lang.ref.WeakReference<Bitmap>(this));
++		}
++		dest.writeInt(id);
++	}
++
++	public static final android.os.Parcelable.Creator<Bitmap> CREATOR = new android.os.Parcelable.Creator<Bitmap>() {
++		@Override
++		public Bitmap createFromParcel(android.os.Parcel in) {
++			int id = in.readInt();
++			synchronized (parcelled) {
++				java.lang.ref.WeakReference<Bitmap> ref = parcelled.get(id);
++				Bitmap b = ref == null ? null : ref.get();
++				/* A parcelled bitmap is a separate object on Android; recycling one side must not affect the other. */
++				return b == null || b.isRecycled() ? null : b.copy(b.getConfig(), false);
++			}
++		}
++
++		@Override
++		public Bitmap[] newArray(int size) {
++			return new Bitmap[size];
++		}
++	};
++	public boolean sameAs(android.graphics.Bitmap a0) {
++		return false;
++	}
++	public static android.graphics.Bitmap createBitmap(android.graphics.Picture a0) {
++		return null;
++	}
+ }
+diff --git a/src/api-impl/android/graphics/BitmapShader.java b/src/api-impl/android/graphics/BitmapShader.java
+index 79192ce8..cad7209e 100644
+--- a/src/api-impl/android/graphics/BitmapShader.java
++++ b/src/api-impl/android/graphics/BitmapShader.java
+@@ -9,4 +9,8 @@ public class BitmapShader extends Shader {
+ 	}
+ 
+ 	public void setLocalMatrix(Matrix matrix) {}
++
++// Generated by Peel genstubs.py
++	public void setFilterMode(int a0) {
++	}
+ }
+diff --git a/src/api-impl/android/graphics/Canvas.java b/src/api-impl/android/graphics/Canvas.java
+index 2e67a5bc..e3eb30fc 100644
+--- a/src/api-impl/android/graphics/Canvas.java
++++ b/src/api-impl/android/graphics/Canvas.java
+@@ -659,4 +659,118 @@ public class Canvas {
+ 	public boolean quickReject(float left, float top, float right, float bottom, EdgeType edgeType) {
+ 		return false;
+ 	}
++
++// Generated by Peel genstubs.py
++	public boolean clipOutPath(android.graphics.Path a0) {
++		return false;
++	}
++	public boolean clipOutRect(float a0, float a1, float a2, float a3) {
++		return false;
++	}
++	public boolean clipOutRect(int a0, int a1, int a2, int a3) {
++		return false;
++	}
++	public boolean clipOutRect(android.graphics.Rect a0) {
++		return false;
++	}
++	public boolean clipOutRect(android.graphics.RectF a0) {
++		return false;
++	}
++	public void disableZ() {
++	}
++	public void drawBitmapMesh(android.graphics.Bitmap a0, int a1, int a2, float[] a3, int a4, int[] a5, int a6, android.graphics.Paint a7) {
++	}
++	public void drawColor(int a0, android.graphics.BlendMode a1) {
++	}
++	public void drawColor(long a0) {
++	}
++	public void drawColor(long a0, android.graphics.BlendMode a1) {
++	}
++	public void drawDoubleRoundRect(android.graphics.RectF a0, float a1, float a2, android.graphics.RectF a3, float a4, float a5, android.graphics.Paint a6) {
++	}
++	public void drawDoubleRoundRect(android.graphics.RectF a0, float[] a1, android.graphics.RectF a2, float[] a3, android.graphics.Paint a4) {
++	}
++	public void drawGlyphs(int[] a0, int a1, float[] a2, int a3, int a4, android.graphics.fonts.Font a5, android.graphics.Paint a6) {
++	}
++	public void drawPatch(android.graphics.NinePatch a0, android.graphics.Rect a1, android.graphics.Paint a2) {
++	}
++	public void drawPatch(android.graphics.NinePatch a0, android.graphics.RectF a1, android.graphics.Paint a2) {
++	}
++	public void drawPicture(android.graphics.Picture a0, android.graphics.Rect a1) {
++	}
++	public void drawPicture(android.graphics.Picture a0, android.graphics.RectF a1) {
++	}
++	public void drawPosText(java.lang.String a0, float[] a1, android.graphics.Paint a2) {
++	}
++	public void drawPosText(char[] a0, int a1, int a2, float[] a3, android.graphics.Paint a4) {
++	}
++	public void drawRGB(int a0, int a1, int a2) {
++	}
++	public void drawRenderNode(android.graphics.RenderNode a0) {
++	}
++	public void drawTextOnPath(char[] a0, int a1, int a2, android.graphics.Path a3, float a4, float a5, android.graphics.Paint a6) {
++	}
++	public void drawTextRun(android.graphics.text.MeasuredText a0, int a1, int a2, int a3, int a4, float a5, float a6, boolean a7, android.graphics.Paint a8) {
++	}
++	public void drawTextRun(java.lang.CharSequence a0, int a1, int a2, int a3, int a4, float a5, float a6, boolean a7, android.graphics.Paint a8) {
++	}
++	public void drawTextRun(char[] a0, int a1, int a2, int a3, int a4, float a5, float a6, boolean a7, android.graphics.Paint a8) {
++	}
++	public void drawVertices(android.graphics.Canvas.VertexMode a0, int a1, float[] a2, int a3, float[] a4, int a5, int[] a6, int a7, short[] a8, int a9, int a10, android.graphics.Paint a11) {
++	}
++	public void enableZ() {
++	}
++	public int getDensity() {
++		return 0;
++	}
++	public android.graphics.DrawFilter getDrawFilter() {
++		return null;
++	}
++	public int getMaximumBitmapHeight() {
++		return 0;
++	}
++	public int getMaximumBitmapWidth() {
++		return 0;
++	}
++	public boolean isOpaque() {
++		return false;
++	}
++	public boolean quickReject(float a0, float a1, float a2, float a3) {
++		return false;
++	}
++	public boolean quickReject(android.graphics.Path a0) {
++		return false;
++	}
++	public boolean quickReject(android.graphics.Path a0, android.graphics.Canvas.EdgeType a1) {
++		return false;
++	}
++	public boolean quickReject(android.graphics.RectF a0) {
++		return false;
++	}
++	public boolean quickReject(android.graphics.RectF a0, android.graphics.Canvas.EdgeType a1) {
++		return false;
++	}
++	public int saveLayer(float a0, float a1, float a2, float a3, android.graphics.Paint a4, int a5) {
++		return save();
++	}
++	public int saveLayerAlpha(float a0, float a1, float a2, float a3, int a4) {
++		return save();
++	}
++	public int saveLayerAlpha(float a0, float a1, float a2, float a3, int a4, int a5) {
++		return save();
++	}
++	public int saveLayerAlpha(android.graphics.RectF a0, int a1) {
++		return save();
++	}
++	public int saveLayerAlpha(android.graphics.RectF a0, int a1, int a2) {
++		return save();
++	}
++	public void setDensity(int a0) {
++	}
++	public void setDrawFilter(android.graphics.DrawFilter a0) {
++	}
++	public void skew(float a0, float a1) {
++	}
++	public static enum VertexMode { TRIANGLES, TRIANGLE_STRIP, TRIANGLE_FAN;
++	}
+ }
+diff --git a/src/api-impl/android/graphics/Paint.java b/src/api-impl/android/graphics/Paint.java
+index 61f5e8a0..ed55f86b 100644
+--- a/src/api-impl/android/graphics/Paint.java
++++ b/src/api-impl/android/graphics/Paint.java
+@@ -429,4 +429,28 @@ public class Paint {
+ 	private static native void native_set_text_align(long paint, int align);
+ 	private static native float native_get_font_metrics(long paint, FontMetrics metrics);
+ 	private static native int native_get_font_metrics_int(long paint, FontMetricsInt metrics);
++
++// Generated by Peel genstubs.py
++	public boolean equalsForTextMeasurement(android.graphics.Paint a0) {
++		return false;
++	}
++	public java.lang.String getFontFeatureSettings() {
++		return null;
++	}
++	public java.lang.String getFontVariationSettings() {
++		return null;
++	}
++	public void getTextBounds(java.lang.CharSequence a0, int a1, int a2, android.graphics.Rect a3) {
++	}
++	public android.os.LocaleList getTextLocales() {
++		return null;
++	}
++	public int getTextRunCursor(java.lang.CharSequence a0, int a1, int a2, boolean a3, int a4, int a5) {
++		return 0;
++	}
++	public boolean isElegantTextHeight() {
++		return false;
++	}
++	public void setTextLocales(android.os.LocaleList a0) {
++	}
+ }
+diff --git a/src/api-impl/android/graphics/RecordingCanvas.java b/src/api-impl/android/graphics/RecordingCanvas.java
+new file mode 100644
+index 00000000..d5bf7d0b
+--- /dev/null
++++ b/src/api-impl/android/graphics/RecordingCanvas.java
+@@ -0,0 +1,8 @@
++// Generated by Peel genstubs.py: default-valued stubs, no behaviour.
++package android.graphics;
++
++public class RecordingCanvas extends android.graphics.Canvas {
++	public RecordingCanvas() {
++		super(android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888));
++	}
++}
+diff --git a/src/api-impl/android/graphics/RenderNode.java b/src/api-impl/android/graphics/RenderNode.java
+new file mode 100644
+index 00000000..3261fd30
+--- /dev/null
++++ b/src/api-impl/android/graphics/RenderNode.java
+@@ -0,0 +1,125 @@
++// Generated by Peel genstubs.py: default-valued stubs, no behaviour.
++package android.graphics;
++
++public class RenderNode {
++	public RenderNode() {
++		super();
++	}
++	public RenderNode(java.lang.String a0) {
++		super();
++	}
++	public android.graphics.RecordingCanvas beginRecording() {
++		return new android.graphics.RecordingCanvas();
++		}
++	public void discardDisplayList() {
++	}
++	public void endRecording() {
++	}
++	public float getAlpha() {
++		return 0;
++	}
++	public int getBottom() {
++		return 0;
++	}
++	public boolean getClipToBounds() {
++		return false;
++	}
++	public boolean getClipToOutline() {
++		return false;
++	}
++	public float getElevation() {
++		return 0;
++	}
++	public int getHeight() {
++		return 0;
++	}
++	public int getLeft() {
++		return 0;
++	}
++	public void getMatrix(android.graphics.Matrix a0) {
++	}
++	public int getRight() {
++		return 0;
++	}
++	public int getTop() {
++		return 0;
++	}
++	public int getWidth() {
++		return 0;
++	}
++	public boolean hasDisplayList() {
++		return false;
++	}
++	public boolean offsetLeftAndRight(int a0) {
++		return false;
++	}
++	public boolean offsetTopAndBottom(int a0) {
++		return false;
++	}
++	public boolean resetPivot() {
++		return false;
++	}
++	public boolean setAlpha(float a0) {
++		return false;
++	}
++	public boolean setAmbientShadowColor(int a0) {
++		return false;
++	}
++	public boolean setCameraDistance(float a0) {
++		return false;
++	}
++	public boolean setClipToBounds(boolean a0) {
++		return false;
++	}
++	public boolean setClipToOutline(boolean a0) {
++		return false;
++	}
++	public boolean setElevation(float a0) {
++		return false;
++	}
++	public boolean setHasOverlappingRendering(boolean a0) {
++		return false;
++	}
++	public boolean setOutline(android.graphics.Outline a0) {
++		return false;
++	}
++	public boolean setPivotX(float a0) {
++		return false;
++	}
++	public boolean setPivotY(float a0) {
++		return false;
++	}
++	public boolean setPosition(int a0, int a1, int a2, int a3) {
++		return false;
++	}
++	public boolean setRenderEffect(android.graphics.RenderEffect a0) {
++		return false;
++	}
++	public boolean setRotationX(float a0) {
++		return false;
++	}
++	public boolean setRotationY(float a0) {
++		return false;
++	}
++	public boolean setRotationZ(float a0) {
++		return false;
++	}
++	public boolean setScaleX(float a0) {
++		return false;
++	}
++	public boolean setScaleY(float a0) {
++		return false;
++	}
++	public boolean setSpotShadowColor(int a0) {
++		return false;
++	}
++	public boolean setTranslationX(float a0) {
++		return false;
++	}
++	public boolean setTranslationY(float a0) {
++		return false;
++	}
++	public boolean setUseCompositingLayer(boolean a0, android.graphics.Paint a1) {
++		return false;
++	}
++}
+diff --git a/src/api-impl/android/graphics/Shader.java b/src/api-impl/android/graphics/Shader.java
+index 37526c6a..6b3b2ae4 100644
+--- a/src/api-impl/android/graphics/Shader.java
++++ b/src/api-impl/android/graphics/Shader.java
+@@ -2,7 +2,7 @@ package android.graphics;
+ 
+ public class Shader {
+ 
+-	public enum TileMode {
++	public enum TileMode { DECAL,
+ 		CLAMP,
+ 		MIRROR,
+ 		REPEAT
+@@ -14,4 +14,9 @@ public class Shader {
+ 	public void setLocalMatrix(Matrix matrix) {}
+ 
+ 	protected void copyLocalMatrix(Shader dest) {}
++
++// Generated by Peel genstubs.py
++	public boolean getLocalMatrix(android.graphics.Matrix a0) {
++		return false;
++	}
+ }
+diff --git a/src/api-impl/android/graphics/Typeface.java b/src/api-impl/android/graphics/Typeface.java
+index 462f7677..6ab7f612 100644
+--- a/src/api-impl/android/graphics/Typeface.java
++++ b/src/api-impl/android/graphics/Typeface.java
+@@ -88,4 +88,26 @@ public class Typeface {
+ 			return DEFAULT;
+ 		}
+ 	}
++
++// Generated by Peel genstubs.py
++	public int getWeight() {
++		return 0;
++	}
++	public static class CustomFallbackBuilder {
++		public CustomFallbackBuilder() {
++			super();
++		}
++		public CustomFallbackBuilder(android.graphics.fonts.FontFamily a0) {
++			super();
++		}
++		public android.graphics.Typeface.CustomFallbackBuilder addCustomFallback(android.graphics.fonts.FontFamily a0) {
++			return this;
++		}
++		public android.graphics.Typeface build() {
++			return android.graphics.Typeface.DEFAULT;
++		}
++		public android.graphics.Typeface.CustomFallbackBuilder setStyle(android.graphics.fonts.FontStyle a0) {
++			return this;
++		}
++	}
+ }
+diff --git a/src/api-impl/android/graphics/drawable/Drawable.java b/src/api-impl/android/graphics/drawable/Drawable.java
+index dd556927..44a647db 100644
+--- a/src/api-impl/android/graphics/drawable/Drawable.java
++++ b/src/api-impl/android/graphics/drawable/Drawable.java
+@@ -44,7 +44,9 @@ public class Drawable {
+ 	private int[] mStateSet = new int[0];
+ 	public long paintable;
+ 
+-	private Callback callback = null;
++	/* weak, as on Android: drawables are cached and shared, and a strong reference kept the
++	 * last view (and its whole window of views) that used a cached drawable alive */
++	private java.lang.ref.WeakReference<Callback> callback = null;
+ 
+ 	public Drawable() {
+ 		this.paintable = native_constructor();
+@@ -145,30 +147,33 @@ public class Drawable {
+ 	}
+ 
+ 	public void setCallback(Callback callback) {
+-		this.callback = callback;
++		this.callback = callback == null ? null : new java.lang.ref.WeakReference<Callback>(callback);
+ 	}
+ 
+ 	public Callback getCallback() {
+-		return this.callback;
++		return callback == null ? null : callback.get();
+ 	}
+ 
+ 	public void invalidateSelf() {
+ 		native_invalidate(paintable);
+ 
+ 		/* this shouldn't ever be needed with Gtk, but let's play it safe for now */
+-		if (this.callback != null) {
++		Callback callback = getCallback();
++		if (callback != null) {
+ 			callback.invalidateDrawable(this);
+ 		}
+ 	}
+ 
+ 	public void scheduleSelf(Runnable runnable, long time) {
+-		if (this.callback != null) {
++		Callback callback = getCallback();
++		if (callback != null) {
+ 			callback.scheduleDrawable(this, runnable, time);
+ 		}
+ 	}
+ 
+ 	public void unscheduleSelf(Runnable runnable) {
+-		if (this.callback != null) {
++		Callback callback = getCallback();
++		if (callback != null) {
+ 			callback.unscheduleDrawable(this, runnable);
+ 		}
+ 	}
+@@ -448,4 +453,38 @@ public class Drawable {
+ 	protected native void native_draw(long paintable, long snapshot, int width, int height);
+ 	protected native void native_ref(long paintable);
+ 	protected native void native_unref(long paintable);
++
++// Generated by Peel genstubs.py
++	public int getAlpha() {
++		return 0;
++	}
++	public android.graphics.Insets getOpticalInsets() {
++		return android.graphics.Insets.NONE;
++	}
++	public void getOutline(android.graphics.Outline a0) {
++	}
++	public android.graphics.Region getTransparentRegion() {
++		return null;
++	}
++	public void inflate(android.content.res.Resources a0, org.xmlpull.v1.XmlPullParser a1, android.util.AttributeSet a2) throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {
++	}
++	public void inflate(android.content.res.Resources a0, org.xmlpull.v1.XmlPullParser a1, android.util.AttributeSet a2, android.content.res.Resources.Theme a3) throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {
++	}
++	public boolean onLayoutDirectionChanged(int a0) {
++		return false;
++	}
++	public void setTintBlendMode(android.graphics.BlendMode a0) {
++	}
++	protected boolean onLevelChange(int a0) {
++		return false;
++	}
++	public static android.graphics.drawable.Drawable createFromStream(java.io.InputStream a0, java.lang.String a1) {
++		return null;
++	}
++	public static int resolveOpacity(int a0, int a1) {
++		return 0;
++	}
++	public int getOpacity() {
++		return 0;
++	}
+ }
+diff --git a/src/libandroid/bitmap.c b/src/libandroid/bitmap.c
+index b335bc6c..92ce993d 100644
+--- a/src/libandroid/bitmap.c
++++ b/src/libandroid/bitmap.c
+@@ -68,8 +68,11 @@ int AndroidBitmap_unlockPixels(JNIEnv *env, jobject bitmap)
+ 	}
+ 	GdkTexture *texture = gdk_memory_texture_new(width, height, format, bytes, stride);
+ 	g_bytes_unref(bytes);
++	/* recycle() frees the old texture/snapshot but also marks the Bitmap recycled; it stays
++	 * a live bitmap with the new pixels, so clear the flag again (Glide checks it). */
+ 	J__Bitmap__recycle(env, bitmap);
+ 	_SET_LONG_FIELD(bitmap, "texture", _INTPTR(texture));
+ 	_SET_LONG_FIELD(bitmap, "bytes", 0);
++	_SET_BOOL_FIELD(bitmap, "recycled", JNI_FALSE);
+ 	return ANDROID_BITMAP_RESULT_SUCCESS;
+ }

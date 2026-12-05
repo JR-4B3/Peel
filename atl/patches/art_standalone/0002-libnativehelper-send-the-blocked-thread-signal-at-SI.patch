@@ -1,4 +1,8 @@
-Subject: libnativehelper: send the blocked-thread signal at SIGRTMAX - 2
+From e7009b343fe6d34782f744113c0516cd7145f051 Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Sat, 5 Dec 2026 13:41:08 +0100
+Subject: [PATCH 2/4] libnativehelper: send the blocked-thread signal at
+ SIGRTMAX - 2
 
 AsynchronousCloseMonitor interrupts threads blocked on a socket that
 another thread closes. It used __SIGRTMIN + 2 (signal 34). musl reserves
@@ -9,6 +13,9 @@ linux_close.cpp already do.
 
 Apply in the art_standalone tree with `git apply`.
 ---
+ libnativehelper/AsynchronousCloseMonitor.cpp | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
 diff --git a/libnativehelper/AsynchronousCloseMonitor.cpp b/libnativehelper/AsynchronousCloseMonitor.cpp
 index 0d25e482..7fa59ccd 100644
 --- a/libnativehelper/AsynchronousCloseMonitor.cpp

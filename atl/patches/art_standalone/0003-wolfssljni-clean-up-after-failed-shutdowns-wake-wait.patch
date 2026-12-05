@@ -1,8 +1,8 @@
-From d569a577947cff08da29982325906d0ad7e0b160 Mon Sep 17 00:00:00 2001
+From 88df9a84232c0c1139100681b2e4cdbd34e0b2eb Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
-Date: Fri, 4 Dec 2026 00:27:29 +0100
-Subject: [PATCH] wolfssljni: clean up after failed shutdowns, wake waits on
- closed sockets
+Date: Sat, 5 Dec 2026 13:41:08 +0100
+Subject: [PATCH 3/4] wolfssljni: clean up after failed shutdowns, wake waits
+ on  closed sockets
 
 - close() skipped freeSSL() and the socket close when the TLS shutdown
   threw, for example on a timeout, and a second close() then returned
@@ -33,7 +33,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  6 files changed, 585 insertions(+), 377 deletions(-)
 
 diff --git a/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c b/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c
-index f1af180..c9109ec 100644
+index f1af180c..c9109eca 100644
 --- a/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c
 +++ b/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c
 @@ -22,6 +22,9 @@
@@ -152,7 +152,7 @@ index f1af180..c9109ec 100644
  
  JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_connect
 diff --git a/external/wolfssljni/src/java/com/wolfssl/WolfSSLSession.java b/external/wolfssljni/src/java/com/wolfssl/WolfSSLSession.java
-index cae6da6..2a69810 100644
+index cae6da6d..2a69810c 100644
 --- a/external/wolfssljni/src/java/com/wolfssl/WolfSSLSession.java
 +++ b/external/wolfssljni/src/java/com/wolfssl/WolfSSLSession.java
 @@ -128,9 +128,9 @@ public class WolfSSLSession {
@@ -1668,7 +1668,7 @@ index cae6da6..2a69810 100644
  
          /* this will be registered with native wolfSSL library */
 diff --git a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java
-index 554cd80..a851a87 100644
+index 554cd80e..a851a87c 100644
 --- a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java
 +++ b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java
 @@ -372,6 +372,22 @@ public class WolfSSLAuthStore {
@@ -1695,7 +1695,7 @@ index 554cd80..a851a87 100644
       * Internal function to return a list of all session ID's
       * @param side server or client side to get list of ID's from
 diff --git a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLEngineHelper.java b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLEngineHelper.java
-index 3879c5d..07b5572 100644
+index 3879c5db..07b55729 100644
 --- a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLEngineHelper.java
 +++ b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLEngineHelper.java
 @@ -801,6 +801,10 @@ public class WolfSSLEngineHelper {
@@ -1710,7 +1710,7 @@ index 3879c5d..07b5572 100644
      }
  }
 diff --git a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java
-index f626041..aff893d 100644
+index f626041a..aff893dd 100644
 --- a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java
 +++ b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java
 @@ -580,6 +580,11 @@ public class WolfSSLImplementSSLSession implements SSLSession {
@@ -1726,7 +1726,7 @@ index f626041..aff893d 100644
       * Should be called on shutdown to save an owned copy of the session pointer
       */
 diff --git a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLSocket.java b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLSocket.java
-index cf59ed4..45390ac 100644
+index cf59ed4f..45390ac6 100644
 --- a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLSocket.java
 +++ b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLSocket.java
 @@ -1486,59 +1486,64 @@ public class WolfSSLSocket extends SSLSocket {
@@ -1838,6 +1838,3 @@ index cf59ed4..45390ac 100644
              }
  
          } catch (IllegalStateException e) {
--- 
-2.56.1
-

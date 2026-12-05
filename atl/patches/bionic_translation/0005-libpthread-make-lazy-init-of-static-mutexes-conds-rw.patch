@@ -1,8 +1,8 @@
 From df63296cced981144662ea6b35940652c8feaece Mon Sep 17 00:00:00 2001
 From: JR-4B3 <rabe.fynn@zohomail.eu>
 Date: Thu, 3 Dec 2026 20:25:05 +0100
-Subject: [PATCH] libpthread: make lazy init of static mutexes, conds, rwlocks
- and semaphores atomic
+Subject: [PATCH 5/5] libpthread: make lazy init of static mutexes, conds,
+ rwlocks and semaphores atomic
 
 Bionic objects initialized statically (PTHREAD_MUTEX_INITIALIZER, which
 every std::mutex in libc++ uses) get their glibc/musl object on first
@@ -102,6 +102,3 @@ index b958205..e426a8f 100644
  }
  
  int bionic_pthread_cond_destroy(bionic_cond_t *cond)
--- 
-2.56.1
-
