@@ -5,7 +5,7 @@
 // unpack beside it and switch current, so the running Peel is never changed. A source checkout has
 // no version.json and updates through git instead.
 import { accessSync, constants, existsSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -84,6 +84,12 @@ async function run(args: string[], cwd?: string, env: Record<string, string> = {
 const validVersion = (version: unknown): version is string =>
   typeof version === "string" && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version);
 
+const processAlive = (pid: number) => {
+  if (pid === process.pid) return true;
+  // EPERM: the process runs under another account.
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+};
+
 // Downloads, checks, and unpacks a release into <root>/versions/<version>, installs its packages,
 // and then points <root>/current at it. A folder that already holds what the release starts
 // (the binary, or src/index.ts) is reused. ready runs before the switch, and an error from it
@@ -105,6 +111,16 @@ export async function installRelease(release: Release, root: string, status: (te
   // binary may not have.
   if (!release.binary && execIsPeel && !externalBun())
     throw new Error(`Peel ${release.version} runs on Bun, which is not installed. Install it from https://bun.sh to switch to it.`);
+  // An install that was killed leaves <version>.<pid>.partial, .old or .failed beside the
+  // versions. One killed between its two renames leaves only the .old copy, while current may
+  // still name it, so that copy comes back before anything else.
+  for (const name of await readdir(versions).catch(() => [] as string[])) {
+    const leftover = /^(.+)\.(\d+)\.(partial|old|failed)$/.exec(name);
+    if (!leftover || processAlive(Number(leftover[2]))) continue;
+    const path = join(versions, name);
+    if (leftover[1] === release.version && leftover[3] === "old" && !existsSync(target)) await rename(path, target);
+    else await rm(path, { recursive: true, force: true });
+  }
   // The folder a new copy replaced. It stays until the launcher and current name the new copy,
   // and comes back if that fails, since an older launcher may still start it.
   let replaced: string | undefined;

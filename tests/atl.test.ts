@@ -23,8 +23,6 @@ test("the settings for bit-perfect hi-res replace the app's own values and keep 
   mkdirSync(prefs(), { recursive: true });
   const playback = join(prefs(), "com.apple.android.music.playback_preferences.xml");
   writeFileSync(playback, `<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <boolean name="key_lossless_enabled" value="false" />\n    <string name="key_wifi_audio_quality">HIGH_QUALITY</string>\n    <int name="subscription_status" value="1" />\n</map>\n`);
-  // ATL restores a preferences file from a .bak beside it, which would undo the settings.
-  writeFileSync(`${playback}.bak`, "old");
   await applySettings();
   const xml = readFileSync(playback, "utf8");
   expect(xml).toContain('<boolean name="key_lossless_enabled" value="true" />');
@@ -37,6 +35,24 @@ test("the settings for bit-perfect hi-res replace the app's own values and keep 
   // Applying them again changes nothing.
   await applySettings();
   expect(readFileSync(playback, "utf8")).toBe(xml);
+});
+
+// Android moves the file to .bak before it writes a new one. A write that stopped part way leaves
+// both, and ATL loads the .bak, so Peel's settings start from it and the .bak goes only after.
+test("a preferences backup that a stopped write left behind counts in place of the file", async () => {
+  mkdirSync(prefs(), { recursive: true });
+  const playback = join(prefs(), "com.apple.android.music.playback_preferences.xml");
+  writeFileSync(`${playback}.bak`, `<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <int name="subscription_status" value="1" />\n    <string name="kept">yes</string>\n</map>\n`);
+  writeFileSync(playback, `<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <boolean name="key_lo`);
+  expect(signedIn()).toBe(true);
+  await applySettings();
+  const xml = readFileSync(playback, "utf8");
+  expect(xml).toContain('<int name="subscription_status" value="1" />');
+  expect(xml).toContain('<string name="kept">yes</string>');
+  expect(xml).toContain('<boolean name="key_lossless_enabled" value="true" />');
+  expect(xml).not.toContain("key_lo`");
+  expect(existsSync(`${playback}.bak`)).toBe(false);
+  expect(signedIn()).toBe(true);
 });
 
 test("an empty preferences file, which Android writes as <map />, gets the settings too", async () => {
@@ -138,6 +154,12 @@ test.skipIf(process.platform !== "linux")("an APK update that stopped before the
     expect(atlStatus().apple).toBe("5.1");
     expect(existsSync(`${apk}.old`)).toBe(false);
     expect(existsSync(`${apk}.done.123`)).toBe(false);
+    // A damaged list counts as no APKs, and a damaged backup is not restored.
+    writeFileSync(join(apk, "apks.json"), "{}");
+    expect(appleInstalled()).toBe(false);
+    set(apk, "5.1"); set(`${apk}.old`, "5.0"); writeFileSync(join(`${apk}.old`, "apks.json"), JSON.stringify({ version: "5.0", files: ["../escape.apk"] }));
+    await expect(atlController()).rejects.toThrow("not signed in");
+    expect(atlStatus().apple).toBe("5.1");
   } finally { rmSync(join(home, "runtime"), { recursive: true, force: true }); }
 });
 
@@ -180,6 +202,10 @@ test.skipIf(!Bun.which("tar") || !atlSupported())("the runtime downloads, must m
     expect(readFileSync(join(runtime, "usr", "lib", "java", "dex", "android_translation_layer", "natives", "a-rather-long-folder-name", "libtranslation_layer_main_with_a_long_name.so"), "utf8")).toBe("library");
     // The same runtime again is not downloaded.
     expect(await installRuntime(() => {})).toBe(false);
+    // A marked runtime that lost its program installs again.
+    rmSync(join(runtime, "bin", "android-translation-layer"));
+    expect(await installRuntime(() => {})).toBe(true);
+    expect(existsSync(join(runtime, "bin", "android-translation-layer"))).toBe(true);
   } finally {
     server.stop(true);
     process.env.PEEL_ATL_RUNTIME = join(home, "runtime");

@@ -58,7 +58,7 @@ trap 'rm -f "$peel_new_launcher"' EXIT
   else
     printf 'dir=%q\n' "$peel_project_dir"
   fi
-  printf 'cd "$dir" || exit 1\n'
+  printf 'cd "$dir" 2>/dev/null || { echo "Peel is missing from $dir. Run the Peel installer again." >&2; exit 1; }\n'
   printf 'if [[ -x "$dir/peel" ]]; then exec "$dir/peel" "$@"; fi\n'
   # A source folder, or a version from before Peel was compiled, runs on Bun. The launcher looks
   # for it each time, since Bun may come after the launcher: first where it was at install, as a

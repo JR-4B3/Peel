@@ -2,7 +2,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { createTestRenderer } from "@opentui/core/testing";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaults, readPreferences, savePreferences, saveTerminalConfig, type Preferences } from "../src/config";
@@ -253,6 +253,15 @@ test.skipIf(process.platform === "win32")("the binary of an installed source ver
   await build("nightly", "0.3.0-nightly.test", "engine", "host", true);
   await expect(update.installRelease(await update.latestRelease("nightly"), root, undefined, async () => { throw new Error("no launcher"); })).rejects.toThrow("no launcher");
   expect(readFileSync(join(root, "current"), "utf8")).toBe("0.2.0");
+  // An install killed between moving the folder aside and putting the new one in leaves only the
+  // old copy, which the next install puts back. Leftovers of other killed installs go.
+  const ended = Bun.spawn(["true"]); await ended.exited;
+  await writeFile(join(folder, "kept"), "");
+  await rename(folder, `${folder}.${ended.pid}.old`);
+  await mkdir(join(root, "versions", `0.3.0-nightly.test.${ended.pid}.partial`));
+  await update.installRelease(binary, root);
+  expect(existsSync(join(folder, "kept"))).toBe(true);
+  expect(readdirSync(join(root, "versions")).sort()).toEqual(["0.2.0", "0.3.0-nightly.test"]);
 });
 
 test("a channel without a release says so", async () => {

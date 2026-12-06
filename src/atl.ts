@@ -10,7 +10,7 @@
 import { FFIType, dlopen } from "bun:ffi";
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -39,21 +39,34 @@ export function atlDirs() {
 
 interface Apks { version: string; files: string[] }
 function apks(dir = atlDirs().apk): Apks | undefined {
-  try { return JSON.parse(readFileSync(join(dir, "apks.json"), "utf8")); } catch { return undefined; }
+  try {
+    const list = JSON.parse(readFileSync(join(dir, "apks.json"), "utf8"));
+    // A damaged list counts as none: the files must be names in the folder.
+    const valid = typeof list?.version === "string" && Array.isArray(list.files) && list.files.length > 0
+      && list.files.every((name: unknown) => typeof name === "string" && name !== "" && !/[\\/]/.test(name) && name !== "..");
+    return valid ? list : undefined;
+  } catch { return undefined; }
 }
 // A folder of APKs whose list names files that are all there, as a backup must be to come back.
 function completeApks(dir: string) {
   const list = apks(dir);
-  return !!list?.files.length && list.files.every(name => { try { return statSync(join(dir, name)).size > 0; } catch { return false; } });
+  return !!list && list.files.every(name => { try { return statSync(join(dir, name)).size > 0; } catch { return false; } });
 }
 const prefsFile = (name: string) => join(atlDirs().app, `${APPLE}.apk_`, "shared_prefs", name);
+// Android moves a preferences file to .bak before it writes a new one and deletes the .bak once
+// the new file is complete. A .bak left behind means a write stopped part way, and ATL loads the
+// .bak in place of the file, so Peel reads it first too.
+function prefsText(path: string) {
+  for (const file of [`${path}.bak`, path]) { try { return readFileSync(file, "utf8"); } catch {} }
+  return undefined;
+}
 
 export const runtimeInstalled = () => existsSync(join(atlDirs().runtime, "bin", "android-translation-layer"));
 // The APKs an update moved aside count too: the next start puts them back (recoverApks).
 export const appleInstalled = () => !!apks() || completeApks(`${atlDirs().apk}.old`);
 // Apple Music records an active subscription once the listener signed in.
 export function signedIn() {
-  try { return /<int name="subscription_status" value="1"\s*\/>/.test(readFileSync(prefsFile(`${APPLE}.playback_preferences.xml`), "utf8")); } catch { return false; }
+  return /<int name="subscription_status" value="1"\s*\/>/.test(prefsText(prefsFile(`${APPLE}.playback_preferences.xml`)) ?? "");
 }
 // The runtime and Apple Music's native libraries are built for x86_64.
 export const atlSupported = () => process.platform === "linux" && process.arch === "x64";
@@ -79,7 +92,7 @@ const xmlEscape = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&
 export async function applySettings() {
   for (const [file, values] of Object.entries(SETTINGS)) {
     const path = prefsFile(file);
-    let xml = existsSync(path) ? await readFile(path, "utf8") : "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n</map>\n";
+    let xml = prefsText(path) ?? "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n</map>\n";
     // Android writes an empty map as <map />.
     xml = xml.replace(/<map\s*\/>/, "<map>\n</map>");
     for (const [name, value] of Object.entries(values)) {
@@ -88,10 +101,10 @@ export async function applySettings() {
       xml = existing.test(xml) ? xml.replace(existing, line) : xml.replace("</map>", `    ${line}\n</map>`);
     }
     await mkdir(join(path, ".."), { recursive: true, mode: 0o700 });
-    // ATL restores a file from a .bak beside it, so none may stay behind.
-    await rm(`${path}.bak`, { force: true });
     await writeFile(`${path}.part`, xml, { mode: 0o600 });
     await rename(`${path}.part`, path);
+    // Only once the new file is complete: ATL would load a .bak left beside it instead.
+    await rm(`${path}.bak`, { force: true });
   }
 }
 
@@ -341,8 +354,9 @@ async function launch(say: (text: string) => void): Promise<Access> {
   const atl = child("atl", join(dirs.runtime, "bin", "android-translation-layer"), ["-X", "-Xmx512m", "--instrument", "android.media.session.PeelPlayback",
     ...files.files.map(name => join(dirs.apk, name))], { cwd: dirs.apk, env }, "atl.log");
   const current: Running = { weston, atl, access, display };
-  running = current;
+  // Before the player counts as running: a failed write stops it again (start calls atlStop).
   writeFileSync(pidFile(), JSON.stringify([atl.pid, weston.pid]), { mode: 0o600 });
+  running = current;
   // ATL and Weston live and end together.
   atl.once("exit", () => { if (alive(weston)) signal(weston, "SIGTERM"); if (running === current) running = undefined; });
   weston.once("exit", () => { if (alive(atl)) signal(atl, "SIGKILL"); if (running === current) running = undefined; });
@@ -381,7 +395,8 @@ const runtimeMark = () => join(atlDirs().runtime, ".peel-runtime");
 // A runtime from PEEL_ATL_RUNTIME, as a developer builds it, is always the one to use.
 // PEEL_ATL_RUNTIME_URL and PEEL_ATL_RUNTIME_SHA256 name another archive, for tests and trials.
 const runtimeSha = () => process.env.PEEL_ATL_RUNTIME_SHA256 || RUNTIME.sha256;
-const runtimeCurrent = () => !!process.env.PEEL_ATL_RUNTIME || (() => { try { return readFileSync(runtimeMark(), "utf8").trim() === runtimeSha(); } catch { return false; } })();
+// A marked folder that lost its files counts as outdated, so setup installs it again.
+const runtimeCurrent = () => !!process.env.PEEL_ATL_RUNTIME || (runtimeInstalled() && (() => { try { return readFileSync(runtimeMark(), "utf8").trim() === runtimeSha(); } catch { return false; } })());
 
 // The files of a tar archive (ustar, with GNU or pax long names), without its top folder, written
 // into dest. Only folders and plain files: the runtime has no links.
