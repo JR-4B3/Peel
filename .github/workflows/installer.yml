@@ -5,10 +5,10 @@ name: Installer
 
 on:
   pull_request:
-    paths: [install.sh, install.ps1, src/update.ts, src/config.ts, src/build.ts, src/app.ts, src/file-lock.ts, src/main.ts, scripts/install-local.*, scripts/package.ts, .github/workflows/installer.yml]
+    paths: [install.sh, install.ps1, src/update.ts, src/config.ts, src/build.ts, src/app.ts, src/main.ts, scripts/install-local.*, scripts/package.ts, .github/workflows/installer.yml]
   push:
     branches: [main]
-    paths: [install.sh, install.ps1, src/update.ts, src/config.ts, src/build.ts, src/app.ts, src/file-lock.ts, src/main.ts, scripts/install-local.*, scripts/package.ts, .github/workflows/installer.yml]
+    paths: [install.sh, install.ps1, src/update.ts, src/config.ts, src/build.ts, src/app.ts, src/main.ts, scripts/install-local.*, scripts/package.ts, .github/workflows/installer.yml]
   schedule:
     - cron: "41 3 * * 1"
   workflow_dispatch:
@@ -133,16 +133,12 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
-      # On Linux the binary's updater installs a release that has only the source, from a stand-in
-      # for GitHub's API, and the launcher then starts it with that Bun.
       - if: matrix.target == 'linux-x64'
         run: |
-          mkdir -p api/tags
-          jq -n --arg dist "file://$PWD/dist" '{tag_name: "nightly", prerelease: true, assets: ["peel.tar.gz", "SHASUMS256.txt", "version.json"] | map({name: ., browser_download_url: "\($dist)/\(.)"})}' > api/tags/nightly
-          PEEL_RELEASES_API="file://$PWD/api" ~/.local/bin/peel --install-release --channel nightly
-          version=$(cat ~/.local/share/peel/current)
-          test -f ~/.local/share/peel/versions/$version/src/index.ts
-          ! test -e ~/.local/share/peel/versions/$version/peel || { echo "The binary is still there." >&2; exit 1; }
+          root=~/.local/share/peel dir=~/.local/share/peel/versions/0.0.1-source
+          mkdir -p "$dir" && tar -xzf dist/peel.tar.gz -C "$dir"
+          (cd "$dir" && bun install --frozen-lockfile --production)
+          printf 0.0.1-source > "$root/current"
           ~/.local/bin/peel --version | grep -F "$(git rev-parse --short=7 HEAD)"
       - if: matrix.target == 'windows-x64'
         shell: pwsh
@@ -159,17 +155,9 @@ jobs:
           $version = & "$root\bin\peel.cmd" --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ($version -notmatch (git rev-parse --short=7 HEAD)) { throw "Started $version, not this branch's source." }
-          # A version folder that is gone gets a message instead of a cmd error.
-          Set-Content -NoNewline -Path (Join-Path $root 'current') -Value '0.0.2-gone'
-          $output = cmd /c "`"$root\bin\peel.cmd`" --version 2>&1"
-          if ($LASTEXITCODE -ne 1) { throw "peel.cmd exited with $LASTEXITCODE for a missing version." }
-          if ("$output" -notmatch 'Peel is missing from') { throw "Unexpected output: $output" }
-          # The step's result is the last command's exit code, here the launcher's expected 1.
-          exit 0
 
-  # Peels from before the binaries install the source archive with Bun. The next update finds the
-  # binary of the same version, puts it beside the source, and replaces the old launcher, after
-  # which peel starts without Bun.
+  # Peels from before the binaries install the source archive with Bun. The next update replaces
+  # their launcher with one that starts binaries and source folders alike.
   source:
     needs: package
     runs-on: ubuntu-latest
@@ -193,7 +181,6 @@ jobs:
           mkdir -p api/tags
           jq -n --arg dist "file://$PWD/dist" '{tag_name: "nightly", prerelease: true, assets: ["peel.tar.gz", "peel-linux-x64.tar.gz", "SHASUMS256.txt", "version.json"] | map({name: ., browser_download_url: "\($dist)/\(.)"})}' > api/tags/nightly
           (cd "$root/versions/$version" && PEEL_RELEASES_API="file://$GITHUB_WORKSPACE/api" bun -e 'const { checkForUpdate } = await import("./src/update.ts"); console.log((await checkForUpdate("nightly", true)).message)')
-          test -x "$root/versions/$version/peel"
           grep -q "Peel launcher 2" ~/.local/bin/peel
           env PATH=/usr/bin:/bin ~/.local/bin/peel --version | grep -F "$(git rev-parse --short=7 HEAD)"
 
@@ -232,8 +219,6 @@ jobs:
           if ($code) { throw "The install through the old launcher exited with $code." }
           if ($output -match 'is not recognized|cannot find|syntax') { throw "cmd read on in the new launcher." }
           if (-not (Select-String -Path $launcher -Pattern 'Peel launcher 2' -Quiet)) { throw "The launcher was not replaced." }
-          $version = Get-Content (Join-Path $root 'current')
-          if (-not (Test-Path (Join-Path $root "versions\$version\peel.exe"))) { throw "peel.exe was not installed beside the source." }
           $env:Path = ($env:Path -split ';' | Where-Object { $_ -notlike '*bun*' }) -join ';'
           $installed = & $launcher --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

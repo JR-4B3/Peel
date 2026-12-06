@@ -4,14 +4,13 @@
 // <root>/versions/<version>, and <root>/current names the version the launcher starts. Updates
 // unpack beside it and switch current, so the running Peel is never changed. A source checkout has
 // no version.json and updates through git instead.
-import { accessSync, closeSync, constants, existsSync, openSync, readSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { appDir, binaryName, bunCommand, commandEnv, execIsPeel, externalBun, launcherPath, peelCommand } from "./app";
+import { appDir, bunCommand, commandEnv, execIsPeel, externalBun, launcherPath, peelCommand } from "./app";
 import { compareBuilds, hiresBuild } from "./build";
-import { tryLockFile } from "./file-lock";
 import { readPreferences, saveJson, type Channel } from "./config";
 
 export const repository = process.env.PEEL_REPOSITORY ?? "JR-4B3/Peel";
@@ -85,89 +84,18 @@ async function run(args: string[], cwd?: string, env: Record<string, string> = {
 const validVersion = (version: unknown): version is string =>
   typeof version === "string" && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version);
 
-// Whether the launcher can start the version in dir: a binary that can run, or the source with Bun.
-// Whether the program at path runs on this computer: an ELF, Mach-O or PE file for this CPU, or a
-// script. Another computer with another CPU may share the install folder and leave its own binary.
-export function fitsHere(path: string, platform = process.platform, arch = process.arch) {
-  const head = Buffer.alloc(512);
-  let length = 0;
-  try { const fd = openSync(path, "r"); try { length = readSync(fd, head, 0, head.length, 0); } finally { closeSync(fd); } } catch { return false; }
-  if (length >= 2 && head[0] === 0x23 && head[1] === 0x21) return true;
-  const machine = ({ linux: { x64: 62, arm64: 183 }, darwin: { x64: 0x01000007, arm64: 0x0100000c }, win32: { x64: 0x8664, arm64: 0xaa64 } } as Record<string, Record<string, number>>)[platform]?.[arch];
-  if (machine === undefined) return true;
-  if (platform === "linux") return length >= 20 && head.readUInt32BE(0) === 0x7f454c46 && head.readUInt16LE(18) === machine;
-  if (platform === "darwin") return length >= 8 && head.readUInt32LE(0) === 0xfeedfacf && head.readUInt32LE(4) === machine;
-  if (length < 0x40 || head.toString("latin1", 0, 2) !== "MZ") return false;
-  const pe = head.readUInt32LE(0x3c);
-  return pe + 6 <= length && head.toString("latin1", pe, pe + 4) === "PE\0\0" && head.readUInt16LE(pe + 4) === machine;
-}
-
-// Like the launchers, anything in the binary's place counts as the binary.
-function startable(dir: string) {
-  const binary = join(dir, binaryName);
-  if (existsSync(binary)) {
-    try {
-      const file = statSync(binary);
-      if (process.platform !== "win32") accessSync(binary, constants.X_OK);
-      return file.isFile() && file.size > 0 && fitsHere(binary);
-    } catch { return false; }
-  }
-  return existsSync(join(dir, "src", "index.ts")) && (!execIsPeel || !!externalBun());
-}
-
-// One install or update at a time per root: two would replace and restore the same folders and
-// launcher. The operating system holds the lock (src/file-lock.ts), so it ends with its process.
-// Within a process, a second call waits too.
-export async function withInstallLock<T>(root: string, install: () => Promise<T>, status: (text: string) => void = () => {}): Promise<T> {
-  await mkdir(root, { recursive: true });
-  const file = join(root, "install.lock"), until = Date.now() + 15 * 60_000;
-  let release = tryLockFile(file);
-  if (!release) status("Waiting for another Peel install to finish...");
-  for (; !release; release = tryLockFile(file)) {
-    if (Date.now() > until) throw new Error("Another Peel install is still running. Try again once it finished.");
-    await Bun.sleep(250);
-  }
-  try { return await install(); } finally { release(); }
-}
-
 // Downloads, checks, and unpacks a release into <root>/versions/<version>, installs its packages,
-// and then points <root>/current at it. A folder that already holds what the release starts
-// (the binary, or src/index.ts) is reused. ready runs before the switch, and an error from it
-// leaves current as it was. Callers hold the install lock (withInstallLock).
+// and then points <root>/current at it. A release already there is reused. ready runs before the
+// switch, such as writing a launcher that can start the release, and an error from it leaves
+// current as it was.
 export async function installRelease(release: Release, root: string, status: (text: string) => void = () => {}, ready?: (dir: string) => Promise<void>) {
   if (!validVersion(release.version)) throw new Error(`${JSON.stringify(release.version)} is not a valid Peel version.`);
-  const versions = join(root, "versions"), target = join(versions, release.version);
-  const entry = (dir: string) => release.binary ? join(dir, binaryName) : join(dir, "src", "index.ts");
-  // A folder starts this release when it names its version and holds its entry point, a binary
-  // that can run.
-  const usable = async (dir: string) => {
-    // A regular file with content: a folder or an emptied file in its place cannot start.
-    try { const file = statSync(entry(dir)); if (!file.isFile() || file.size === 0) return false; } catch { return false; }
-    if ((await currentBuild(dir))?.version !== release.version) return false;
-    if (!release.binary) return true;
-    if (!fitsHere(entry(dir))) return false;
-    if (process.platform === "win32") return true;
-    try { accessSync(entry(dir), constants.X_OK); return true; } catch { return false; }
-  };
-  // The launcher starts a source version with the Bun on PATH, which a computer that got Peel as a
-  // binary may not have.
+  // The launcher starts a source release with an installed Bun, which a computer that got Peel as
+  // a binary may not have.
   if (!release.binary && execIsPeel && !externalBun())
     throw new Error(`Peel ${release.version} runs on Bun, which is not installed. Install it from https://bun.sh to switch to it.`);
-  // An install that was killed leaves <version>~<pid>.partial, .old or .failed beside the
-  // versions; no version has a ~. One killed between its two renames leaves only the .old copy,
-  // while current may still name it, so that copy comes back before anything else. The caller
-  // holds the install lock, so these belong to installs that ended.
-  for (const name of await readdir(versions).catch(() => [] as string[])) {
-    const leftover = /^(.+)~\d+\.(partial|old|failed)$/.exec(name);
-    if (!leftover) continue;
-    const path = join(versions, name), version = join(versions, leftover[1]);
-    if (leftover[2] === "old" && validVersion(leftover[1]) && !existsSync(version)) await rename(path, version);
-    else await rm(path, { recursive: true, force: true });
-  }
-  // The folder a new copy replaced. It stays until the launcher and current name the new copy,
-  // and comes back if that fails, since an older launcher may still start it.
-  let replaced: string | undefined;
-  if (!await usable(target)) {
+  const versions = join(root, "versions"), target = join(versions, release.version);
+  if (!existsSync(join(target, "version.json"))) {
     status(`Downloading Peel ${release.version}...`);
     const [archive, sums] = await Promise.all([fetch(release.archive), fetch(release.sums)]);
     if (!archive.ok || !sums.ok) throw new Error(`Could not download Peel ${release.version}: HTTP ${archive.ok ? sums.status : archive.status}.`);
@@ -176,7 +104,7 @@ export async function installRelease(release: Release, root: string, status: (te
     if (!expected || new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== expected) throw new Error(`Peel ${release.version} did not match its published checksum.`);
     // The archive goes into a folder only this account can open. A fixed name in the shared temp
     // folder could be replaced by another account between the download and tar.
-    const partial = `${target}~${process.pid}.partial`, download = await mkdtemp(join(tmpdir(), "peel-download-")), file = join(download, "peel.tar.gz");
+    const partial = `${target}.${process.pid}.partial`, download = await mkdtemp(join(tmpdir(), "peel-download-")), file = join(download, "peel.tar.gz");
     await rm(partial, { recursive: true, force: true });
     await mkdir(partial, { recursive: true });
     try {
@@ -187,58 +115,23 @@ export async function installRelease(release: Release, root: string, status: (te
       await run([tar, "-xzf", file, "-C", partial]);
       const unpacked = await currentBuild(partial);
       if (unpacked?.version !== release.version) throw new Error(`The archive for Peel ${release.version} holds another version.`);
-      if (!await usable(partial)) throw new Error(`The archive for Peel ${release.version} lacks ${release.binary ? binaryName : "src/index.ts"}.`);
       if (!release.binary) {
         status(`Installing Peel ${release.version}...`);
         const install = bunCommand("install", "--frozen-lockfile", "--production");
         await run(install.cmd, partial, install.env);
       }
-      if (release.binary && existsSync(join(target, "src", "index.ts")) && (await currentBuild(target))?.version === release.version) {
-        // The source archive of this version is installed and may be running: the binary goes
-        // beside it, and the launcher starts the binary from then on.
-        // Whatever is in the binary's place, such as a folder, moves aside until the binary is in.
-        const bad = `${entry(target)}~${process.pid}.bad`;
-        if (existsSync(entry(target))) await rename(entry(target), bad);
-        try { await rename(join(partial, binaryName), entry(target)); } catch (error) {
-          if (existsSync(bad)) await rename(bad, entry(target)).catch(() => {});
-          throw error;
-        }
-        // With what an install killed here left in the binary's place.
-        for (const name of await readdir(target)) if (name.startsWith(`${binaryName}~`) && name.endsWith(".bad")) await rm(join(target, name), { recursive: true, force: true });
-      } else {
-        // A folder without its entry point is broken, so a new copy replaces it.
-        const old = `${target}~${process.pid}.old`;
-        if (existsSync(target)) { await rename(target, old); replaced = old; }
-        // Another Peel may have finished the same version first. Its copy is as good.
-        await rename(partial, target).catch(async error => {
-          if (await usable(target)) return;
-          // The old copy comes back, so a failed repair leaves what was there.
-          if (existsSync(old) && !existsSync(target)) await rename(old, target).catch(() => {});
-          replaced = undefined;
-          throw error;
-        });
-      }
+      // Another Peel may have finished the same version first. Its copy is as good.
+      await rename(partial, target).catch(error => { if (!existsSync(join(target, "version.json"))) throw error; });
     } finally {
       await rm(partial, { recursive: true, force: true });
       await rm(download, { recursive: true, force: true });
     }
   }
-  try {
-    await ready?.(target);
-    const pointer = join(root, `current.${process.pid}.tmp`);
-    await writeFile(pointer, release.version);
-    await rename(pointer, join(root, "current"));
-  } catch (error) {
-    if (replaced) {
-      const old = replaced, failed = `${target}~${process.pid}.failed`;
-      // Neither folder is deleted when the swap back fails halfway, so nothing working is lost.
-      replaced = undefined;
-      try { await rename(target, failed); await rename(old, target); await rm(failed, { recursive: true, force: true }); } catch {}
-    }
-    throw error;
-  } finally {
-    if (replaced) await rm(replaced, { recursive: true, force: true });
-  }
+  await ready?.(target);
+  const pointer = join(root, `current.${process.pid}.tmp`);
+  await writeFile(pointer, release.version);
+  await rename(pointer, join(root, "current"));
+
 }
 
 // Keep installed versions for rollback and for other Peel windows still using them.
@@ -300,16 +193,11 @@ async function update(channel: Channel, force: boolean, now: number, dir: string
   if (!force && last && last.channel === channel && last.running === build.version && now - last.checked < checkInterval) return { build, message: last.message, ...await readyVersion(dir) };
   let message: string;
   try {
-    // The release is looked up under the lock: one looked up before another install finished could
-    // be older than what that install chose.
-    const release = await withInstallLock(root, async () => {
-      const release = await latestRelease(channel);
-      // A launcher from before Peel was compiled starts only source folders, so it is replaced
-      // before current names a binary release.
-      await keepLauncherOnError(() => installRelease(release, root, undefined, async dir => {
-        if (release.binary && !await launcherStartsBinaries() && await installLauncher(dir, root, true)) throw new Error("Could not update the peel command for the new version.");
-      }));
-      return release;
+    const release = await latestRelease(channel);
+    // A launcher from before Peel was compiled starts only source folders, so it is replaced
+    // before current names a binary release.
+    await installRelease(release, root, undefined, async dir => {
+      if (release.binary && !await launcherStartsBinaries() && await installLauncher(dir, root, true)) throw new Error("Could not update the peel command for the new version.");
     });
     if (release.version === build.version) message = `${label}, the newest ${channel} build.`;
     else {
@@ -336,18 +224,6 @@ export async function installLauncher(dir = appDir, root = installRoot(dir), qui
   return await child.exited;
 }
 
-// Runs an install that may write a new launcher before it switches current. When the install
-// fails after that, the old launcher comes back, since the new one can name a root or version
-// that current does not have.
-async function keepLauncherOnError<T>(install: () => Promise<T>): Promise<T> {
-  const before = await readFile(launcherPath()).catch(() => undefined);
-  try { return await install(); } catch (error) {
-    const now = await readFile(launcherPath()).catch(() => undefined);
-    if (before && (!now || !now.equals(before))) await writeFile(launcherPath(), before, { mode: 0o755 }).catch(() => {});
-    throw error;
-  }
-}
-
 // Whether the peel command starts a version's compiled binary: launchers write "Peel launcher 2".
 export async function launcherStartsBinaries() {
   return (await readFile(launcherPath(), "utf8").catch(() => "")).includes("Peel launcher 2");
@@ -366,25 +242,14 @@ export async function installCommand(args: string[]) {
   const archive = option("--archive"), sums = option("--sums"), build = await currentBuild();
   if ((archive || sums) && !(archive && sums && build)) throw new Error(`--archive and --sums go together, run from the archive's unpacked copy${build ? "" : `, which has version.json (looked in ${appDir})`}.`);
   const name = archive ? basename(archive) : "";
-  // The launcher goes in before current names the new version, so an old launcher never starts a
-  // version it cannot run. The release is looked up under the lock, as in update.
-  await withInstallLock(root, async () => {
-    const release: Release = archive && sums && build
-      ? { ...build, archive: pathToFileURL(resolve(archive)).href, name, sums: pathToFileURL(resolve(sums)).href, binary: name !== "peel.tar.gz" }
-      : await latestRelease(channel);
-    // An installer that downloaded its archive before another one finished keeps the newer Peel of
-    // the same channel that one installed, and only renews the launcher for it.
-    const installed = (await readFile(join(root, "current"), "utf8").catch(() => "")).trim(), folder = join(root, "versions", installed);
-    const newer = validVersion(installed) && startable(folder) ? await currentBuild(folder) : undefined;
-    if (newer && newer.channel === release.channel && compareBuilds({ version: newer.version, time: newer.time ?? newer.date }, { version: release.version, time: release.time ?? release.date }) > 0) {
-      console.log(`Peel ${newer.version}, newer than ${release.version}, is installed already.`);
-      if (await installLauncher(folder, root)) throw new Error("The peel command could not be installed.");
-      return;
-    }
-    await keepLauncherOnError(() => installRelease(release, root, console.log, async dir => {
-      if (await installLauncher(dir, root)) throw new Error("The peel command could not be installed.");
-    }));
-  }, console.log);
+  const release: Release = archive && sums && build
+    ? { ...build, archive: pathToFileURL(resolve(archive)).href, name, sums: pathToFileURL(resolve(sums)).href, binary: name !== "peel.tar.gz" }
+    : await latestRelease(channel);
+  // The launcher goes in before current names the release, so an old launcher never starts a
+  // version it cannot run.
+  await installRelease(release, root, console.log, async dir => {
+    if (await installLauncher(dir, root)) throw new Error("The peel command could not be installed.");
+  });
   // The channel is a setting, so the installed Peel keeps updating from the same one.
   const preferences = await readPreferences();
   await saveJson("layout.json", { ...preferences, channel });

@@ -1,8 +1,8 @@
 // The settings page, the engine's stream quality, and release updates.
 import { afterEach, expect, test } from "bun:test";
 import { createTestRenderer } from "@opentui/core/testing";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaults, readPreferences, savePreferences, saveTerminalConfig, type Preferences } from "../src/config";
@@ -193,7 +193,11 @@ test("a release installs beside the running one and becomes current, and a damag
   expect(await readFile(join(root, "current"), "utf8")).toBe("0.2.0");
   expect(existsSync(join(root, "versions", "0.3.0-nightly.20261106.abcdef1"))).toBe(false);
   builds.nightly!.sum = undefined;
-  await update.installRelease(await update.latestRelease("nightly"), root);
+  // The launcher goes in first: when it cannot be written, current keeps naming the running release.
+  const nightly = await update.latestRelease("nightly");
+  await expect(update.installRelease(nightly, root, undefined, async () => { throw new Error("no launcher"); })).rejects.toThrow("no launcher");
+  expect(await readFile(join(root, "current"), "utf8")).toBe("0.2.0");
+  await update.installRelease(nightly, root);
   expect(await readFile(join(root, "current"), "utf8")).toBe("0.3.0-nightly.20261106.abcdef1");
 });
 
@@ -211,119 +215,6 @@ test.skipIf(process.platform === "win32")("a release with this computer's binary
   // The source release's window restarts into the binary, and the host's code counts as changed.
   expect(update.restartCommand("0.3.0-nightly.test", running, ["--debug"])).toEqual({ cmd: [join(folder, "peel"), "--debug"], cwd: folder, env: {} });
   expect((await update.readyVersion(running)).newHires).toBe(true);
-});
-
-test.skipIf(process.platform === "win32")("the binary of an installed source version goes beside it, a broken folder is replaced, and a failed launcher keeps current", async () => {
-  const { dir, build, update } = await releases();
-  const root = join(dir, "install"), folder = join(root, "versions", "0.2.0");
-  // An install from before Peel was compiled: the source archive of 0.2.0.
-  await build("stable", "0.2.0");
-  await update.installRelease(await update.latestRelease("stable"), root);
-  expect(existsSync(join(folder, "src", "index.ts"))).toBe(true);
-  // The same version's release gains a binary, which the source copy, maybe running, gets beside it.
-  await build("stable", "0.2.0", "engine", "host", true);
-  const binary = await update.latestRelease("stable");
-  await update.installRelease(binary, root);
-  expect(existsSync(join(folder, "peel"))).toBe(true);
-  expect(existsSync(join(folder, "src", "index.ts"))).toBe(true);
-  // A folder that lost its binary gets a new copy.
-  await rm(join(folder, "peel"));
-  await update.installRelease(binary, root);
-  expect(existsSync(join(folder, "peel"))).toBe(true);
-  expect(readdirSync(join(root, "versions"))).toEqual(["0.2.0"]);
-  // A folder in the binary's place, in the source copy, gives way to the binary.
-  await rm(join(folder, "peel"));
-  await mkdir(join(folder, "peel"));
-  await update.installRelease(binary, root);
-  expect(statSync(join(folder, "peel")).isFile()).toBe(true);
-  expect(existsSync(join(folder, "src", "index.ts"))).toBe(true);
-  // So does a binary for another CPU, left by another computer that shares the folder.
-  const elf = Buffer.alloc(64); elf.writeUInt32BE(0x7f454c46, 0); elf.writeUInt16LE(process.arch === "arm64" ? 62 : 183, 18);
-  await writeFile(join(folder, "peel"), elf, { mode: 0o755 });
-  await update.installRelease(binary, root);
-  expect(readFileSync(join(folder, "peel"), "utf8")).toStartWith("#!/bin/sh");
-  // So does one whose binary cannot run.
-  await chmod(join(folder, "peel"), 0o644);
-  await update.installRelease(binary, root);
-  expect(statSync(join(folder, "peel")).mode & 0o111).not.toBe(0);
-  // A source-only release of the same version replaces the folder, but when the launcher cannot
-  // be written the folder with the working binary comes back.
-  await rm(join(folder, "src"), { recursive: true });
-  await build("stable", "0.2.0");
-  await expect(update.installRelease(await update.latestRelease("stable"), root, undefined, async () => { throw new Error("no launcher"); })).rejects.toThrow("no launcher");
-  expect(statSync(join(folder, "peel")).isFile()).toBe(true);
-  expect(existsSync(join(folder, "src"))).toBe(false);
-  expect(readdirSync(join(root, "versions"))).toEqual(["0.2.0"]);
-  // When the launcher cannot be replaced, current keeps naming the version that runs.
-  await build("nightly", "0.3.0-nightly.test", "engine", "host", true);
-  await expect(update.installRelease(await update.latestRelease("nightly"), root, undefined, async () => { throw new Error("no launcher"); })).rejects.toThrow("no launcher");
-  expect(readFileSync(join(root, "current"), "utf8")).toBe("0.2.0");
-  // An install killed between moving the folder aside and putting the new one in leaves only the
-  // old copy, which the next install puts back, also one of another version. Leftovers of other
-  // killed installs go, and a version whose name ends like a leftover is not one.
-  await writeFile(join(folder, "kept"), "");
-  await rename(folder, `${folder}~123.old`);
-  await mkdir(join(root, "versions", "0.3.0-nightly.test~456.partial"));
-  await mkdir(join(root, "versions", "1.2.3-beta.999999.old"));
-  await rm(join(root, "versions", "0.3.0-nightly.test"), { recursive: true });
-  await update.installRelease(await update.latestRelease("nightly"), root);
-  expect(existsSync(join(folder, "kept"))).toBe(true);
-  expect(readdirSync(join(root, "versions")).sort()).toEqual(["0.2.0", "0.3.0-nightly.test", "1.2.3-beta.999999.old"]);
-});
-
-test("installs into one root wait for each other, and a lock whose process ended is taken over", async () => {
-  const { dir, update } = await releases();
-  const root = join(dir, "locked"), order: string[] = [];
-  const job = (name: string) => update.withInstallLock(root, async () => { order.push(`${name} in`); await Bun.sleep(100); order.push(`${name} out`); });
-  await Promise.all([job("a"), job("b")]);
-  // Either may go first, but never both at once.
-  expect(order.map(step => step.split(" ")[1])).toEqual(["in", "out", "in", "out"]);
-  expect(order[0].split(" ")[0]).toBe(order[1].split(" ")[0]);
-  // The lock is free again; its file stays.
-  const { tryLockFile } = await import("../src/file-lock");
-  const free = tryLockFile(join(root, "install.lock"));
-  expect(free).toBeDefined();
-  free!();
-  // Another process holds it until it is killed, without a chance to clean up.
-  const lockModule = join(import.meta.dir, "..", "src", "file-lock.ts");
-  const holder = Bun.spawn([process.execPath, "-e", `const { tryLockFile } = await import(${JSON.stringify(lockModule)}); console.log(tryLockFile(${JSON.stringify(join(root, "install.lock"))}) ? "held" : "busy"); await Bun.sleep(30000);`], { stdout: "pipe" });
-  try {
-    const reader = holder.stdout.getReader();
-    expect(new TextDecoder().decode((await reader.read()).value)).toStartWith("held");
-    expect(tryLockFile(join(root, "install.lock"))).toBeUndefined();
-    holder.kill("SIGKILL"); await holder.exited;
-    expect(await update.withInstallLock(root, async () => "taken")).toBe("taken");
-  } finally { holder.kill(); }
-});
-
-test("an update waiting for another install looks the release up once it may install", async () => {
-  const { dir, build, update } = await releases();
-  await build("stable", "0.2.0"); await build("nightly", "0.3.0-nightly.a");
-  const root = join(dir, "install"), running = join(root, "versions", "0.2.0");
-  await update.installRelease(await update.latestRelease("stable"), root);
-  // Another install holds the lock while the check starts, and installs a newer nightly.
-  let check: Promise<unknown> | undefined;
-  await update.withInstallLock(root, async () => {
-    check = update.checkForUpdate("nightly", true, Date.now(), running);
-    await Bun.sleep(300);
-    await build("nightly", "0.3.0-nightly.b");
-    await update.installRelease(await update.latestRelease("nightly"), root);
-  });
-  await check;
-  expect(await readFile(join(root, "current"), "utf8")).toBe("0.3.0-nightly.b");
-});
-
-test("a binary counts as this computer's only when it is built for its system and CPU", async () => {
-  const { fitsHere } = await import("../src/update");
-  expect(fitsHere(process.execPath)).toBe(true);
-  const other = process.arch === "arm64" ? "x64" : "arm64";
-  expect(fitsHere(process.execPath, process.platform, other)).toBe(false);
-  const dir = await mkdtemp(join(tmpdir(), "peel-fits-")); cleanup.push(() => rm(dir, { recursive: true, force: true }));
-  await writeFile(join(dir, "script"), "#!/bin/sh\n");
-  expect(fitsHere(join(dir, "script"))).toBe(true);
-  await writeFile(join(dir, "empty"), "");
-  expect(fitsHere(join(dir, "empty"))).toBe(false);
-  expect(fitsHere(join(dir, "missing"))).toBe(false);
 });
 
 test("a channel without a release says so", async () => {
