@@ -4,7 +4,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appleInstalled, applySettings, atlController, atlDirs, atlStatus, atlSupported, installRuntime, atlReady, playerElsewhere, signIn, signedIn } from "../src/atl";
+import { appleInstalled, applySettings, atlController, atlDirs, atlStatus, atlSupported, installRuntime, atlReady, playerElsewhere, retireWaydroid, signIn, signedIn } from "../src/atl";
 
 const home = mkdtempSync(join(tmpdir(), "peel-atl-"));
 // Bun runs every test file in one process, so the folders go back afterwards.
@@ -121,19 +121,28 @@ test.skipIf(process.platform !== "linux")("no player starts while another proces
     window.kill(); await window.exited;
     await expect(atlController()).rejects.toThrow("Apple Music is not installed");
   } finally { window.kill(); }
-  // A player whose host crashed is stopped, and the new host takes the lock.
-  // Its command line names another runtime, as after PEEL_ATL_RUNTIME changed: the recorded start time identifies it.
-  const player = holder("player", 999999999, [process.execPath, "-e", "await Bun.sleep(30000)", "/elsewhere/bin/android-translation-layer"]);
-  // A player another Peel started since is not the crashed one's, and stays.
-  writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify({ owner: { pid: 4242, start: "1" }, processes: [{ pid: player.pid, start: started(player.pid) }] }));
+  const ended = async (proc: { exited: Promise<number> }) => Promise.race([proc.exited.then(() => "ended"), Bun.sleep(300).then(() => "running")]);
+  // A player whose host crashed is stopped through its record, whatever its command line names
+  // (another runtime, after PEEL_ATL_RUNTIME changed), and the new host takes the lock.
+  const recorded = holder("player", 999999999, [process.execPath, "-e", "await Bun.sleep(30000)", "/elsewhere/bin/player"]);
+  writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify({ owner: { pid: 999999999, start: "1" }, processes: [{ pid: recorded.pid, start: started(recorded.pid) }] }));
+  try {
+    await expect(atlController()).rejects.toThrow("Apple Music is not installed");
+    expect(await ended(recorded)).toBe("ended");
+  } finally { recorded.kill(); }
+  // A host that crashed before it wrote the record leaves an ATL that holds the lock: found by its
+  // open lock file. A lock user that is not ATL stays, and the lock counts as held.
+  rmSync(join(atlDirs().data, "player.json"), { force: true });
+  const other = holder("player", 999999999, [process.execPath, "-e", "await Bun.sleep(30000)", "/elsewhere/bin/other"]);
   try {
     await expect(atlController()).rejects.toThrow("Hi-res plays in an open Peel");
-    expect(await Promise.race([player.exited, Bun.sleep(200).then(() => "running")])).toBe("running");
-    // The crashed Peel's own player is stopped, and the new host takes the lock.
-    writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify({ owner: { pid: 999999999, start: "1" }, processes: [{ pid: player.pid, start: started(player.pid) }] }));
+    expect(await ended(other)).toBe("running");
+  } finally { other.kill(); await other.exited; }
+  const unrecorded = holder("player", 999999999, [process.execPath, "-e", "await Bun.sleep(30000)", "/elsewhere/bin/android-translation-layer"]);
+  try {
     await expect(atlController()).rejects.toThrow("Apple Music is not installed");
-    expect(await player.exited).not.toBe(0);
-  } finally { player.kill(); rmSync(join(home, "runtime"), { recursive: true, force: true }); }
+    expect(await ended(unrecorded)).toBe("ended");
+  } finally { unrecorded.kill(); rmSync(join(home, "runtime"), { recursive: true, force: true }); }
 }, 15000);
 
 test.skipIf(process.platform !== "linux")("an APK update that stopped before the new APKs played gives the old ones back on the next start, if they are all there", async () => {
@@ -221,6 +230,29 @@ test.skipIf(process.platform !== "linux")("signing in again with an Apple Music 
     rmSync(join(home, "runtime"), { recursive: true, force: true });
   }
 }, 15000);
+
+test("setup removes the timers and command of the earlier Waydroid hi-res, and leaves other files", async () => {
+  const fake = join(home, "fake-home"), units = join(fake, ".config", "systemd", "user"), bin = join(fake, ".local", "bin");
+  mkdirSync(units, { recursive: true }); mkdirSync(bin, { recursive: true });
+  for (const unit of ["peel-hires-watchdog.timer", "peel-hires-update.service", "other.service"]) writeFileSync(join(units, unit), "");
+  writeFileSync(join(bin, "peel-hires"), "#!/bin/sh\n# Runs peel-hires from the Peel release that /x/current names.\n");
+  const saved = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, PATH: process.env.PATH };
+  // No systemctl on PATH, so the test cannot stop this computer's own units.
+  Object.assign(process.env, { HOME: fake, XDG_CONFIG_HOME: join(fake, ".config"), PATH: join(home, "no-tools") });
+  try {
+    const said: string[] = [];
+    await retireWaydroid(text => said.push(text));
+    expect(readdirSync(units)).toEqual(["other.service"]);
+    expect(existsSync(join(bin, "peel-hires"))).toBe(false);
+    expect(said[0]).toContain("sudo rm -r /usr/local/libexec/peel-hires");
+    // Nothing left: nothing to say. Another program's peel-hires stays.
+    writeFileSync(join(bin, "peel-hires"), "#!/bin/sh\necho mine\n");
+    said.length = 0;
+    await retireWaydroid(text => said.push(text));
+    expect(said).toEqual([]);
+    expect(existsSync(join(bin, "peel-hires"))).toBe(true);
+  } finally { for (const [name, value] of Object.entries(saved)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } }
+});
 
 test("a runtime missing Weston counts as not installed", async () => {
   mkdirSync(join(home, "runtime", "bin"), { recursive: true });

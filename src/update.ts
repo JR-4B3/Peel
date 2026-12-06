@@ -86,11 +86,16 @@ const validVersion = (version: unknown): version is string =>
   typeof version === "string" && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version);
 
 // Whether the launcher can start the version in dir: a binary that can run, or the source with Bun.
+// Like the launchers, anything in the binary's place counts as the binary.
 function startable(dir: string) {
-  try {
-    const binary = join(dir, binaryName), file = statSync(binary);
-    if (file.isFile() && file.size > 0) { if (process.platform !== "win32") accessSync(binary, constants.X_OK); return true; }
-  } catch {}
+  const binary = join(dir, binaryName);
+  if (existsSync(binary)) {
+    try {
+      const file = statSync(binary);
+      if (process.platform !== "win32") accessSync(binary, constants.X_OK);
+      return file.isFile() && file.size > 0;
+    } catch { return false; }
+  }
   return existsSync(join(dir, "src", "index.ts")) && (!execIsPeel || !!externalBun());
 }
 

@@ -9,7 +9,7 @@
 // runtime runs beside ATL.
 import { FFIType, dlopen } from "bun:ffi";
 import { spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { chmod, cp, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -180,6 +180,20 @@ function playerPids(owner?: Owner): number[] {
 }
 function killLeftovers(owner?: Owner) {
   for (const pid of playerPids(owner)) signal(pid, "SIGKILL");
+  // A Peel that crashed between starting ATL and writing player.json leaves an ATL that holds the
+  // lock with no record: the processes with app.lock open whose command is ATL. Only while the lock
+  // note still names that Peel: a new holder writes its note before it starts its own ATL.
+  const note = holder();
+  if (owner && note?.pid === owner.pid && note.start === owner.start) for (const pid of lockUsers()) {
+    try { if (readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("android-translation-layer")) signal(pid, "SIGKILL"); } catch {}
+  }
+}
+function lockUsers(): number[] {
+  let lock: string;
+  try { lock = realpathSync(lockFile()); } catch { return []; }
+  return readdirSync("/proc").filter(name => /^\d+$/.test(name) && Number(name) !== process.pid).map(Number).filter(pid => {
+    try { return readdirSync(`/proc/${pid}/fd`).some(fd => { try { return readlinkSync(`/proc/${pid}/fd/${fd}`) === lock; } catch { return false; } }); } catch { return false; }
+  });
 }
 // Whether this process's player runs and answers, as opposed to starting or stopped.
 export const atlRunning = () => !!running && alive(running.atl) && alive(running.weston);
@@ -660,8 +674,12 @@ async function openSignIn(say: (text: string) => void) {
       if (!again && signedIn()) { await sleep(3000); say("Signed in."); return; }
       if (!alive(app)) {
         // An Apple Music that failed within seconds never showed its window, whatever it signed in before.
-        if (app.exitCode && Date.now() - opened < 15000) throw new Error(`Apple Music's window could not open. See ${log("signin.log")}`);
-        if (again && signedIn()) { say("Signed in."); return; }
+        const failed = !!app.exitCode || !!app.signalCode;
+        if (failed && Date.now() - opened < 15000) throw new Error(`Apple Music's window could not open. See ${log("signin.log")}`);
+        if (again && signedIn()) {
+          say(failed ? `Apple Music closed with an error (see ${log("signin.log")}). It still has an active subscription, so hi-res keeps working. To switch accounts, run peel --hires signin again.` : "Signed in.");
+          return;
+        }
         throw new Error("Apple Music closed before the sign-in finished. Run peel --hires signin again.");
       }
       if (!again && Date.now() > until) throw new Error("Not signed in after 15 minutes.");
@@ -719,8 +737,34 @@ async function allowSongRates(say: (text: string) => void) {
   else say(`PipeWire did not take the rates from 44.1 to 192 kHz yet, so songs are resampled to ${current.length ? current.join(", ") : "48000"} Hz. ${file} sets them once PipeWire restarts (systemctl --user restart pipewire).`);
 }
 
+// Peel's earlier hi-res ran Android in Waydroid, with user timers that call ~/.local/bin/peel-hires
+// from the installed release. Releases no longer have it, so the timers would fail every few
+// minutes. Setup stops and removes them. The root parts need sudo and stay; the message says how.
+const WAYDROID_UNITS = ["peel-hires-watchdog.timer", "peel-hires-update.timer", "peel-hires-watchdog.service", "peel-hires-update.service", "peel-hires-display.service", "peel-hires-session@.service"];
+export async function retireWaydroid(say: (text: string) => void) {
+  const units = join(xdg("XDG_CONFIG_HOME", ".config"), "systemd", "user"), command = join(process.env.HOME || homedir(), ".local", "bin", "peel-hires");
+  const found = WAYDROID_UNITS.filter(unit => existsSync(join(units, unit)));
+  let wrapper = false;
+  try {
+    // Only the command that install.sh wrote: a script naming Peel's release, or a link into hires/bin.
+    const link = (() => { try { return readlinkSync(command); } catch { return undefined; } })();
+    wrapper = link ? link.endsWith(join("hires", "bin", "peel-hires")) : readFileSync(command, "utf8").includes("Runs peel-hires from the Peel release");
+  } catch {}
+  if (!found.length && !wrapper) return;
+  const systemctl = Bun.which("systemctl");
+  if (systemctl && found.length) {
+    Bun.spawnSync([systemctl, "--user", "disable", "--now", "peel-hires-watchdog.timer", "peel-hires-update.timer"], { stdout: "ignore", stderr: "ignore", timeout: 30000 });
+    Bun.spawnSync([systemctl, "--user", "stop", "peel-hires-session@headless.service", "peel-hires-session@visible.service", "peel-hires-display.service"], { stdout: "ignore", stderr: "ignore", timeout: 60000 });
+  }
+  for (const unit of found) await rm(join(units, unit), { force: true });
+  if (systemctl && found.length) Bun.spawnSync([systemctl, "--user", "daemon-reload"], { stdout: "ignore", stderr: "ignore", timeout: 30000 });
+  if (wrapper) await rm(command, { force: true });
+  say("Removed the timers and peel-hires command of Peel's earlier Waydroid hi-res. Its root parts stay: remove them with sudo rm -r /usr/local/libexec/peel-hires /var/lib/peel-hires /etc/sudoers.d/peel-hires, and Waydroid itself if nothing else uses it.");
+}
+
 export async function atlSetup(say: (text: string) => void = console.log) {
   requireSupported();
+  await retireWaydroid(say);
   await installRuntime(say);
   await updateApple(say);
   if (!signedIn()) await signIn(say);

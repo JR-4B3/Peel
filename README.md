@@ -79,6 +79,8 @@ peel --hires status   # show what is installed
 
 It needs an x86_64 Linux PC with PipeWire. [atl/README.md](atl/README.md) describes the runtime and its patches.
 
+Peel's earlier hi-res ran Android in Waydroid. `peel --hires setup` stops and removes its user timers and the `peel-hires` command. The parts its installer put in with sudo stay until you remove them: `sudo rm -r /usr/local/libexec/peel-hires /var/lib/peel-hires /etc/sudoers.d/peel-hires`, and Waydroid itself if nothing else uses it.
+
 ## Devices
 
 Open Peel on two computers on the same network and press `d` on both. Choose the other computer under nearby devices, and check that both screens show the same six-digit code. You pair once, and a third computer joins the whole group with one more pairing.
