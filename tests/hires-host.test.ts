@@ -237,7 +237,7 @@ beforeAll(async () => {
   writeFileSync(runs, ""); writeFileSync(join(temporary, "pacat-runs"), "");
   await writeFile(join(temporary, "bin", "pactl"), [
     "#!/bin/sh",
-    `if [ "$4" = sinks ]; then if [ -e '${join(temporary, "device-rate")}' ]; then read -r device < '${join(temporary, "device-rate")}'; echo '[{"index":1,"sample_specification":"s32le 2ch '$device'Hz"}]'; else echo '[]'; fi; exit 0; fi`,
+    `if [ "$4" = sinks ]; then device=96000; [ -e '${rate}' ] && read -r device < '${rate}'; [ -e '${join(temporary, "device-rate")}' ] && read -r device < '${join(temporary, "device-rate")}'; echo '[{"index":1,"sample_specification":"s32le 2ch '$device'Hz"}]'; exit 0; fi`,
     `printf x >> '${runs}'`,
     `if [ -e '${join(temporary, "no-stream")}' ]; then echo '[]'; exit 0; fi`,
     `rate=96000; [ -e '${rate}' ] && read -r rate < '${rate}'`,

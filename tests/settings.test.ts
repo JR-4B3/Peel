@@ -274,10 +274,38 @@ test("installs into one root wait for each other, and a lock whose process ended
   // Either may go first, but never both at once.
   expect(order.map(step => step.split(" ")[1])).toEqual(["in", "out", "in", "out"]);
   expect(order[0].split(" ")[0]).toBe(order[1].split(" ")[0]);
-  expect(existsSync(join(root, "install.lock"))).toBe(false);
-  const ended = Bun.spawn([process.execPath, "-e", ""]); await ended.exited;
-  await writeFile(join(root, "install.lock"), String(ended.pid));
-  expect(await update.withInstallLock(root, async () => "taken")).toBe("taken");
+  // The lock is free again; its file stays.
+  const { tryLockFile } = await import("../src/file-lock");
+  const free = tryLockFile(join(root, "install.lock"));
+  expect(free).toBeDefined();
+  free!();
+  // Another process holds it until it is killed, without a chance to clean up.
+  const lockModule = join(import.meta.dir, "..", "src", "file-lock.ts");
+  const holder = Bun.spawn([process.execPath, "-e", `const { tryLockFile } = await import(${JSON.stringify(lockModule)}); console.log(tryLockFile(${JSON.stringify(join(root, "install.lock"))}) ? "held" : "busy"); await Bun.sleep(30000);`], { stdout: "pipe" });
+  try {
+    const reader = holder.stdout.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toStartWith("held");
+    expect(tryLockFile(join(root, "install.lock"))).toBeUndefined();
+    holder.kill("SIGKILL"); await holder.exited;
+    expect(await update.withInstallLock(root, async () => "taken")).toBe("taken");
+  } finally { holder.kill(); }
+});
+
+test("an update waiting for another install looks the release up once it may install", async () => {
+  const { dir, build, update } = await releases();
+  await build("stable", "0.2.0"); await build("nightly", "0.3.0-nightly.a");
+  const root = join(dir, "install"), running = join(root, "versions", "0.2.0");
+  await update.installRelease(await update.latestRelease("stable"), root);
+  // Another install holds the lock while the check starts, and installs a newer nightly.
+  let check: Promise<unknown> | undefined;
+  await update.withInstallLock(root, async () => {
+    check = update.checkForUpdate("nightly", true, Date.now(), running);
+    await Bun.sleep(300);
+    await build("nightly", "0.3.0-nightly.b");
+    await update.installRelease(await update.latestRelease("nightly"), root);
+  });
+  await check;
+  expect(await readFile(join(root, "current"), "utf8")).toBe("0.3.0-nightly.b");
 });
 
 test("a channel without a release says so", async () => {

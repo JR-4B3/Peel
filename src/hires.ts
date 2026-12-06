@@ -1256,10 +1256,12 @@ export async function runHiresHost() {
   }
 
   // The playing song's own rate, from the audio track Apple Music plays it on, and the rate its
-  // device in PipeWire runs at, read by the silence watcher.
+  // device in PipeWire runs at, read by the silence watcher. Without the device's rate, a stream
+  // at another rate than the song still shows the song is resampled; a stream at the song's rate
+  // says nothing about the device, so no output rate is reported.
   function rates(): Pick<Playback, "sampleRate" | "outputRate"> {
-    const song = current.rateItem === current.item ? current.songRate : undefined;
-    const output = deviceRate() ?? knownRate();
+    const song = current.rateItem === current.item ? current.songRate : undefined, stream = knownRate();
+    const output = deviceRate() ?? (stream !== song ? stream : undefined);
     return { ...song ? { sampleRate: song } : {}, ...output ? { outputRate: output } : {} };
   }
 

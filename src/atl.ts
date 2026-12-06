@@ -65,7 +65,7 @@ function prefsText(path: string) {
 
 export const runtimeInstalled = () => ["android-translation-layer", "weston"].every(name => existsSync(join(atlDirs().runtime, "bin", name)));
 // The APKs an update moved aside count too: the next start puts them back (recoverApks).
-export const appleInstalled = () => !!apks() || completeApks(`${atlDirs().apk}.old`);
+export const appleInstalled = () => completeApks(atlDirs().apk) || completeApks(`${atlDirs().apk}.old`);
 // Apple Music records an active subscription once the listener signed in.
 export function signedIn() {
   return /<int name="subscription_status" value="1"\s*\/>/.test(prefsText(prefsFile(`${APPLE}.playback_preferences.xml`)) ?? "");
@@ -329,7 +329,7 @@ async function launch(say: (text: string) => void): Promise<Access> {
   // A Peel update can bring a new runtime.
   if (RUNTIME.sha256 && !runtimeCurrent()) await installRuntime(say, true);
   interrupted();
-  if (!files) throw new Error("Apple Music is not installed for hi-res. Run: peel --hires setup");
+  if (!files || !completeApks(dirs.apk)) throw new Error("Apple Music is not installed for hi-res. Run: peel --hires setup");
   if (!signedIn()) throw new Error("Apple Music is not signed in. Run: peel --hires signin");
   await Promise.all([dirs.state, dirs.cache, dirs.app].map(dir => mkdir(dir, { recursive: true, mode: 0o700 })));
   await applySettings();
@@ -631,7 +631,7 @@ async function openSignIn(say: (text: string) => void) {
   // The APKs as they are now that no update can swap them.
   recoverApks();
   const dirs = atlDirs(), files = apks();
-  if (!files) throw new Error("Set up hi-res first: peel --hires setup");
+  if (!files || !completeApks(dirs.apk)) throw new Error("Set up hi-res first: peel --hires setup");
   await Promise.all([dirs.state, dirs.cache, dirs.app].map(dir => mkdir(dir, { recursive: true, mode: 0o700 })));
   await applySettings();
   // Signed in already, the listener signs in again or switches accounts, and closes the window.
@@ -643,6 +643,8 @@ async function openSignIn(say: (text: string) => void) {
   const app = spawn(join(dirs.runtime, "bin", "android-translation-layer"), ["-w", "1100", "-h", "800", "-X", "-Xmx512m", ...files.files.map(name => join(dirs.apk, name))],
     { cwd: dirs.apk, env, stdio: ["ignore", out, out, ...(lockFd !== undefined ? [lockFd] : [])] });
   closeSync(out);
+  // A runtime whose program cannot run: the wait below then reports that Apple Music closed.
+  app.once("error", error => { failedToStart.add(app); try { appendFileSync(log("signin.log"), `\nCould not start Apple Music: ${error.message}\n`); } catch {} });
   const stop = () => { signal(app, "SIGKILL"); process.exit(130); };
   process.once("SIGINT", stop).once("SIGTERM", stop).once("SIGHUP", stop);
   try {
@@ -721,7 +723,7 @@ export async function atlSetup(say: (text: string) => void = console.log) {
 export function atlStatus() {
   const dirs = atlDirs();
   return {
-    runtime: runtimeInstalled() ? `${dirs.runtime}${runtimeCurrent() ? "" : " (outdated)"}` : "missing", apple: apks()?.version ?? "missing", signedIn: signedIn(),
+    runtime: runtimeInstalled() ? `${dirs.runtime}${runtimeCurrent() ? "" : " (outdated)"}` : "missing", apple: apks() ? `${apks()!.version}${completeApks(dirs.apk) ? "" : " (incomplete, run peel --hires update)"}` : "missing", signedIn: signedIn(),
     running: running && alive(running.atl) ? running.atl.pid : playerPids()[0], logs: dirs.state,
     // Rates missing here reach the device resampled. peel --hires setup adds them.
     pipewireRates: (() => { const rates = allowedRates(), forced = forcedRate(); return rates ? `${rates.join(" ")}${forced ? ` (forced to ${forced} Hz)` : ""}` : "PipeWire not found"; })(),

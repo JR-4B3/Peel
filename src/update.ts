@@ -4,13 +4,14 @@
 // <root>/versions/<version>, and <root>/current names the version the launcher starts. Updates
 // unpack beside it and switch current, so the running Peel is never changed. A source checkout has
 // no version.json and updates through git instead.
-import { accessSync, closeSync, constants, existsSync, openSync, statSync, writeSync } from "node:fs";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { appDir, binaryName, bunCommand, commandEnv, execIsPeel, externalBun, launcherPath, peelCommand } from "./app";
 import { compareBuilds, hiresBuild } from "./build";
+import { tryLockFile } from "./file-lock";
 import { readPreferences, saveJson, type Channel } from "./config";
 
 export const repository = process.env.PEEL_REPOSITORY ?? "JR-4B3/Peel";
@@ -84,44 +85,19 @@ async function run(args: string[], cwd?: string, env: Record<string, string> = {
 const validVersion = (version: unknown): version is string =>
   typeof version === "string" && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version);
 
-const processAlive = (pid: number) => {
-  if (pid === process.pid) return true;
-  // EPERM: the process runs under another account.
-  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
-};
-
 // One install or update at a time per root: two would replace and restore the same folders and
-// launcher. A lock whose process ended is taken over. Within a process, a second call waits too.
+// launcher. The operating system holds the lock (src/file-lock.ts), so it ends with its process.
+// Within a process, a second call waits too.
 export async function withInstallLock<T>(root: string, install: () => Promise<T>, status: (text: string) => void = () => {}): Promise<T> {
   await mkdir(root, { recursive: true });
-  const file = join(root, "install.lock");
-  let told = false;
-  for (const until = Date.now() + 15 * 60_000; ; await Bun.sleep(250)) {
-    try {
-      const fd = openSync(file, "wx");
-      try { writeSync(fd, String(process.pid)); } finally { closeSync(fd); }
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-    const text = await readFile(file, "utf8").catch(() => undefined);
-    if (text === undefined) continue;
-    const pid = Number(text);
-    // An empty file is one whose writer is between creating and writing it, or was killed there.
-    const stale = Number.isInteger(pid) && pid > 0 ? !processAlive(pid) : Date.now() - (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0) > 10_000;
-    if (stale) {
-      // Moved aside first, and back if another process took the lock in between.
-      const aside = `${file}~${process.pid}.stale`;
-      if (await rename(file, aside).then(() => true, () => false)) {
-        if ((await readFile(aside, "utf8").catch(() => "")) === text) await rm(aside, { force: true });
-        else await rename(aside, file).catch(() => rm(aside, { force: true }));
-      }
-      continue;
-    }
-    if (Date.now() > until) throw new Error(`Another Peel install (process ${pid}) is still running. Try again once it finished.`);
-    if (!told) { told = true; status("Waiting for another Peel install to finish..."); }
+  const file = join(root, "install.lock"), until = Date.now() + 15 * 60_000;
+  let release = tryLockFile(file);
+  if (!release) status("Waiting for another Peel install to finish...");
+  for (; !release; release = tryLockFile(file)) {
+    if (Date.now() > until) throw new Error("Another Peel install is still running. Try again once it finished.");
+    await Bun.sleep(250);
   }
-  try { return await install(); } finally { await rm(file, { force: true }); }
+  try { return await install(); } finally { release(); }
 }
 
 // Downloads, checks, and unpacks a release into <root>/versions/<version>, installs its packages,
@@ -292,12 +268,17 @@ async function update(channel: Channel, force: boolean, now: number, dir: string
   if (!force && last && last.channel === channel && last.running === build.version && now - last.checked < checkInterval) return { build, message: last.message, ...await readyVersion(dir) };
   let message: string;
   try {
-    const release = await latestRelease(channel);
-    // A launcher from before Peel was compiled starts only source folders, so it is replaced
-    // before current names a binary release.
-    await withInstallLock(root, () => keepLauncherOnError(() => installRelease(release, root, undefined, async dir => {
-      if (release.binary && !await launcherStartsBinaries() && await installLauncher(dir, root, true)) throw new Error("Could not update the peel command for the new version.");
-    })));
+    // The release is looked up under the lock: one looked up before another install finished could
+    // be older than what that install chose.
+    const release = await withInstallLock(root, async () => {
+      const release = await latestRelease(channel);
+      // A launcher from before Peel was compiled starts only source folders, so it is replaced
+      // before current names a binary release.
+      await keepLauncherOnError(() => installRelease(release, root, undefined, async dir => {
+        if (release.binary && !await launcherStartsBinaries() && await installLauncher(dir, root, true)) throw new Error("Could not update the peel command for the new version.");
+      }));
+      return release;
+    });
     if (release.version === build.version) message = `${label}, the newest ${channel} build.`;
     else {
       message = `Peel ${release.version} is installed. Restart Peel from Settings, or it starts the next time you open Peel.`;
@@ -353,14 +334,16 @@ export async function installCommand(args: string[]) {
   const archive = option("--archive"), sums = option("--sums"), build = await currentBuild();
   if ((archive || sums) && !(archive && sums && build)) throw new Error(`--archive and --sums go together, run from the archive's unpacked copy${build ? "" : `, which has version.json (looked in ${appDir})`}.`);
   const name = archive ? basename(archive) : "";
-  const release: Release = archive && sums && build
-    ? { ...build, archive: pathToFileURL(resolve(archive)).href, name, sums: pathToFileURL(resolve(sums)).href, binary: name !== "peel.tar.gz" }
-    : await latestRelease(channel);
   // The launcher goes in before current names the new version, so an old launcher never starts a
-  // version it cannot run.
-  await withInstallLock(root, () => keepLauncherOnError(() => installRelease(release, root, console.log, async dir => {
-    if (await installLauncher(dir, root)) throw new Error("The peel command could not be installed.");
-  })), console.log);
+  // version it cannot run. The release is looked up under the lock, as in update.
+  await withInstallLock(root, async () => {
+    const release: Release = archive && sums && build
+      ? { ...build, archive: pathToFileURL(resolve(archive)).href, name, sums: pathToFileURL(resolve(sums)).href, binary: name !== "peel.tar.gz" }
+      : await latestRelease(channel);
+    await keepLauncherOnError(() => installRelease(release, root, console.log, async dir => {
+      if (await installLauncher(dir, root)) throw new Error("The peel command could not be installed.");
+    }));
+  }, console.log);
   // The channel is a setting, so the installed Peel keeps updating from the same one.
   const preferences = await readPreferences();
   await saveJson("layout.json", { ...preferences, channel });
