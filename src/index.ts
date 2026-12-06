@@ -25,9 +25,10 @@ try {
   } else if (process.argv.includes("--hires")) {
     const atl = await import("./atl");
     const command = process.argv[process.argv.indexOf("--hires") + 1];
-    if (command === "setup") await atl.atlSetup();
-    else if (command === "signin") await atl.signIn();
-    else if (command === "update") { await atl.installRuntime(); await atl.updateApple(console.log, process.argv.includes("--force")); }
+    const say = atl.terminalSay();
+    if (command === "setup") await atl.atlSetup(say);
+    else if (command === "signin") { await atl.signIn(say); say("If Peel is open, quit it with q and start it again to play through hi-res."); }
+    else if (command === "update") { await atl.installRuntime(say); await atl.updateApple(say, process.argv.includes("--force")); }
     else if (command === "status") console.log(JSON.stringify(atl.atlStatus(), null, 2));
     else { console.log("peel --hires setup|signin|update|status"); process.exitCode = 2; }
   } else if (process.argv.includes("--try")) {

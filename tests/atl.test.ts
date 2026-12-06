@@ -32,10 +32,24 @@ test("the settings for bit-perfect hi-res replace the app's own values and keep 
   expect(xml.match(/key_lossless_enabled/g)).toHaveLength(1);
   expect(existsSync(`${playback}.bak`)).toBe(false);
   expect(readFileSync(join(prefs(), "preferences.xml"), "utf8")).toContain('<boolean name="key_sound_check" value="false" />');
-  expect(readFileSync(join(prefs(), "preferences.xml"), "utf8")).toContain('<boolean name="key_shown_whats_new" value="true" />');
+  const app = readFileSync(join(prefs(), "preferences.xml"), "utf8");
+  expect(app).toContain('<boolean name="key_shown_whats_new" value="true" />');
+  expect(app).toContain('<boolean name="diagnostics_dialog_shown" value="true" />');
+  expect(app).toContain('<boolean name="allow_diagnostics" value="false" />');
+  expect(app).toContain('<boolean name="key_signin_interrupted" value="false" />');
   // Applying them again changes nothing.
   await applySettings();
   expect(readFileSync(playback, "utf8")).toBe(xml);
+});
+
+// Sign-in opens Apple Music's sign-in at once; the player afterwards starts without it.
+test("sign-in sets the interrupted sign-in flag and the player clears it", async () => {
+  await applySettings(true);
+  expect(readFileSync(join(prefs(), "preferences.xml"), "utf8")).toContain('<boolean name="key_signin_interrupted" value="true" />');
+  await applySettings();
+  const app = readFileSync(join(prefs(), "preferences.xml"), "utf8");
+  expect(app).toContain('<boolean name="key_signin_interrupted" value="false" />');
+  expect(app.match(/key_signin_interrupted/g)).toHaveLength(1);
 });
 
 // Android moves the file to .bak before it writes a new one. A write that stopped part way leaves
