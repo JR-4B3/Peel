@@ -254,14 +254,30 @@ test.skipIf(process.platform === "win32")("the binary of an installed source ver
   await expect(update.installRelease(await update.latestRelease("nightly"), root, undefined, async () => { throw new Error("no launcher"); })).rejects.toThrow("no launcher");
   expect(readFileSync(join(root, "current"), "utf8")).toBe("0.2.0");
   // An install killed between moving the folder aside and putting the new one in leaves only the
-  // old copy, which the next install puts back. Leftovers of other killed installs go.
-  const ended = Bun.spawn(["true"]); await ended.exited;
+  // old copy, which the next install puts back, also one of another version. Leftovers of other
+  // killed installs go, and a version whose name ends like a leftover is not one.
   await writeFile(join(folder, "kept"), "");
-  await rename(folder, `${folder}.${ended.pid}.old`);
-  await mkdir(join(root, "versions", `0.3.0-nightly.test.${ended.pid}.partial`));
-  await update.installRelease(binary, root);
+  await rename(folder, `${folder}~123.old`);
+  await mkdir(join(root, "versions", "0.3.0-nightly.test~456.partial"));
+  await mkdir(join(root, "versions", "1.2.3-beta.999999.old"));
+  await rm(join(root, "versions", "0.3.0-nightly.test"), { recursive: true });
+  await update.installRelease(await update.latestRelease("nightly"), root);
   expect(existsSync(join(folder, "kept"))).toBe(true);
-  expect(readdirSync(join(root, "versions")).sort()).toEqual(["0.2.0", "0.3.0-nightly.test"]);
+  expect(readdirSync(join(root, "versions")).sort()).toEqual(["0.2.0", "0.3.0-nightly.test", "1.2.3-beta.999999.old"]);
+});
+
+test("installs into one root wait for each other, and a lock whose process ended is taken over", async () => {
+  const { dir, update } = await releases();
+  const root = join(dir, "locked"), order: string[] = [];
+  const job = (name: string) => update.withInstallLock(root, async () => { order.push(`${name} in`); await Bun.sleep(100); order.push(`${name} out`); });
+  await Promise.all([job("a"), job("b")]);
+  // Either may go first, but never both at once.
+  expect(order.map(step => step.split(" ")[1])).toEqual(["in", "out", "in", "out"]);
+  expect(order[0].split(" ")[0]).toBe(order[1].split(" ")[0]);
+  expect(existsSync(join(root, "install.lock"))).toBe(false);
+  const ended = Bun.spawn([process.execPath, "-e", ""]); await ended.exited;
+  await writeFile(join(root, "install.lock"), String(ended.pid));
+  expect(await update.withInstallLock(root, async () => "taken")).toBe("taken");
 });
 
 test("a channel without a release says so", async () => {

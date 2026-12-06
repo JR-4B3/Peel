@@ -159,6 +159,11 @@ jobs:
           $version = & "$root\bin\peel.cmd" --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ($version -notmatch (git rev-parse --short=7 HEAD)) { throw "Started $version, not this branch's source." }
+          # A version folder that is gone gets a message instead of a cmd error.
+          Set-Content -NoNewline -Path (Join-Path $root 'current') -Value '0.0.2-gone'
+          $output = cmd /c "`"$root\bin\peel.cmd`" --version 2>&1"
+          if ($LASTEXITCODE -ne 1) { throw "peel.cmd exited with $LASTEXITCODE for a missing version." }
+          if ("$output" -notmatch 'Peel is missing from') { throw "Unexpected output: $output" }
 
   # Peels from before the binaries install the source archive with Bun. The next update finds the
   # binary of the same version, puts it beside the source, and replaces the old launcher, after

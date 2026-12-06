@@ -9,7 +9,7 @@
 // runtime runs beside ATL.
 import { FFIType, dlopen } from "bun:ffi";
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { chmod, cp, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -29,7 +29,9 @@ export function atlDirs() {
   const data = join(xdg("XDG_DATA_HOME", ".local/share"), "peel", "hires"), cache = join(xdg("XDG_CACHE_HOME", ".cache"), "peel", "hires");
   return {
     runtime: process.env.PEEL_ATL_RUNTIME || join(cache, "runtime"),
-    apk: join(data, "apk"), app: join(data, "app"),
+    // The app lock and the player's process IDs sit beside the app data they guard, so two Peels
+    // with different state folders still meet at one lock.
+    data, apk: join(data, "apk"), app: join(data, "app"),
     // ATL's own caches (compiled app, fonts) stay out of the listener's ~/.cache: ATL's newer
     // fontconfig once wrote cache files there that older applications could not read.
     cache: join(cache, "atl-cache"), downloads: join(cache, "downloads"),
@@ -43,14 +45,14 @@ function apks(dir = atlDirs().apk): Apks | undefined {
     const list = JSON.parse(readFileSync(join(dir, "apks.json"), "utf8"));
     // A damaged list counts as none: the files must be names in the folder.
     const valid = typeof list?.version === "string" && Array.isArray(list.files) && list.files.length > 0
-      && list.files.every((name: unknown) => typeof name === "string" && name !== "" && !/[\\/]/.test(name) && name !== "..");
+      && list.files.every((name: unknown) => typeof name === "string" && /\.apk$/.test(name) && !/[\\/]/.test(name));
     return valid ? list : undefined;
   } catch { return undefined; }
 }
 // A folder of APKs whose list names files that are all there, as a backup must be to come back.
 function completeApks(dir: string) {
   const list = apks(dir);
-  return !!list && list.files.every(name => { try { return statSync(join(dir, name)).size > 0; } catch { return false; } });
+  return !!list && list.files.every(name => { try { const file = statSync(join(dir, name)); return file.isFile() && file.size > 0; } catch { return false; } });
 }
 const prefsFile = (name: string) => join(atlDirs().app, `${APPLE}.apk_`, "shared_prefs", name);
 // Android moves a preferences file to .bak before it writes a new one and deletes the .bak once
@@ -61,7 +63,7 @@ function prefsText(path: string) {
   return undefined;
 }
 
-export const runtimeInstalled = () => existsSync(join(atlDirs().runtime, "bin", "android-translation-layer"));
+export const runtimeInstalled = () => ["android-translation-layer", "weston"].every(name => existsSync(join(atlDirs().runtime, "bin", name)));
 // The APKs an update moved aside count too: the next start puts them back (recoverApks).
 export const appleInstalled = () => !!apks() || completeApks(`${atlDirs().apk}.old`);
 // Apple Music records an active subscription once the listener signed in.
@@ -115,7 +117,9 @@ interface Running { weston: ChildProcess; atl: ChildProcess; access: Access; dis
 let running: Running | undefined;
 let starting: Promise<Access> | undefined;
 
-const alive = (child?: ChildProcess) => !!child && child.exitCode === null && child.signalCode === null;
+// A command that could not start (a runtime missing a file) never exits, so it counts as ended.
+const failedToStart = new WeakSet<ChildProcess>();
+const alive = (child?: ChildProcess) => !!child && child.exitCode === null && child.signalCode === null && !failedToStart.has(child);
 const log = (name: string) => {
   const path = join(atlDirs().state, name);
   // Logs restart with each start, and a log that grew past 20 MB starts over.
@@ -161,7 +165,7 @@ let displays = 0;
 
 // The processes of the running player, so a host that ended without stopping them (killed, or
 // crashed) does not leave a second Apple Music playing beside the next one.
-const pidFile = () => join(atlDirs().state, "player.json");
+const pidFile = () => join(atlDirs().data, "player.json");
 function playerPids(): number[] {
   try {
     const pids: number[] = JSON.parse(readFileSync(pidFile(), "utf8"));
@@ -183,7 +187,7 @@ export const playerElsewhere = () => !running && playerPids().length > 0;
 // last ATL that uses the data ended, also when the Peel that started it crashed. The lock nests
 // within a process. app.lock.json names the holder for the messages.
 type LockKind = "player" | "signin" | "update";
-const lockFile = () => join(atlDirs().state, "app.lock"), holderFile = () => `${lockFile()}.json`;
+const lockFile = () => join(atlDirs().data, "app.lock"), holderFile = () => `${lockFile()}.json`;
 const busy: Record<LockKind, string> = {
   player: "Hi-res plays in an open Peel. Close Peel, then run this again.",
   signin: "Apple Music's sign-in window is open. Finish signing in or close it, then try again.",
@@ -215,7 +219,7 @@ async function takeLock(fd: number): Promise<LockKind | undefined> {
 }
 async function lockApp(kind: LockKind) {
   if (lockDepth > 0) { lockDepth++; return; }
-  mkdirSync(atlDirs().state, { recursive: true, mode: 0o700 });
+  mkdirSync(atlDirs().data, { recursive: true, mode: 0o700 });
   const fd = openSync(lockFile(), "a", 0o600);
   const held = await takeLock(fd);
   if (held) { closeSync(fd); throw new Error(busy[held] ?? busy.player); }
@@ -234,7 +238,7 @@ function unlockApp() {
 // lockApp makes. A player from a Peel without the lock counts too.
 async function refuseWhilePlaying() {
   if (lockDepth > 0) return;
-  mkdirSync(atlDirs().state, { recursive: true, mode: 0o700 });
+  mkdirSync(atlDirs().data, { recursive: true, mode: 0o700 });
   const fd = openSync(lockFile(), "a", 0o600);
   let held: LockKind | undefined;
   try { held = await takeLock(fd); } finally { closeSync(fd); }
@@ -293,6 +297,11 @@ function child(kind: "weston" | "atl", command: string, args: string[], options:
   closeSync(out);
   children.set(proc, kind);
   proc.once("exit", () => children.delete(proc));
+  // Without a listener, a command that cannot start would end the whole process.
+  proc.once("error", error => {
+    failedToStart.add(proc); children.delete(proc);
+    try { appendFileSync(log(logName), `\nCould not start ${command}: ${error.message}\n`); } catch {}
+  });
   return proc;
 }
 
@@ -454,7 +463,7 @@ export async function installRuntime(say: (text: string) => void = console.log, 
     await mkdir(fresh, { recursive: true, mode: 0o700 });
     const archive = Buffer.concat(chunks); chunks.length = 0;
     await untar(Bun.zstdDecompressSync(archive), fresh);
-    if (!existsSync(join(fresh, "bin", "android-translation-layer"))) throw new Error("The downloaded hi-res runtime is incomplete.");
+    if (!["android-translation-layer", "weston"].every(name => existsSync(join(fresh, "bin", name)))) throw new Error("The downloaded hi-res runtime is incomplete.");
     await writeFile(join(fresh, ".peel-runtime"), sum);
     // A host starting its player holds the lock already. Anyone else takes it, so no player or
     // sign-in starts on a runtime that is being replaced.
@@ -538,7 +547,7 @@ export async function updateApple(say: (text: string) => void = console.log, for
   if (!want || !/^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/.test(want)) throw new Error("Could not read the newest Apple Music version.");
   // An update that stopped halfway is undone first, so the version compared is the one that plays.
   if (existsSync(`${dirs.apk}.old`)) { await lockApp("update"); try { recoverApks(); } finally { unlockApp(); } }
-  if (apks()?.version === want && !force) { say(`Apple Music ${want} is current.`); return false; }
+  if (apks()?.version === want && completeApks(dirs.apk) && !force) { say(`Apple Music ${want} is current.`); return false; }
   await refuseWhilePlaying();
   say(`Downloading Apple Music ${want}...`);
   await mkdir(dirs.downloads, { recursive: true, mode: 0o700 });
@@ -658,12 +667,20 @@ export const SONG_RATES = [44100, 48000, 88200, 96000, 176400, 192000];
 // Bun.spawnSync throws for a command that is not installed.
 const pwMetadata = () => Bun.which("pw-metadata", { PATH: process.env.PATH ?? "" });
 // The rates PipeWire may switch a device to, or undefined without PipeWire.
-export function allowedRates(): number[] | undefined {
+function setting(key: string) {
   const bin = pwMetadata();
   if (!bin) return undefined;
-  const read = Bun.spawnSync([bin, "-n", "settings", "0", "clock.allowed-rates"], { stdout: "pipe", stderr: "ignore", timeout: 5000 });
+  const read = Bun.spawnSync([bin, "-n", "settings", "0", key], { stdout: "pipe", stderr: "ignore", timeout: 5000 });
   if (read.exitCode !== 0) return undefined;
-  return read.stdout.toString().match(/key:'clock\.allowed-rates' value:'([^']*)'/)?.[1]?.match(/\d+/g)?.map(Number) ?? [];
+  return read.stdout.toString().match(new RegExp(`key:'${key.replace(/\./g, "\\.")}' value:'([^']*)'`))?.[1] ?? "";
+}
+export function allowedRates(): number[] | undefined {
+  const value = setting("clock.allowed-rates");
+  return value === undefined ? undefined : value.match(/\d+/g)?.map(Number) ?? [];
+}
+// A rate PipeWire was told to run every device at, which overrides the allowed rates.
+export function forcedRate() {
+  return Number(setting("clock.force-rate")) || 0;
 }
 // The configuration file that allows them: PipeWire reads it at its next start, and pw-metadata
 // sets the same rates until then.
@@ -671,6 +688,8 @@ export function rateConfig(rates: number[]) {
   return `# Written by peel --hires setup. Lets PipeWire run a device at each song's rate instead of resampling it.\ncontext.properties = {\n    default.clock.allowed-rates = [ ${rates.join(" ")} ]\n}\n`;
 }
 async function allowSongRates(say: (text: string) => void) {
+  const forced = forcedRate();
+  if (forced) say(`PipeWire runs every device at ${forced} Hz (clock.force-rate), so songs at other rates are resampled. For bit-perfect playback, run: pw-metadata -n settings 0 clock.force-rate 0`);
   const current = allowedRates();
   if (current && SONG_RATES.every(rate => current.includes(rate))) return;
   const rates = [...new Set([...current ?? [], ...SONG_RATES])].sort((a, b) => a - b);
@@ -683,7 +702,8 @@ async function allowSongRates(say: (text: string) => void) {
   }
   Bun.spawnSync([pwMetadata()!, "-n", "settings", "0", "clock.allowed-rates", `[ ${rates.join(" ")} ]`], { stdout: "ignore", stderr: "ignore", timeout: 5000 });
   const now = allowedRates();
-  if (now && SONG_RATES.every(rate => now.includes(rate))) say(`PipeWire now plays each song at its own rate, from 44.1 to 192 kHz, instead of resampling it to ${current.length ? current.join(", ") : "48000"} Hz. The setting is in ${file}.`);
+  if (now && SONG_RATES.every(rate => now.includes(rate))) say(forced ? `PipeWire now allows the rates from 44.1 to 192 kHz, which it uses once clock.force-rate is 0. The setting is in ${file}.`
+    : `PipeWire now plays each song at its own rate, from 44.1 to 192 kHz, instead of resampling it to ${current.length ? current.join(", ") : "48000"} Hz. The setting is in ${file}.`);
   else say(`PipeWire did not take the rates from 44.1 to 192 kHz yet, so songs are resampled to ${current.length ? current.join(", ") : "48000"} Hz. ${file} sets them once PipeWire restarts (systemctl --user restart pipewire).`);
 }
 
@@ -704,6 +724,6 @@ export function atlStatus() {
     runtime: runtimeInstalled() ? `${dirs.runtime}${runtimeCurrent() ? "" : " (outdated)"}` : "missing", apple: apks()?.version ?? "missing", signedIn: signedIn(),
     running: running && alive(running.atl) ? running.atl.pid : playerPids()[0], logs: dirs.state,
     // Rates missing here reach the device resampled. peel --hires setup adds them.
-    pipewireRates: allowedRates()?.join(" ") ?? "PipeWire not found",
+    pipewireRates: (() => { const rates = allowedRates(), forced = forcedRate(); return rates ? `${rates.join(" ")}${forced ? ` (forced to ${forced} Hz)` : ""}` : "PipeWire not found"; })(),
   };
 }

@@ -77,7 +77,7 @@ $run = @(
 # line of spaces is longer than any launcher, so that position falls inside it, and the line after
 # it ends the old run. A new run jumps over both.
 $skip = @('@echo off', 'rem Peel launcher 2', 'goto start', (' ' * 4096), 'exit /b', ':start')
-$lines = $skip + @('setlocal', 'chcp 65001 >nul') + $start + @('cd /d "%PEEL_DIR%" 2>nul || (echo Peel is missing from %PEEL_DIR%. Run the Peel installer again. & exit /b 1)', 'if exist "%PEEL_DIR%\peel.exe" goto peel') + $run + @(':peel', '"%PEEL_DIR%\peel.exe" %*', 'exit /b')
+$lines = $skip + @('setlocal', 'chcp 65001 >nul') + $start + @('cd /d "%PEEL_DIR%" 2>nul || (echo Peel is missing from "%PEEL_DIR%". Run the Peel installer again. & exit /b 1)', 'if exist "%PEEL_DIR%\peel.exe" goto peel') + $run + @(':peel', '"%PEEL_DIR%\peel.exe" %*', 'exit /b')
 # Written beside the old launcher and moved over it once the Start menu entry is saved, so a failed
 # step leaves the old one working.
 $newLauncher = "$launcher.$PID.tmp"

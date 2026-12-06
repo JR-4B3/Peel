@@ -75,15 +75,15 @@ test("Apple Music counts as signed in once it records an active subscription", a
 
 // The player's processes are found through /proc, so only on Linux.
 test.skipIf(process.platform !== "linux")("a player that another process started counts until it ends, and a reused process ID does not", async () => {
-  mkdirSync(atlDirs().state, { recursive: true });
+  mkdirSync(atlDirs().data, { recursive: true });
   // A process whose command line names the runtime, as the player's do, and one that does not.
   const player = Bun.spawn(["sh", "-c", "sleep 30; :", join(home, "runtime", "bin", "android-translation-layer")]);
   const other = Bun.spawn(["sleep", "30"]);
   try {
     expect(playerElsewhere()).toBe(false);
-    writeFileSync(join(atlDirs().state, "player.json"), JSON.stringify([other.pid]));
+    writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify([other.pid]));
     expect(playerElsewhere()).toBe(false);
-    writeFileSync(join(atlDirs().state, "player.json"), JSON.stringify([player.pid, other.pid]));
+    writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify([player.pid, other.pid]));
     expect(playerElsewhere()).toBe(true);
     // peel --hires status shows it.
     expect(atlStatus().running).toBe(player.pid);
@@ -94,12 +94,12 @@ test.skipIf(process.platform !== "linux")("a player that another process started
 
 // The lock is the kernel's flock, and processes are told apart through /proc, so only on Linux.
 test.skipIf(process.platform !== "linux")("no player starts while another process holds Apple Music's app data, and a crashed host's player is stopped", async () => {
-  mkdirSync(atlDirs().state, { recursive: true });
+  mkdirSync(atlDirs().data, { recursive: true });
   mkdirSync(join(home, "runtime", "bin"), { recursive: true });
-  writeFileSync(join(home, "runtime", "bin", "android-translation-layer"), "#!/bin/sh\n", { mode: 0o755 });
+  for (const name of ["android-translation-layer", "weston"]) writeFileSync(join(home, "runtime", "bin", name), "#!/bin/sh\n", { mode: 0o755 });
   const { dlopen, FFIType } = await import("bun:ffi");
   const { flock } = dlopen("libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } }).symbols;
-  const lock = join(atlDirs().state, "app.lock");
+  const lock = join(atlDirs().data, "app.lock");
   // A process that holds the lock as ATL does, through the file it got from the Peel that started it.
   // The player's command line names the runtime, which Peel checks before it stops a process.
   const holder = (kind: string, pid: number, command: string[]) => {
@@ -114,12 +114,15 @@ test.skipIf(process.platform !== "linux")("no player starts while another proces
   const window = holder("signin", process.pid, ["sleep", "30"]);
   try {
     await expect(atlController()).rejects.toThrow("sign-in window is open");
+    // A Peel with another state folder uses the same app data, so the same lock.
+    process.env.XDG_STATE_HOME = join(home, "other-state");
+    try { await expect(atlController()).rejects.toThrow("sign-in window is open"); } finally { process.env.XDG_STATE_HOME = join(home, "state"); }
     window.kill(); await window.exited;
     await expect(atlController()).rejects.toThrow("Apple Music is not installed");
   } finally { window.kill(); }
   // A player whose host crashed is stopped, and the new host takes the lock.
   const player = holder("player", 999999999, [process.execPath, "-e", "await Bun.sleep(30000)", join(home, "runtime", "bin", "android-translation-layer")]);
-  writeFileSync(join(atlDirs().state, "player.json"), JSON.stringify([player.pid]));
+  writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify([player.pid]));
   try {
     await expect(atlController()).rejects.toThrow("Apple Music is not installed");
     expect(await player.exited).not.toBe(0);
@@ -128,7 +131,7 @@ test.skipIf(process.platform !== "linux")("no player starts while another proces
 
 test.skipIf(process.platform !== "linux")("an APK update that stopped before the new APKs played gives the old ones back on the next start, if they are all there", async () => {
   mkdirSync(join(home, "runtime", "bin"), { recursive: true });
-  writeFileSync(join(home, "runtime", "bin", "android-translation-layer"), "#!/bin/sh\n", { mode: 0o755 });
+  for (const name of ["android-translation-layer", "weston"]) writeFileSync(join(home, "runtime", "bin", name), "#!/bin/sh\n", { mode: 0o755 });
   const apk = atlDirs().apk;
   const set = (dir: string, version: string, complete = true) => {
     rmSync(dir, { recursive: true, force: true });
@@ -154,6 +157,11 @@ test.skipIf(process.platform !== "linux")("an APK update that stopped before the
     expect(atlStatus().apple).toBe("5.1");
     expect(existsSync(`${apk}.old`)).toBe(false);
     expect(existsSync(`${apk}.done.123`)).toBe(false);
+    // A backup whose list names a folder is not complete either.
+    set(`${apk}.old`, "5.0"); mkdirSync(join(`${apk}.old`, "folder.apk")); writeFileSync(join(`${apk}.old`, "folder.apk", "x"), "x");
+    writeFileSync(join(`${apk}.old`, "apks.json"), JSON.stringify({ version: "5.0", files: ["com.apple.android.music.apk", "folder.apk"] }));
+    await expect(atlController()).rejects.toThrow("not signed in");
+    expect(atlStatus().apple).toBe("5.1");
     // A damaged list counts as no APKs, and a damaged backup is not restored.
     writeFileSync(join(apk, "apks.json"), "{}");
     expect(appleInstalled()).toBe(false);
@@ -169,15 +177,29 @@ test("without PipeWire's tools, the status says so instead of failing", () => {
   try { expect(atlStatus().pipewireRates).toBe("PipeWire not found"); } finally { process.env.PATH = path; }
 });
 
+test.skipIf(process.platform === "win32")("a rate PipeWire forces on every device shows in the status", () => {
+  const bin = join(home, "pw-bin"), path = process.env.PATH;
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "pw-metadata"), `#!/bin/sh\ncase "$4" in\n  clock.allowed-rates) echo "update: id:0 key:'clock.allowed-rates' value:'[ 44100 48000 96000 ]' type:''" ;;\n  clock.force-rate) echo "update: id:0 key:'clock.force-rate' value:'48000' type:''" ;;\nesac\n`, { mode: 0o755 });
+  process.env.PATH = `${bin}:${path}`;
+  try { expect(atlStatus().pipewireRates).toBe("44100 48000 96000 (forced to 48000 Hz)"); } finally { process.env.PATH = path; }
+});
+
 test("starting the player without a runtime says how to set it up", async () => {
   await expect(atlController()).rejects.toThrow("peel --hires setup");
+});
+
+test("a runtime missing Weston counts as not installed", async () => {
+  mkdirSync(join(home, "runtime", "bin"), { recursive: true });
+  writeFileSync(join(home, "runtime", "bin", "android-translation-layer"), "#!/bin/sh\n", { mode: 0o755 });
+  try { await expect(atlController()).rejects.toThrow("peel --hires setup"); } finally { rmSync(join(home, "runtime"), { recursive: true, force: true }); }
 });
 
 test.skipIf(!Bun.which("tar") || !atlSupported())("the runtime downloads, must match its SHA-256, and unpacks with long paths and executable commands", async () => {
   // An archive laid out as atl/tools/build-runtime.sh packs it, made with GNU tar.
   const source = join(home, "source", "peel-hires-runtime-x86_64"), deep = join(source, "usr", "lib", "java", "dex", "android_translation_layer", "natives", "a-rather-long-folder-name");
   mkdirSync(join(source, "bin"), { recursive: true }); mkdirSync(deep, { recursive: true });
-  writeFileSync(join(source, "bin", "android-translation-layer"), "#!/bin/sh\n", { mode: 0o755 });
+  for (const name of ["android-translation-layer", "weston"]) writeFileSync(join(source, "bin", name), "#!/bin/sh\n", { mode: 0o755 });
   writeFileSync(join(deep, "libtranslation_layer_main_with_a_long_name.so"), "library");
   const tar = Bun.spawnSync(["tar", "-C", join(home, "source"), "-cf", "-", "peel-hires-runtime-x86_64"]).stdout;
   const archive = Bun.zstdCompressSync(tar);
