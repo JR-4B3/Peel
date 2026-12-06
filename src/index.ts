@@ -26,11 +26,14 @@ try {
     const atl = await import("./atl");
     const command = process.argv[process.argv.indexOf("--hires") + 1];
     const say = atl.terminalSay();
-    if (command === "setup") await atl.atlSetup(say);
-    else if (command === "signin") { await atl.signIn(say); say("An open Peel offers the switch to hi-res under Audio quality in Settings."); }
-    else if (command === "update") { await atl.installRuntime(say); await atl.updateApple(say, process.argv.includes("--force")); }
-    else if (command === "status") console.log(JSON.stringify(atl.atlStatus(), null, 2));
-    else { console.log("peel --hires setup|signin|update|status"); process.exitCode = 2; }
+    const release = ["setup", "signin", "update"].includes(command ?? "") ? await atl.holdSetup() : undefined;
+    try {
+      if (command === "setup") await atl.atlSetup(say);
+      else if (command === "signin") { await atl.signIn(say); say("An open Peel offers the switch to hi-res under Audio quality in Settings."); }
+      else if (command === "update") { await atl.installRuntime(say); await atl.updateApple(say, process.argv.includes("--force")); }
+      else if (command === "status") console.log(JSON.stringify(atl.atlStatus(), null, 2));
+      else { console.log("peel --hires setup|signin|update|status"); process.exitCode = 2; }
+    } finally { release?.(); }
   } else if (process.argv.includes("--try")) {
     process.exitCode = await (await import("./try")).runTry(process.argv.slice(2));
   } else if (process.argv[2] === "--install-release") {
@@ -199,6 +202,8 @@ try {
     model.ensurePlayback().catch(error => { if (!renderer.isDestroyed) model.fail(error); });
   }
 } catch (error) {
+  // A setup progress line may still be on screen.
+  if (process.stdout.isTTY) process.stdout.write("\r\x1b[2K");
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 }

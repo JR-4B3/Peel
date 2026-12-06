@@ -4,7 +4,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applySettings, atlController, atlDirs, atlStatus, atlSupported, installRuntime, atlReady, playerElsewhere, signedIn } from "../src/atl";
+import { applySettings, atlController, atlDirs, atlStatus, atlSupported, dialogWatch, holdSetup, installRuntime, atlReady, playerElsewhere, setupRunning, signedIn } from "../src/atl";
 
 const home = mkdtempSync(join(tmpdir(), "peel-atl-"));
 // Bun runs every test file in one process, so the folders go back afterwards.
@@ -36,6 +36,7 @@ test("the settings for bit-perfect hi-res replace the app's own values and keep 
   expect(app).toContain('<boolean name="key_shown_whats_new" value="true" />');
   expect(app).toContain('<boolean name="diagnostics_dialog_shown" value="true" />');
   expect(app).toContain('<boolean name="allow_diagnostics" value="false" />');
+  expect(app).toContain('<boolean name="key_diagnostics_new" value="false" />');
   expect(app).toContain('<boolean name="key_signin_interrupted" value="false" />');
   // Applying them again changes nothing.
   await applySettings();
@@ -54,6 +55,32 @@ test("sign-in sets the interrupted sign-in flag and the player clears it", async
 
 // Android moves the file to .bak before it writes a new one. A write that stopped part way leaves
 // both, and ATL loads the .bak, so Peel's settings start from it and the .bak goes only after.
+test("sign-in follows which of Apple Music's dialogs are open, across log lines split between reads", () => {
+  const dialogs = dialogWatch();
+  dialogs.feed(" I/Activity(1): - onResume - yay!\n showing the Dialog com.apple.t$i@3ce");
+  expect(dialogs.shown).toBe(0);
+  // ATL starts some lines with a NUL byte.
+  dialogs.feed("707d\n- onCreate - Dialog!\n\0showing the Dialog code@1\n");
+  expect([...dialogs.open]).toEqual(["com.apple.t$i@3ce707d", "code@1"]);
+  dialogs.feed("dismissing the Dialog code@1\nhiding the Dialog com.apple.t$i@3ce707d\n");
+  expect(dialogs.open.size).toBe(0);
+  expect(dialogs.shown).toBe(2);
+});
+
+test("a running peel --hires command holds hi-res back from an open Peel until it ends", async () => {
+  // This process holds it: it does not hold itself back.
+  const release = await holdSetup();
+  expect(setupRunning()).toBe(false);
+  const other = Bun.spawn(["sh", "-c", "sleep 30", "--hires"]);
+  try {
+    writeFileSync(join(atlDirs().state, "setup.pid"), String(other.pid));
+    expect(setupRunning()).toBe(true);
+    other.kill(); await other.exited;
+    expect(setupRunning()).toBe(false);
+  } finally { other.kill(); release(); }
+  expect(existsSync(join(atlDirs().state, "setup.pid"))).toBe(false);
+});
+
 test("a preferences backup that a stopped write left behind counts in place of the file", async () => {
   mkdirSync(prefs(), { recursive: true });
   const playback = join(prefs(), "com.apple.android.music.playback_preferences.xml");
