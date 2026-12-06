@@ -76,6 +76,21 @@ test.skipIf(process.platform !== "linux")("a player that another process started
   } finally { player.kill(); other.kill(); }
 });
 
+// The player's processes are found through /proc, so only on Linux.
+test.skipIf(process.platform !== "linux")("no player starts while Apple Music's sign-in window uses the app data", async () => {
+  mkdirSync(atlDirs().state, { recursive: true });
+  mkdirSync(join(home, "runtime", "bin"), { recursive: true });
+  writeFileSync(join(home, "runtime", "bin", "android-translation-layer"), "#!/bin/sh\n", { mode: 0o755 });
+  const window = Bun.spawn(["sh", "-c", "sleep 30", join(home, "runtime", "bin", "android-translation-layer")]);
+  try {
+    writeFileSync(join(atlDirs().state, "signin.json"), JSON.stringify([window.pid]));
+    await expect(atlController()).rejects.toThrow("sign-in window is open");
+    // Once the window closed, the same file no longer counts.
+    window.kill(); await window.exited;
+    await expect(atlController()).rejects.not.toThrow("sign-in window is open");
+  } finally { window.kill(); rmSync(join(home, "runtime"), { recursive: true, force: true }); }
+});
+
 test("starting the player without a runtime says how to set it up", async () => {
   await expect(atlController()).rejects.toThrow("peel --hires setup");
 });

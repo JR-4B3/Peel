@@ -11,6 +11,10 @@ import { fileURLToPath } from "node:url";
 export const compiled = /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(fileURLToPath(import.meta.url));
 export const appDir = compiled ? dirname(process.execPath) : fileURLToPath(new URL("..", import.meta.url));
 export const binaryName = process.platform === "win32" ? "peel.exe" : "peel";
+// Whether process.execPath is a compiled Peel, which acts as Bun only with BUN_BE_BUN. A source
+// folder that a compiled Peel started (peelCommand) runs with BUN_BE_BUN set and must pass it on.
+export const execIsPeel = compiled || process.env.BUN_BE_BUN === "1";
+export const bunEnv = (): Record<string, string> => execIsPeel ? { BUN_BE_BUN: "1" } : {};
 
 // The command that starts the Peel in dir with args, run from dir: its binary, or Bun with its
 // src/index.ts. A compiled Peel runs as Bun itself with BUN_BE_BUN, for a source folder such as a
@@ -18,11 +22,11 @@ export const binaryName = process.platform === "win32" ? "peel.exe" : "peel";
 export function peelCommand(dir: string, args: string[]): { cmd: string[]; cwd: string; env: Record<string, string> } {
   const binary = join(dir, binaryName);
   if (existsSync(binary)) return { cmd: [binary, ...args], cwd: dir, env: {} };
-  return { cmd: [process.execPath, "src/index.ts", ...args], cwd: dir, env: compiled ? { BUN_BE_BUN: "1" } : {} };
+  return { cmd: [process.execPath, "src/index.ts", ...args], cwd: dir, env: bunEnv() };
 }
 
 // The command that runs Bun's own command line, such as bun install, from this Peel.
-export const bunCommand = (...args: string[]): { cmd: string[]; env: Record<string, string> } => ({ cmd: [process.execPath, ...args], env: compiled ? { BUN_BE_BUN: "1" } : {} });
+export const bunCommand = (...args: string[]): { cmd: string[]; env: Record<string, string> } => ({ cmd: [process.execPath, ...args], env: bunEnv() });
 
 // The environment for a command from peelCommand or bunCommand. BUN_BE_BUN, which a Peel started as
 // Bun inherits, would make a compiled Peel act as Bun, so only a command that asks for it gets it.

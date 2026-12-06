@@ -30,7 +30,10 @@ if [[ -e "$peel_launcher" ]] && ! head -3 "$peel_launcher" | grep -q '^# Peel la
   echo 'An existing ~/.local/bin/peel belongs to another program. Leaving it in place.' >&2
   exit 1
 fi
-# "Peel launcher 2" tells src/update.ts that this launcher starts compiled versions.
+# "Peel launcher 2" tells src/update.ts that this launcher starts compiled versions. The launcher
+# is written beside the old one and renamed over it, so a failed write leaves the old one working.
+peel_new_launcher="$peel_launcher.$$.tmp"
+trap 'rm -f "$peel_new_launcher"' EXIT
 {
   printf '#!/usr/bin/env bash\n# Peel launcher 2\n'
   if [[ -n "$peel_release_root" ]]; then
@@ -38,9 +41,9 @@ fi
     printf 'dir="$root/versions/$(cat "$root/current")"\n'
     # Every version shares one engine download.
     printf 'export PEEL_ELECTRON_DIR="$root/electron"\n'
+    printf 'cd "$dir" || exit 1\n'
     printf 'if [[ -x "$dir/peel" ]]; then exec "$dir/peel" "$@"; fi\n'
     # A version from before Peel was compiled runs on Bun.
-    printf 'cd "$dir" || exit 1\n'
   else
     printf 'cd %q\n' "$peel_project_dir"
   fi
@@ -49,8 +52,9 @@ fi
   else
     printf 'echo "This version of Peel runs on Bun, which is not installed." >&2; exit 1\n'
   fi
-} > "$peel_launcher"
-chmod 755 "$peel_launcher"
+} > "$peel_new_launcher"
+chmod 755 "$peel_new_launcher"
+mv -f "$peel_new_launcher" "$peel_launcher"
 if [[ "$(uname -s)" == Darwin ]]; then
   # macOS opens apps, not desktop entries. Peel.app opens a terminal window that runs the launcher.
   peel_app="$HOME/Applications/Peel.app"

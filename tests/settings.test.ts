@@ -1,7 +1,7 @@
 // The settings page, the engine's stream quality, and release updates.
 import { afterEach, expect, test } from "bun:test";
 import { createTestRenderer } from "@opentui/core/testing";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -211,6 +211,30 @@ test.skipIf(process.platform === "win32")("a release with this computer's binary
   // The source release's window restarts into the binary, and the host's code counts as changed.
   expect(update.restartCommand("0.3.0-nightly.test", running, ["--debug"])).toEqual({ cmd: [join(folder, "peel"), "--debug"], cwd: folder, env: {} });
   expect((await update.readyVersion(running)).newHires).toBe(true);
+});
+
+test.skipIf(process.platform === "win32")("the binary of an installed source version goes beside it, a broken folder is replaced, and a failed launcher keeps current", async () => {
+  const { dir, build, update } = await releases();
+  const root = join(dir, "install"), folder = join(root, "versions", "0.2.0");
+  // An install from before Peel was compiled: the source archive of 0.2.0.
+  await build("stable", "0.2.0");
+  await update.installRelease(await update.latestRelease("stable"), root);
+  expect(existsSync(join(folder, "src", "index.ts"))).toBe(true);
+  // The same version's release gains a binary, which the source copy, maybe running, gets beside it.
+  await build("stable", "0.2.0", "engine", "host", true);
+  const binary = await update.latestRelease("stable");
+  await update.installRelease(binary, root);
+  expect(existsSync(join(folder, "peel"))).toBe(true);
+  expect(existsSync(join(folder, "src", "index.ts"))).toBe(true);
+  // A folder that lost its binary gets a new copy.
+  await rm(join(folder, "peel"));
+  await update.installRelease(binary, root);
+  expect(existsSync(join(folder, "peel"))).toBe(true);
+  expect(readdirSync(join(root, "versions"))).toEqual(["0.2.0"]);
+  // When the launcher cannot be replaced, current keeps naming the version that runs.
+  await build("nightly", "0.3.0-nightly.test", "engine", "host", true);
+  await expect(update.installRelease(await update.latestRelease("nightly"), root, undefined, async () => { throw new Error("no launcher"); })).rejects.toThrow("no launcher");
+  expect(readFileSync(join(root, "current"), "utf8")).toBe("0.2.0");
 });
 
 test("a channel without a release says so", async () => {

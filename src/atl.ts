@@ -142,9 +142,11 @@ let displays = 0;
 // The processes of the running player, so a host that ended without stopping them (killed, or
 // crashed) does not leave a second Apple Music playing beside the next one.
 const pidFile = () => join(atlDirs().state, "player.json");
-function playerPids(): number[] {
+// The sign-in window's ATL, which uses the same app data, so no player starts beside it.
+const signInFile = () => join(atlDirs().state, "signin.json");
+function playerPids(file = pidFile()): number[] {
   try {
-    const pids: number[] = JSON.parse(readFileSync(pidFile(), "utf8"));
+    const pids: number[] = JSON.parse(readFileSync(file, "utf8"));
     const runtime = (() => { try { return realpathSync(atlDirs().runtime); } catch { return atlDirs().runtime; } })();
     return pids.filter(pid => { try { const line = readFileSync(`/proc/${pid}/cmdline`, "utf8"); return line.includes(runtime) || line.includes(atlDirs().runtime); } catch { return false; } });
   } catch { return []; }
@@ -156,8 +158,10 @@ function killLeftovers() {
 export const atlRunning = () => !!running && alive(running.atl) && alive(running.weston);
 // A player that another process, the host of an open Peel, started.
 export const playerElsewhere = () => !running && playerPids().length > 0;
+const signInOpen = () => playerPids(signInFile()).length > 0;
 function refuseWhilePlaying() {
   if (playerElsewhere()) throw new Error("Hi-res plays in an open Peel. Close Peel, then run this again.");
+  if (signInOpen()) throw new Error("Apple Music's sign-in window is open. Finish signing in or close it, then run this again.");
 }
 // A process and everything it started. ART starts dex2oat, which compiles the app, in a process
 // group of its own, so only its parent's list of children leads to it.
@@ -206,6 +210,7 @@ async function start(say: (text: string) => void): Promise<Access> {
   stopWithSignals();
   const dirs = atlDirs(), files = apks();
   if (!runtimeInstalled()) throw new Error("The hi-res runtime is not installed. Run: peel --hires setup");
+  if (signInOpen()) throw new Error("Apple Music's sign-in window is open. Finish signing in or close it, then play again.");
   // A Peel update can bring a new runtime.
   if (RUNTIME.sha256 && !runtimeCurrent()) await installRuntime(say, true);
   interrupted();
@@ -464,7 +469,8 @@ export async function signIn(say: (text: string) => void = console.log) {
   const app = spawn(join(dirs.runtime, "bin", "android-translation-layer"), ["-w", "1100", "-h", "800", "-X", "-Xmx512m", ...files.files.map(name => join(dirs.apk, name))],
     { cwd: dirs.apk, env, stdio: ["ignore", out, out] });
   closeSync(out);
-  const stop = () => { signal(app, "SIGKILL"); process.exit(130); };
+  if (app.pid) writeFileSync(signInFile(), JSON.stringify([app.pid]), { mode: 0o600 });
+  const stop = () => { signal(app, "SIGKILL"); rmSync(signInFile(), { force: true }); process.exit(130); };
   process.once("SIGINT", stop).once("SIGTERM", stop).once("SIGHUP", stop);
   try {
     for (const until = Date.now() + 15 * 60000; ; await sleep(2000)) {
@@ -475,7 +481,32 @@ export async function signIn(say: (text: string) => void = console.log) {
       }
       if (!again && Date.now() > until) throw new Error("Not signed in after 15 minutes.");
     }
-  } finally { process.off("SIGINT", stop).off("SIGTERM", stop).off("SIGHUP", stop); signal(app, "SIGKILL"); }
+  } finally { process.off("SIGINT", stop).off("SIGTERM", stop).off("SIGHUP", stop); signal(app, "SIGKILL"); rmSync(signInFile(), { force: true }); }
+}
+
+// PipeWire runs a device at 48 kHz unless its allowed rates list more, and then resamples every
+// song to that. These are the rates Apple Music's songs come in.
+export const SONG_RATES = [44100, 48000, 88200, 96000, 176400, 192000];
+// The rates PipeWire may switch a device to, or undefined without PipeWire.
+export function allowedRates(): number[] | undefined {
+  const read = Bun.spawnSync(["pw-metadata", "-n", "settings", "0", "clock.allowed-rates"], { stdout: "pipe", stderr: "ignore", timeout: 5000 });
+  if (read.exitCode !== 0) return undefined;
+  return read.stdout.toString().match(/key:'clock\.allowed-rates' value:'([^']*)'/)?.[1]?.match(/\d+/g)?.map(Number) ?? [];
+}
+// The configuration file that allows them: PipeWire reads it at its next start, and pw-metadata
+// sets the same rates until then.
+export function rateConfig(rates: number[]) {
+  return `# Written by peel --hires setup. Lets PipeWire run a device at each song's rate instead of resampling it.\ncontext.properties = {\n    default.clock.allowed-rates = [ ${rates.join(" ")} ]\n}\n`;
+}
+async function allowSongRates(say: (text: string) => void) {
+  const current = allowedRates();
+  if (!current || SONG_RATES.every(rate => current.includes(rate))) return;
+  const rates = [...new Set([...current, ...SONG_RATES])].sort((a, b) => a - b);
+  const folder = join(xdg("XDG_CONFIG_HOME", ".config"), "pipewire", "pipewire.conf.d"), file = join(folder, "50-peel-hires.conf");
+  await mkdir(folder, { recursive: true });
+  await writeFile(file, rateConfig(rates));
+  Bun.spawnSync(["pw-metadata", "-n", "settings", "0", "clock.allowed-rates", `[ ${rates.join(" ")} ]`], { stdout: "ignore", stderr: "ignore", timeout: 5000 });
+  say(`PipeWire now plays each song at its own rate, from 44.1 to 192 kHz, instead of resampling it to ${current.length ? current.join(", ") : "48000"} Hz. The setting is in ${file}.`);
 }
 
 export async function atlSetup(say: (text: string) => void = console.log) {
@@ -484,6 +515,7 @@ export async function atlSetup(say: (text: string) => void = console.log) {
   await updateApple(say);
   if (!signedIn()) await signIn(say);
   await applySettings();
+  await allowSongRates(say);
   say("Hi-res is set up. Peel plays through it from its next start.");
 }
 
@@ -492,5 +524,7 @@ export function atlStatus() {
   return {
     runtime: runtimeInstalled() ? `${dirs.runtime}${runtimeCurrent() ? "" : " (outdated)"}` : "missing", apple: apks()?.version ?? "missing", signedIn: signedIn(),
     running: running && alive(running.atl) ? running.atl.pid : playerPids()[0], logs: dirs.state,
+    // Rates missing here reach the device resampled. peel --hires setup adds them.
+    pipewireRates: allowedRates()?.join(" ") ?? "PipeWire not found",
   };
 }

@@ -15,7 +15,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { AppleMusic } from "./apple";
 import { atlController, atlReady, atlRunning, atlStop } from "./atl";
-import { appDir, compiled } from "./app";
+import { appDir, bunEnv, compiled } from "./app";
 import { compareBuilds, hiresBuild, type HostBuild } from "./build";
 import { cacheDir, configDir, readAppleSignIn, systemDir } from "./config";
 import { Engine, ownerRole, systemdSession } from "./engine";
@@ -232,7 +232,7 @@ export async function launchHost(code = compiled ? undefined : fileURLToPath(imp
   // systemd's user manager has its own environment and would otherwise use its defaults.
   const environment: Record<string, string> = { PEEL_OWNER: String(process.pid), ...ownerRole(), PEEL_HIRES_HOME: hiresHome, PEEL_CONFIG_DIR: configDir, PEEL_CACHE_DIR: cacheDir,
     // A compiled Peel that runs a source folder as Bun (src/app.ts) passes that on.
-    ...(code ? (compiled || process.env.BUN_BE_BUN ? { BUN_BE_BUN: "1" } : {}) : { BUN_OPTIONS: "--smol" }) };
+    ...(code ? bunEnv() : { BUN_OPTIONS: "--smol" }) };
   if (systemdSession()) {
     const settings = Object.entries(environment).map(([name, value]) => `--setenv=${name}=${value}`);
     // The player reads the XDG folders for its runtime, Apple Music and logs (src/atl.ts).

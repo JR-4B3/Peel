@@ -66,10 +66,10 @@ To run Peel from a git checkout instead, see [docs/development.md](docs/developm
 
 Apple's web player streams AAC at 256 kbps, and Apple decrypts Hi-Res Lossless only inside its own apps. On Linux, Peel runs the playback part of Apple Music's Android app without Android, through [Android Translation Layer](https://gitlab.com/android_translation_layer/android_translation_layer), and its audio reaches PipeWire unchanged.
 
-- Each song plays at its own rate, from 44.1 to 192 kHz. `bun scripts/check-hires.ts` checks every sample at 44.1, 48, 96 and 192 kHz.
+- Each song plays at its own rate, from 44.1 to 192 kHz. `bun scripts/check-hires.ts` checks every sample at 44.1, 48, 96 and 192 kHz. PipeWire allows only 48 kHz by default, so setup adds `~/.config/pipewire/pipewire.conf.d/50-peel-hires.conf` with the other rates when they are missing. `peel --hires status` lists the allowed rates.
 - Once it's set up, Peel uses it by itself. Search, the queue, lyrics and devices work the same.
 - The player runs only while Peel is open. It starts in about 2 seconds, and the first song plays about 2 seconds later. While a song plays it holds about 570 MB.
-- No container, no root and no Android image. Peel downloads a 41 MB runtime and Apple Music's APK, and checks Apple's signature on the APK before it runs it.
+- No container, no root and no Android image. Peel downloads a 43 MB runtime and Apple Music's APK, and checks Apple's signature on the APK before it runs it.
 
 ```sh
 peel --hires setup    # download the runtime and Apple Music, then sign in once in a window

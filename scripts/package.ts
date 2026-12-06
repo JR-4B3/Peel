@@ -56,7 +56,11 @@ try {
   for (const target of targets) {
     const stage = join(staging, target), name = `peel-${target}.tar.gz`, binary = target.startsWith("windows-") ? "peel.exe" : "peel";
     await mkdir(stage);
-    const compile = Bun.spawnSync([process.execPath, "build", "--compile", `--target=bun-${target}`, join(tree, "src", "main.ts"), "--outfile", join(stage, binary)], { cwd: tree, stdout: "ignore", stderr: "inherit" });
+    // x64 builds use Bun's baseline variant, which runs on CPUs without AVX2 too. The binary loads
+    // no .env or bunfig.toml from the folder it starts in, which would change its settings.
+    const bun = target.endsWith("-x64") ? `bun-${target}-baseline` : `bun-${target}`;
+    const compile = Bun.spawnSync([process.execPath, "build", "--compile", `--target=${bun}`, "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig",
+      join(tree, "src", "main.ts"), "--outfile", join(stage, binary)], { cwd: tree, stdout: "ignore", stderr: "inherit" });
     if (compile.exitCode) throw new Error(`Compiling for ${target} failed.`);
     for (const path of ["engine", "assets", "version.json", "scripts/install-local.sh", "scripts/install-local.ps1"]) await cp(join(tree, path), join(stage, path), { recursive: true });
     if (Bun.spawnSync(["tar", "-czf", join(out, name), "-C", stage, ...(await readdir(stage)).sort()]).exitCode) throw new Error(`Could not pack ${name}.`);

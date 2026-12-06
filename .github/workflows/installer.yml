@@ -100,6 +100,7 @@ jobs:
           - { os: ubuntu-latest, target: linux-x64 }
           - { os: ubuntu-24.04-arm, target: linux-arm64 }
           - { os: macos-latest, target: darwin-arm64 }
+          - { os: macos-15-intel, target: darwin-x64 }
           - { os: windows-latest, target: windows-x64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -127,7 +128,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ($version -notmatch (git rev-parse --short=7 HEAD)) { throw "Installed $version, not this branch." }
 
-  # Peels from before the binaries install the source archive with Bun, then update to the binary.
+  # Peels from before the binaries install the source archive with Bun. The next update finds the
+  # binary of the same version, puts it beside the source, and replaces the old launcher, after
+  # which peel starts without Bun.
   source:
     needs: package
     runs-on: ubuntu-latest
@@ -145,3 +148,12 @@ jobs:
           mkdir unpacked && tar -xzf dist/peel.tar.gz -C unpacked
           bun unpacked/src/update.ts install --channel nightly --archive dist/peel.tar.gz --sums dist/SHASUMS256.txt
           ~/.local/bin/peel --version | grep -F "$(git rev-parse --short=7 HEAD)"
+          root=~/.local/share/peel version=$(cat ~/.local/share/peel/current)
+          printf '#!/usr/bin/env bash\n# Peel launcher\nroot=%q\ncd "$root/versions/$(cat "$root/current")" || exit 1\nexec %q src/index.ts "$@"\n' "$root" "$(command -v bun)" > ~/.local/bin/peel
+          # A stand-in for GitHub's API that lists the packaged files.
+          mkdir -p api/tags
+          jq -n --arg dist "file://$PWD/dist" '{tag_name: "nightly", prerelease: true, assets: ["peel.tar.gz", "peel-linux-x64.tar.gz", "SHASUMS256.txt", "version.json"] | map({name: ., browser_download_url: "\($dist)/\(.)"})}' > api/tags/nightly
+          (cd "$root/versions/$version" && PEEL_RELEASES_API="file://$GITHUB_WORKSPACE/api" bun -e 'const { checkForUpdate } = await import("./src/update.ts"); console.log((await checkForUpdate("nightly", true)).message)')
+          test -x "$root/versions/$version/peel"
+          grep -q "Peel launcher 2" ~/.local/bin/peel
+          env PATH=/usr/bin:/bin ~/.local/bin/peel --version | grep -F "$(git rev-parse --short=7 HEAD)"
