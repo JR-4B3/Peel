@@ -78,10 +78,10 @@ $run = @(
 # it ends the old run. A new run jumps over both.
 $skip = @('@echo off', 'rem Peel launcher 2', 'goto start', (' ' * 4096), 'exit /b', ':start')
 $lines = $skip + @('setlocal', 'chcp 65001 >nul') + $start + @('cd /d "%PEEL_DIR%" || exit /b 1', 'if exist "%PEEL_DIR%\peel.exe" goto peel') + $run + @(':peel', '"%PEEL_DIR%\peel.exe" %*', 'exit /b')
-# Written beside the old launcher and moved over it, so a failed write leaves the old one working.
+# Written beside the old launcher and moved over it once the Start menu entry is saved, so a failed
+# step leaves the old one working.
 $newLauncher = "$launcher.$PID.tmp"
 [System.IO.File]::WriteAllText($newLauncher, ($lines -join "`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding $false))
-Move-Item -Force $newLauncher $launcher
 
 # New terminals find peel once its folder is on the user's PATH.
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -104,5 +104,6 @@ $shortcut.WorkingDirectory = if ($releaseRoot) { $releaseRoot } else { $project 
 $shortcut.Description = $description
 $shortcut.IconLocation = Join-Path $assets 'peel.ico'
 $shortcut.Save()
+Move-Item -Force $newLauncher $launcher
 
 Write-Host "Installed $launcher and the Peel Start menu entry. Open a new terminal, run peel --connect once, then peel."

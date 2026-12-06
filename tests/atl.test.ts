@@ -110,6 +110,26 @@ test.skipIf(process.platform !== "linux")("no player starts while another proces
   } finally { player.kill(); rmSync(join(home, "runtime"), { recursive: true, force: true }); }
 }, 15000);
 
+test.skipIf(process.platform !== "linux")("an APK update that stopped before the new APKs played gives the old ones back on the next start", async () => {
+  mkdirSync(join(home, "runtime", "bin"), { recursive: true });
+  writeFileSync(join(home, "runtime", "bin", "android-translation-layer"), "#!/bin/sh\n", { mode: 0o755 });
+  const apk = atlDirs().apk;
+  for (const [dir, version] of [[`${apk}.old`, "5.0"], [apk, "5.1"]] as const) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "apks.json"), JSON.stringify({ version, files: ["com.apple.android.music.apk"] }));
+  }
+  try {
+    await expect(atlController()).rejects.toThrow("not signed in");
+    expect(atlStatus().apple).toBe("5.0");
+    expect(existsSync(`${apk}.old`)).toBe(false);
+    // Only the moved-aside APKs: the swap stopped between its two renames.
+    rmSync(apk, { recursive: true }); mkdirSync(`${apk}.old`, { recursive: true });
+    writeFileSync(join(`${apk}.old`, "apks.json"), JSON.stringify({ version: "5.0", files: ["com.apple.android.music.apk"] }));
+    await expect(atlController()).rejects.toThrow("not signed in");
+    expect(atlStatus().apple).toBe("5.0");
+  } finally { rmSync(join(home, "runtime"), { recursive: true, force: true }); }
+});
+
 test("without PipeWire's tools, the status says so instead of failing", () => {
   const path = process.env.PATH;
   process.env.PATH = join(home, "no-tools");

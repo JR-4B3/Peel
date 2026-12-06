@@ -231,6 +231,12 @@ test.skipIf(process.platform === "win32")("the binary of an installed source ver
   await update.installRelease(binary, root);
   expect(existsSync(join(folder, "peel"))).toBe(true);
   expect(readdirSync(join(root, "versions"))).toEqual(["0.2.0"]);
+  // A folder in the binary's place, in the source copy, gives way to the binary.
+  await rm(join(folder, "peel"));
+  await mkdir(join(folder, "peel"));
+  await update.installRelease(binary, root);
+  expect(statSync(join(folder, "peel")).isFile()).toBe(true);
+  expect(existsSync(join(folder, "src", "index.ts"))).toBe(true);
   // So does one whose binary cannot run.
   await chmod(join(folder, "peel"), 0o644);
   await update.installRelease(binary, root);

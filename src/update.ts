@@ -134,8 +134,14 @@ export async function installRelease(release: Release, root: string, status: (te
       if (release.binary && existsSync(join(target, "src", "index.ts")) && (await currentBuild(target))?.version === release.version) {
         // The source archive of this version is installed and may be running: the binary goes
         // beside it, and the launcher starts the binary from then on.
-        await rm(entry(target), { force: true });
-        await rename(join(partial, binaryName), entry(target));
+        // Whatever is in the binary's place, such as a folder, moves aside until the binary is in.
+        const bad = `${entry(target)}.${process.pid}.bad`;
+        if (existsSync(entry(target))) await rename(entry(target), bad);
+        try { await rename(join(partial, binaryName), entry(target)); } catch (error) {
+          if (existsSync(bad)) await rename(bad, entry(target)).catch(() => {});
+          throw error;
+        }
+        await rm(bad, { recursive: true, force: true });
       } else {
         // A folder without its entry point is broken, so a new copy replaces it.
         const old = `${target}.${process.pid}.old`;
@@ -223,9 +229,9 @@ async function update(channel: Channel, force: boolean, now: number, dir: string
     const release = await latestRelease(channel);
     // A launcher from before Peel was compiled starts only source folders, so it is replaced
     // before current names a binary release.
-    await installRelease(release, root, undefined, async dir => {
+    await keepLauncherOnError(() => installRelease(release, root, undefined, async dir => {
       if (release.binary && !await launcherStartsBinaries() && await installLauncher(dir, root, true)) throw new Error("Could not update the peel command for the new version.");
-    });
+    }));
     if (release.version === build.version) message = `${label}, the newest ${channel} build.`;
     else {
       message = `Peel ${release.version} is installed. Restart Peel from Settings, or it starts the next time you open Peel.`;
@@ -251,6 +257,18 @@ export async function installLauncher(dir = appDir, root = installRoot(dir), qui
   return await child.exited;
 }
 
+// Runs an install that may write a new launcher before it switches current. When the install
+// fails after that, the old launcher comes back, since the new one can name a root or version
+// that current does not have.
+async function keepLauncherOnError<T>(install: () => Promise<T>): Promise<T> {
+  const before = await readFile(launcherPath()).catch(() => undefined);
+  try { return await install(); } catch (error) {
+    const now = await readFile(launcherPath()).catch(() => undefined);
+    if (before && (!now || !now.equals(before))) await writeFile(launcherPath(), before, { mode: 0o755 }).catch(() => {});
+    throw error;
+  }
+}
+
 // Whether the peel command starts a version's compiled binary: launchers write "Peel launcher 2".
 export async function launcherStartsBinaries() {
   return (await readFile(launcherPath(), "utf8").catch(() => "")).includes("Peel launcher 2");
@@ -274,9 +292,9 @@ export async function installCommand(args: string[]) {
     : await latestRelease(channel);
   // The launcher goes in before current names the new version, so an old launcher never starts a
   // version it cannot run.
-  await installRelease(release, root, console.log, async dir => {
+  await keepLauncherOnError(() => installRelease(release, root, console.log, async dir => {
     if (await installLauncher(dir, root)) throw new Error("The peel command could not be installed.");
-  });
+  }));
   // The channel is a setting, so the installed Peel keeps updating from the same one.
   const preferences = await readPreferences();
   await saveJson("layout.json", { ...preferences, channel });

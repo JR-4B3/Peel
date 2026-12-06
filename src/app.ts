@@ -3,7 +3,7 @@
 // version.json. A source folder runs src/index.ts on Bun.
 //
 // This file must not import Peel's other modules, since the hi-res host imports it.
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +25,11 @@ export const launcherPath = () => process.platform === "win32"
 // A Bun installed on this computer, found as the launcher finds it: where it was when the launcher
 // was written, then on PATH, then in its default folder.
 export function externalBun(): string | undefined {
-  const usable = (path?: string) => !!path && existsSync(path) && statSync(path).isFile();
+  const usable = (path?: string) => {
+    if (!path || !existsSync(path) || !statSync(path).isFile()) return false;
+    if (process.platform === "win32") return true;
+    try { accessSync(path, constants.X_OK); return true; } catch { return false; }
+  };
   let recorded: string | undefined;
   try {
     const launcher = readFileSync(launcherPath(), "utf8");

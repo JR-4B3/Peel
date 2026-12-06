@@ -781,6 +781,10 @@ export async function runHiresHost() {
   }
   const fastFor = (item: number | undefined) => !!switched && switched.item === item;
   const knownRate = () => heard && heard.item === current.item ? heard.rate : undefined;
+  // The rate of the device the stream plays on, as last read, for the quality tag only: a device
+  // that PipeWire holds at one rate would hide the stream's own rate changes from the watcher.
+  let device: { item?: number; rate: number } | undefined;
+  const deviceRate = () => device && device.item === current.item ? device.rate : undefined;
   const spot = () => `song ${current.id || "unknown"} at ${((current.position ?? 0) / 1000).toFixed(1)} s`;
   const where = (rate = knownRate()) => `${spot()}, stream ${rate ? `${rate} Hz` : "rate unknown"}`;
   // Whether the silence watcher listens to the playing entry now. When it doesn't, a silence that
@@ -818,9 +822,10 @@ export async function runHiresHost() {
     void readStreams(item).catch(error => say(`reading Apple Music's streams failed: ${message(error)}`)).finally(() => { reading = false; });
   }
   async function readStreams(item: number | undefined) {
-    const list = await streams(), rate = streamRate(list);
+    const list = await streams(), rate = streamRate(list), output = newest(list)?.deviceRate;
     if (current.item !== item) return;
     noteRate(item, rate);
+    device = output ? { item, rate: output } : undefined;
     if (listening() && !early(item)) await listen(item, list, rate);
   }
   // One silence check of the entry item, which records the streams of the listing readStreams made.
@@ -878,11 +883,10 @@ export async function runHiresHost() {
   // streams are open only for a moment: when a song at another rate starts, its new stream can
   // appear while the old one is still listed, and likewise after a restart of Apple Music. The
   // newest stream is the one that plays on.
-  // The rate is the device's, where PipeWire knows it, since that is the rate the listener hears.
+  const newest = (list: Stream[] | undefined) => list?.length ? list.reduce((newest, stream) => stream.index > newest.index ? stream : newest) : undefined;
   function streamRate(list: Stream[] | undefined): number | undefined {
-    if (!list?.length) return undefined;
-    const newest = list.reduce((newest, stream) => stream.index > newest.index ? stream : newest);
-    return newest.deviceRate ?? rateOf(newest);
+    const stream = newest(list);
+    return stream && rateOf(stream);
   }
 
   // Records half a second of each of Apple Music's playing streams at its own rate, so the recording
@@ -1255,7 +1259,7 @@ export async function runHiresHost() {
   // device in PipeWire runs at, read by the silence watcher.
   function rates(): Pick<Playback, "sampleRate" | "outputRate"> {
     const song = current.rateItem === current.item ? current.songRate : undefined;
-    const output = knownRate();
+    const output = deviceRate() ?? knownRate();
     return { ...song ? { sampleRate: song } : {}, ...output ? { outputRate: output } : {} };
   }
 

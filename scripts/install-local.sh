@@ -44,7 +44,8 @@ elif [[ -e "$peel_desktop" ]] && ! grep -q '^X-Peel-Launcher=true$' "$peel_deskt
   exit 1
 fi
 # "Peel launcher 2" tells src/update.ts that this launcher starts compiled versions. The launcher
-# is written beside the old one and renamed over it, so a failed write leaves the old one working.
+# is written beside the old one and renamed over it once the menu entry is in place, so a failed
+# step leaves the old one working.
 peel_new_launcher="$peel_launcher.$$.tmp"
 trap 'rm -f "$peel_new_launcher"' EXIT
 {
@@ -66,7 +67,6 @@ trap 'rm -f "$peel_new_launcher"' EXIT
   printf 'echo "This version of Peel runs on Bun, which is not installed. Install it from https://bun.sh." >&2; exit 1\n'
 } > "$peel_new_launcher"
 chmod 755 "$peel_new_launcher"
-mv -f "$peel_new_launcher" "$peel_launcher"
 if [[ "$(uname -s)" == Darwin ]]; then
   # macOS opens apps, not desktop entries. Peel.app opens a terminal window that runs the launcher.
   mkdir -p "$peel_app/Contents/MacOS" "$peel_app/Contents/Resources"
@@ -118,6 +118,7 @@ APP
   done
   iconutil -c icns -o "$peel_app/Contents/Resources/peel.icns" "$peel_icons/peel.iconset"
   rm -rf "$peel_icons"
+  mv -f "$peel_new_launcher" "$peel_launcher"
   printf 'Installed %s and %s. Run peel --connect once, then peel.\n' "$peel_launcher" "$peel_app"
   exit 0
 fi
@@ -163,4 +164,5 @@ fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$peel_apps_dir"
 fi
+mv -f "$peel_new_launcher" "$peel_launcher"
 printf 'Installed %s and the Peel application entry. Run peel --connect once, then peel.\n' "$peel_launcher"

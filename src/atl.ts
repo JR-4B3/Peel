@@ -183,18 +183,23 @@ function holder(): { pid: number; start?: string; kind: LockKind } | undefined {
   try { return JSON.parse(readFileSync(holderFile(), "utf8")); } catch { return undefined; }
 }
 let lockFd: number | undefined, lockDepth = 0;
+// Takes the lock on fd, or answers who holds it. A lock whose Peel ended while its player plays
+// on belongs to a host that crashed: Peel stops that player and takes the lock. A sign-in window
+// stays until the listener closes it.
+async function takeLock(fd: number): Promise<LockKind | undefined> {
+  for (const until = Date.now() + 5000; !tryLock(fd); await sleep(100)) {
+    const held = holder();
+    if (held?.kind === "player" && processStart(held.pid) !== held.start && Date.now() < until) { killLeftovers(); continue; }
+    return held?.kind ?? "player";
+  }
+  return undefined;
+}
 async function lockApp(kind: LockKind) {
   if (lockDepth > 0) { lockDepth++; return; }
   mkdirSync(atlDirs().state, { recursive: true, mode: 0o700 });
   const fd = openSync(lockFile(), "a", 0o600);
-  for (const until = Date.now() + 5000; !tryLock(fd); await sleep(100)) {
-    const held = holder();
-    // The Peel that took the lock ended and its player plays on: a host that crashed. Peel stops
-    // that player. A sign-in window stays until the listener closes it.
-    if (held?.kind === "player" && processStart(held.pid) !== held.start && Date.now() < until) { killLeftovers(); continue; }
-    closeSync(fd);
-    throw new Error(busy[held?.kind ?? "player"] ?? busy.player);
-  }
+  const held = await takeLock(fd);
+  if (held) { closeSync(fd); throw new Error(busy[held] ?? busy.player); }
   lockFd = fd; lockDepth = 1;
   writeFileSync(holderFile(), JSON.stringify({ pid: process.pid, start: processStart(process.pid), kind }), { mode: 0o600 });
 }
@@ -204,22 +209,27 @@ function unlockApp() {
   if (lockFd !== undefined) closeSync(lockFd);
   lockFd = undefined;
 }
-// The holder's kind while another process holds the lock.
-function lockedElsewhere(): LockKind | undefined {
-  if (lockDepth > 0 || !existsSync(lockFile())) return undefined;
+// Refuses while another process uses the app data, after the same check for a crashed host that
+// lockApp makes. A player from a Peel without the lock counts too.
+async function refuseWhilePlaying() {
+  if (lockDepth > 0) return;
+  mkdirSync(atlDirs().state, { recursive: true, mode: 0o700 });
   const fd = openSync(lockFile(), "a", 0o600);
-  try { return tryLock(fd) ? undefined : holder()?.kind ?? "player"; } finally { closeSync(fd); }
+  let held: LockKind | undefined;
+  try { held = await takeLock(fd); } finally { closeSync(fd); }
+  if (!held && playerElsewhere()) held = "player";
+  if (held) throw new Error(busy[held] ?? busy.player);
 }
-function refuseWhilePlaying() {
-  if (playerElsewhere()) throw new Error(busy.player);
-  const kind = lockedElsewhere();
-  if (kind) throw new Error(busy[kind] ?? busy.player);
-}
-// An update that stopped between moving the APKs aside and putting the new ones in place left
-// them in apk.old.
+// The APK update in this process, which recoverApks leaves alone while it checks the new APKs.
+let updatingApks = false;
+// An update moves the working APKs to apk.old and keeps them there until the new ones played.
+// apk.old left behind means that update stopped before then, so the old APKs come back. It runs
+// under the lock, so no update of another process is in between.
 function recoverApks() {
-  const dirs = atlDirs();
-  if (!existsSync(dirs.apk) && existsSync(`${dirs.apk}.old`)) renameSync(`${dirs.apk}.old`, dirs.apk);
+  const dirs = atlDirs(), old = `${dirs.apk}.old`;
+  if (updatingApks || !existsSync(old)) return;
+  rmSync(dirs.apk, { recursive: true, force: true });
+  renameSync(old, dirs.apk);
 }
 // A process and everything it started. ART starts dex2oat, which compiles the app, in a process
 // group of its own, so only its parent's list of children leads to it.
@@ -394,7 +404,7 @@ export async function installRuntime(say: (text: string) => void = console.log, 
   requireSupported();
   if (runtimeCurrent()) return false;
   // The host replaces it only while its own player is stopped; anyone else waits for Peel to close.
-  if (!fromHost) refuseWhilePlaying();
+  if (!fromHost) await refuseWhilePlaying();
   if (!runtimeSha()) throw new Error("This Peel has no hi-res runtime to download yet. Build one with atl/tools/build-runtime.sh and set PEEL_ATL_RUNTIME.");
   const dirs = atlDirs(), url = process.env.PEEL_ATL_RUNTIME_URL || `https://github.com/${process.env.PEEL_REPOSITORY ?? "JR-4B3/Peel"}/releases/download/${RUNTIME.tag}/${RUNTIME_NAME}.tar.zst`;
   say("Downloading the hi-res runtime (about 40 MB)...");
@@ -439,10 +449,15 @@ async function apkeep(say: (text: string) => void) {
     await mkdir(dirs.downloads, { recursive: true, mode: 0o700 });
     const response = await fetch(`https://github.com/EFForg/apkeep/releases/download/${APKEEP_VERSION}/apkeep-x86_64-unknown-linux-gnu`, { signal: AbortSignal.timeout(300_000) });
     if (!response.ok) throw new Error(`Downloading apkeep failed: HTTP ${response.status}`);
-    await Bun.write(`${bin}.part`, response);
-    if (!await valid(`${bin}.part`)) { await rm(`${bin}.part`, { force: true }); throw new Error("apkeep does not match its pinned SHA-256."); }
-    await chmod(`${bin}.part`, 0o700);
-    await rename(`${bin}.part`, bin);
+    // Each process downloads into a file of its own, so another one cannot overwrite it between
+    // the check and the rename.
+    const part = `${bin}.${process.pid}.part`;
+    try {
+      await Bun.write(part, response);
+      if (!await valid(part)) throw new Error("apkeep does not match its pinned SHA-256.");
+      await chmod(part, 0o700);
+      await rename(part, bin);
+    } finally { await rm(part, { force: true }); }
   }
   return bin;
 }
@@ -495,7 +510,7 @@ export async function updateApple(say: (text: string) => void = console.log, for
   const want = list.stdout.toString().trim().split("\n").pop()?.split(",").map(part => part.replace(/^[ |]*/, "").trim()).filter(Boolean).pop();
   if (!want || !/^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/.test(want)) throw new Error("Could not read the newest Apple Music version.");
   if (apks()?.version === want && !force) { say(`Apple Music ${want} is current.`); return false; }
-  refuseWhilePlaying();
+  await refuseWhilePlaying();
   say(`Downloading Apple Music ${want}...`);
   await mkdir(dirs.downloads, { recursive: true, mode: 0o700 });
   const work = await mkdtemp(join(dirs.downloads, "apple-"));
@@ -515,6 +530,7 @@ export async function updateApple(say: (text: string) => void = console.log, for
     await lockApp("update");
     try {
       recoverApks();
+      updatingApks = true;
       const previous = apks()?.version;
       // The new APKs are copied beside the old ones first, since the downloads folder can be on
       // another filesystem, where a rename fails.
@@ -529,7 +545,7 @@ export async function updateApple(say: (text: string) => void = console.log, for
       // stays in apk.old until then, and comes back when the new one does not start.
       if (signedIn() && runtimeInstalled()) {
         say(`Preparing Apple Music ${want}...`);
-        try { await atlController(); } catch (error) {
+        try { await playerReady(await atlController()); } catch (error) {
           await atlStop();
           if (existsSync(old)) {
             await rm(dirs.apk, { recursive: true, force: true });
@@ -541,18 +557,27 @@ export async function updateApple(say: (text: string) => void = console.log, for
       }
       await rm(old, { recursive: true, force: true });
       say(`Apple Music ${want} installed.`);
-    } finally { unlockApp(); }
+    } finally { updatingApks = false; unlockApp(); }
     return true;
   } finally { await rm(work, { recursive: true, force: true }); }
+}
+
+// Waits until Apple Music's player is ready: the controller answers ping as soon as ATL runs, and
+// state only once the app's media session published its first state.
+async function playerReady(access: Access) {
+  for (const until = Date.now() + 60000; ; await sleep(250)) {
+    const state = await ask(access, "state", 2000).catch(() => undefined);
+    if (state && !state.error) return;
+    if (Date.now() > until) throw new Error(`its player did not become ready within a minute${state?.error ? ` (${state.error})` : ""}`);
+  }
 }
 
 // Opens Apple Music in a window on the listener's display to sign in, and closes it once the
 // subscription shows as active.
 export async function signIn(say: (text: string) => void = console.log) {
-  const dirs = atlDirs(), files = apks();
-  if (!files || !runtimeInstalled()) throw new Error("Set up hi-res first: peel --hires setup");
+  if (!runtimeInstalled()) throw new Error("Set up hi-res first: peel --hires setup");
   if (!process.env.WAYLAND_DISPLAY && !process.env.DISPLAY) throw new Error("Signing in needs a desktop session: run this in a terminal on the desktop.");
-  refuseWhilePlaying();
+  await refuseWhilePlaying();
   await atlStop();
   await lockApp("signin");
   try { return await openSignIn(say); } finally { unlockApp(); }

@@ -133,12 +133,16 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
+      # On Linux the binary's updater installs a release that has only the source, from a stand-in
+      # for GitHub's API, and the launcher then starts it with that Bun.
       - if: matrix.target == 'linux-x64'
         run: |
-          root=~/.local/share/peel dir=~/.local/share/peel/versions/0.0.1-source
-          mkdir -p "$dir" && tar -xzf dist/peel.tar.gz -C "$dir"
-          (cd "$dir" && bun install --frozen-lockfile --production)
-          echo 0.0.1-source > "$root/current"
+          mkdir -p api/tags
+          jq -n --arg dist "file://$PWD/dist" '{tag_name: "nightly", prerelease: true, assets: ["peel.tar.gz", "SHASUMS256.txt", "version.json"] | map({name: ., browser_download_url: "\($dist)/\(.)"})}' > api/tags/nightly
+          PEEL_RELEASES_API="file://$PWD/api" ~/.local/bin/peel --install-release --channel nightly
+          version=$(cat ~/.local/share/peel/current)
+          test -f ~/.local/share/peel/versions/$version/src/index.ts
+          ! test -e ~/.local/share/peel/versions/$version/peel || { echo "The binary is still there." >&2; exit 1; }
           ~/.local/bin/peel --version | grep -F "$(git rev-parse --short=7 HEAD)"
       - if: matrix.target == 'windows-x64'
         shell: pwsh
