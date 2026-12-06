@@ -417,7 +417,9 @@ async function apkeep(say: (text: string) => void) {
     await mkdir(dirs.downloads, { recursive: true, mode: 0o700 });
     const response = await fetch(`https://github.com/EFForg/apkeep/releases/download/${APKEEP_VERSION}/apkeep-x86_64-unknown-linux-gnu`, { signal: AbortSignal.timeout(300_000) });
     if (!response.ok) throw new Error(`Downloading apkeep failed: HTTP ${response.status}`);
-    await Bun.write(`${bin}.part`, response);
+    // Read in full first: Bun 1.3.14 spins forever in Bun.write(file, response) once an earlier
+    // large download (the runtime) ran in the same process.
+    await Bun.write(`${bin}.part`, await response.arrayBuffer());
     if (!await valid(`${bin}.part`)) { await rm(`${bin}.part`, { force: true }); throw new Error("apkeep does not match its pinned SHA-256."); }
     await chmod(`${bin}.part`, 0o700);
     await rename(`${bin}.part`, bin);
