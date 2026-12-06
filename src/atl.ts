@@ -601,7 +601,7 @@ export async function atlSetup(say: Say = console.log) {
   if (!signedIn()) await signIn(say);
   await applySettings();
   await allowSongRates(say);
-  say("Hi-res is set up. If Peel is open, quit it with q and start it again: it then plays Apple Music in lossless and Hi-Res Lossless.");
+  say("Hi-res is set up. Peel now plays Apple Music in lossless and Hi-Res Lossless. An open Peel offers the switch under Audio quality in Settings.");
 }
 
 export function atlStatus() {

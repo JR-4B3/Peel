@@ -939,6 +939,10 @@ export class Model extends EventEmitter {
   onCheckUpdate: () => void = () => {};
   // Closes this Peel and starts the ready version in the same terminal.
   onRestart: () => void = () => {};
+  // Set once peel --hires setup finished while this Peel plays through the web engine. Then
+  // switchToHires restarts this Peel into hi-res, or says to restart it by hand.
+  hiresReady = false;
+  switchToHires: () => void = () => {};
   // Whether this computer's engine plays, so restarting into a new engine stops the music.
   playsLocally: () => boolean = () => false;
 

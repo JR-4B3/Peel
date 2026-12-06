@@ -10,8 +10,8 @@ import { Model } from "./model";
 import { PeelUI } from "./ui";
 import { memoryUse } from "./memory";
 import { testLabel } from "./try-runs";
-import { checkForUpdate, currentBuild, installCommand, installLauncher, readyVersion, restartCommand, type Ready } from "./update";
-import { commandEnv } from "./app";
+import { checkForUpdate, currentBuild, installCommand, installLauncher, installRoot, readyVersion, restartCommand, type Ready } from "./update";
+import { appDir, commandEnv } from "./app";
 
 // Peel plays through its own engine. Where hi-res is set up (peel --hires setup), Apple Music's
 // Android app plays in hi-res unless PEEL_PLAYER=web.
@@ -27,7 +27,7 @@ try {
     const command = process.argv[process.argv.indexOf("--hires") + 1];
     const say = atl.terminalSay();
     if (command === "setup") await atl.atlSetup(say);
-    else if (command === "signin") { await atl.signIn(say); say("If Peel is open, quit it with q and start it again to play through hi-res."); }
+    else if (command === "signin") { await atl.signIn(say); say("An open Peel offers the switch to hi-res under Audio quality in Settings."); }
     else if (command === "update") { await atl.installRuntime(say); await atl.updateApple(say, process.argv.includes("--force")); }
     else if (command === "status") console.log(JSON.stringify(atl.atlStatus(), null, 2));
     else { console.log("peel --hires setup|signin|update|status"); process.exitCode = 2; }
@@ -172,11 +172,24 @@ try {
     const build = await currentBuild().catch(() => undefined);
     model.testBuild = build?.channel === "try" ? testLabel(build.version) : undefined;
     if (model.testBuild) renderer.setTerminalTitle(`Peel ${model.testBuild}`);
+    // peel --hires setup run in another terminal makes hi-res available to this Peel. It says so
+    // once, and the Audio quality row restarts this Peel into it.
+    const hiresWatch = useHires || player.sshHost ? undefined : setInterval(() => {
+      if (!hiresSelected()) return;
+      clearInterval(hiresWatch);
+      model.hiresReady = true;
+      model.status = "Hi-res is set up. Choose Audio quality in Settings to restart Peel into Hi-Res Lossless.";
+      model.changed();
+    }, 3000);
+    model.switchToHires = () => void currentBuild().then(build => {
+      if (!build || !installRoot(appDir)) { model.status = "Quit Peel with q and start it again to play in Hi-Res Lossless."; model.changed(); return; }
+      restartInto = build.version; renderer.destroy();
+    }, error => model.fail(error));
     let interval: ReturnType<typeof setInterval> | undefined;
     const ui = new PeelUI(renderer, model, () => { clearInterval(interval); ui.dispose(); renderer.destroy(); });
     // q, Ctrl+C, and closing the terminal window all destroy the renderer. The engine stops with it.
     renderer.on("destroy", () => {
-      startup.abort(); clearInterval(interval); ui.dispose();
+      startup.abort(); clearInterval(interval); clearInterval(hiresWatch); ui.dispose();
       if (restartInto) void restart(restartInto).catch(error => { console.error(error instanceof Error ? error.message : String(error)); process.exit(1); });
       else stopEngine(player);
     });

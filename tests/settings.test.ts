@@ -51,6 +51,19 @@ test("the settings page switches quality, update channel, and hearts, and saves 
   expect(app.captureCharFrame()).toContain("Shown");
 });
 
+// peel --hires setup in another terminal: the open Peel offers to restart into hi-res.
+test("once hi-res is set up, the quality row restarts Peel into it", async () => {
+  const app = await settings();
+  let switched = 0;
+  app.model.switchToHires = () => { switched++; };
+  app.model.hiresReady = true; app.model.changed(); await app.flush();
+  expect(app.captureCharFrame()).toContain("Restart for Hi-Res Lossless");
+  app.mockInput.pressEnter(); await Bun.sleep(20); await app.flush();
+  expect(switched).toBe(1);
+  // The row no longer switches the web engine's quality.
+  expect(app.qualities()).toEqual(["high"]);
+});
+
 // Issue #78: Peel's menu entry opens Ghostty with ghostty.conf, which follows the Text size row.
 test.skipIf(process.platform === "win32")("the text size row cycles sizes, and the Ghostty config follows it", async () => {
   const app = await settings();
