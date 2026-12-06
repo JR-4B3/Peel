@@ -32,6 +32,7 @@ test("the settings for bit-perfect hi-res replace the app's own values and keep 
   expect(xml.match(/key_lossless_enabled/g)).toHaveLength(1);
   expect(existsSync(`${playback}.bak`)).toBe(false);
   expect(readFileSync(join(prefs(), "preferences.xml"), "utf8")).toContain('<boolean name="key_sound_check" value="false" />');
+  expect(readFileSync(join(prefs(), "preferences.xml"), "utf8")).toContain('<boolean name="key_shown_whats_new" value="true" />');
   // Applying them again changes nothing.
   await applySettings();
   expect(readFileSync(playback, "utf8")).toBe(xml);

@@ -66,6 +66,7 @@ export const atlReady = () => atlSupported() && runtimeInstalled() && appleInsta
 
 // Lossless and Hi-Res Lossless on, no Sound Check, no crossfade, and no bit stream switching:
 // with switching on, ExoPlayer starts each song in AAC and moves to ALAC 10 to 20 seconds in.
+// key_shown_whats_new skips the welcome card, so the sign-in window opens on the sign-in itself.
 // The files are written only while ATL is stopped, since the app keeps its own copy in memory.
 const SETTINGS: Record<string, Record<string, string | boolean>> = {
   [`${APPLE}.playback_preferences.xml`]: {
@@ -73,7 +74,7 @@ const SETTINGS: Record<string, Record<string, string | boolean>> = {
     key_wifi_audio_quality: "HIGH_RES_LOSSLESS", key_cellular_audio_quality: "HIGH_RES_LOSSLESS",
     key_is_bit_stream_switching_enabled: false, key_enable_crossfade: false, key_crossfade_off_preference: true,
   },
-  "preferences.xml": { key_sound_check: false },
+  "preferences.xml": { key_sound_check: false, key_shown_whats_new: true },
 };
 const xmlEscape = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
 export async function applySettings() {
