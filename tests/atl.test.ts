@@ -4,7 +4,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applySettings, atlController, atlDirs, atlStatus, atlSupported, installRuntime, atlReady, playerElsewhere, signedIn } from "../src/atl";
+import { appleInstalled, applySettings, atlController, atlDirs, atlStatus, atlSupported, installRuntime, atlReady, playerElsewhere, signedIn } from "../src/atl";
 
 const home = mkdtempSync(join(tmpdir(), "peel-atl-"));
 // Bun runs every test file in one process, so the folders go back afterwards.
@@ -110,23 +110,34 @@ test.skipIf(process.platform !== "linux")("no player starts while another proces
   } finally { player.kill(); rmSync(join(home, "runtime"), { recursive: true, force: true }); }
 }, 15000);
 
-test.skipIf(process.platform !== "linux")("an APK update that stopped before the new APKs played gives the old ones back on the next start", async () => {
+test.skipIf(process.platform !== "linux")("an APK update that stopped before the new APKs played gives the old ones back on the next start, if they are all there", async () => {
   mkdirSync(join(home, "runtime", "bin"), { recursive: true });
   writeFileSync(join(home, "runtime", "bin", "android-translation-layer"), "#!/bin/sh\n", { mode: 0o755 });
   const apk = atlDirs().apk;
-  for (const [dir, version] of [[`${apk}.old`, "5.0"], [apk, "5.1"]] as const) {
+  const set = (dir: string, version: string, complete = true) => {
+    rmSync(dir, { recursive: true, force: true });
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "apks.json"), JSON.stringify({ version, files: ["com.apple.android.music.apk"] }));
-  }
+    writeFileSync(join(dir, "apks.json"), JSON.stringify({ version, files: ["com.apple.android.music.apk", "config.x86_64.apk"] }));
+    writeFileSync(join(dir, "com.apple.android.music.apk"), "base");
+    if (complete) writeFileSync(join(dir, "config.x86_64.apk"), "split");
+  };
   try {
+    // Both sets: the new APKs never played.
+    set(`${apk}.old`, "5.0"); set(apk, "5.1");
     await expect(atlController()).rejects.toThrow("not signed in");
     expect(atlStatus().apple).toBe("5.0");
     expect(existsSync(`${apk}.old`)).toBe(false);
-    // Only the moved-aside APKs: the swap stopped between its two renames.
-    rmSync(apk, { recursive: true }); mkdirSync(`${apk}.old`, { recursive: true });
-    writeFileSync(join(`${apk}.old`, "apks.json"), JSON.stringify({ version: "5.0", files: ["com.apple.android.music.apk"] }));
+    // Only the moved-aside set: the swap stopped between its two renames. It still counts as installed.
+    rmSync(apk, { recursive: true }); set(`${apk}.old`, "5.0");
+    expect(appleInstalled()).toBe(true);
     await expect(atlController()).rejects.toThrow("not signed in");
     expect(atlStatus().apple).toBe("5.0");
+    // A backup missing a file is not restored over a working set, and a committed one being deleted is cleared.
+    set(apk, "5.1"); set(`${apk}.old`, "5.0", false); set(`${apk}.done.123`, "4.9");
+    await expect(atlController()).rejects.toThrow("not signed in");
+    expect(atlStatus().apple).toBe("5.1");
+    expect(existsSync(`${apk}.old`)).toBe(false);
+    expect(existsSync(`${apk}.done.123`)).toBe(false);
   } finally { rmSync(join(home, "runtime"), { recursive: true, force: true }); }
 });
 

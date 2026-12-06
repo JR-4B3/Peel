@@ -38,13 +38,19 @@ export function atlDirs() {
 }
 
 interface Apks { version: string; files: string[] }
-function apks(): Apks | undefined {
-  try { return JSON.parse(readFileSync(join(atlDirs().apk, "apks.json"), "utf8")); } catch { return undefined; }
+function apks(dir = atlDirs().apk): Apks | undefined {
+  try { return JSON.parse(readFileSync(join(dir, "apks.json"), "utf8")); } catch { return undefined; }
+}
+// A folder of APKs whose list names files that are all there, as a backup must be to come back.
+function completeApks(dir: string) {
+  const list = apks(dir);
+  return !!list?.files.length && list.files.every(name => { try { return statSync(join(dir, name)).size > 0; } catch { return false; } });
 }
 const prefsFile = (name: string) => join(atlDirs().app, `${APPLE}.apk_`, "shared_prefs", name);
 
 export const runtimeInstalled = () => existsSync(join(atlDirs().runtime, "bin", "android-translation-layer"));
-export const appleInstalled = () => !!apks();
+// The APKs an update moved aside count too: the next start puts them back (recoverApks).
+export const appleInstalled = () => !!apks() || completeApks(`${atlDirs().apk}.old`);
 // Apple Music records an active subscription once the listener signed in.
 export function signedIn() {
   try { return /<int name="subscription_status" value="1"\s*\/>/.test(readFileSync(prefsFile(`${APPLE}.playback_preferences.xml`), "utf8")); } catch { return false; }
@@ -184,12 +190,12 @@ function holder(): { pid: number; start?: string; kind: LockKind } | undefined {
 }
 let lockFd: number | undefined, lockDepth = 0;
 // Takes the lock on fd, or answers who holds it. A lock whose Peel ended while its player plays
-// on belongs to a host that crashed: Peel stops that player and takes the lock. A sign-in window
-// stays until the listener closes it.
+// on belongs to a host, or an APK update checking new APKs, that crashed: Peel stops that player
+// (player.json names it) and takes the lock. A sign-in window stays until the listener closes it.
 async function takeLock(fd: number): Promise<LockKind | undefined> {
   for (const until = Date.now() + 5000; !tryLock(fd); await sleep(100)) {
     const held = holder();
-    if (held?.kind === "player" && processStart(held.pid) !== held.start && Date.now() < until) { killLeftovers(); continue; }
+    if (held && held.kind !== "signin" && processStart(held.pid) !== held.start && Date.now() < until) { killLeftovers(); continue; }
     return held?.kind ?? "player";
   }
   return undefined;
@@ -200,8 +206,10 @@ async function lockApp(kind: LockKind) {
   const fd = openSync(lockFile(), "a", 0o600);
   const held = await takeLock(fd);
   if (held) { closeSync(fd); throw new Error(busy[held] ?? busy.player); }
+  // The lock counts as this process's only once the note is written, so a full disk gives it back.
+  try { writeFileSync(holderFile(), JSON.stringify({ pid: process.pid, start: processStart(process.pid), kind }), { mode: 0o600 }); }
+  catch (error) { closeSync(fd); throw error; }
   lockFd = fd; lockDepth = 1;
-  writeFileSync(holderFile(), JSON.stringify({ pid: process.pid, start: processStart(process.pid), kind }), { mode: 0o600 });
 }
 function unlockApp() {
   if (lockDepth === 0 || --lockDepth > 0) return;
@@ -222,12 +230,16 @@ async function refuseWhilePlaying() {
 }
 // The APK update in this process, which recoverApks leaves alone while it checks the new APKs.
 let updatingApks = false;
-// An update moves the working APKs to apk.old and keeps them there until the new ones played.
-// apk.old left behind means that update stopped before then, so the old APKs come back. It runs
+// An update moves the working APKs to apk.old and keeps them there until the new ones played,
+// then renames them out of the way before it deletes them. apk.old left behind means the update
+// stopped before the new APKs played, so the old ones come back if they are all there. It runs
 // under the lock, so no update of another process is in between.
 function recoverApks() {
-  const dirs = atlDirs(), old = `${dirs.apk}.old`;
-  if (updatingApks || !existsSync(old)) return;
+  const dirs = atlDirs(), old = `${dirs.apk}.old`, parent = join(dirs.apk, "..");
+  if (updatingApks) return;
+  for (const name of existsSync(parent) ? readdirSync(parent) : []) if (name.startsWith("apk.done.")) rmSync(join(parent, name), { recursive: true, force: true });
+  if (!existsSync(old)) return;
+  if (!completeApks(old)) { rmSync(old, { recursive: true, force: true }); return; }
   rmSync(dirs.apk, { recursive: true, force: true });
   renameSync(old, dirs.apk);
 }
@@ -509,6 +521,8 @@ export async function updateApple(say: (text: string) => void = console.log, for
   const list = Bun.spawnSync([bin, "-l", "-a", APPLE, "-d", "apk-pure", "-o", "arch=x86_64"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
   const want = list.stdout.toString().trim().split("\n").pop()?.split(",").map(part => part.replace(/^[ |]*/, "").trim()).filter(Boolean).pop();
   if (!want || !/^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/.test(want)) throw new Error("Could not read the newest Apple Music version.");
+  // An update that stopped halfway is undone first, so the version compared is the one that plays.
+  if (existsSync(`${dirs.apk}.old`)) { await lockApp("update"); try { recoverApks(); } finally { unlockApp(); } }
   if (apks()?.version === want && !force) { say(`Apple Music ${want} is current.`); return false; }
   await refuseWhilePlaying();
   say(`Downloading Apple Music ${want}...`);
@@ -555,7 +569,12 @@ export async function updateApple(say: (text: string) => void = console.log, for
           throw error;
         } finally { await atlStop(); }
       }
-      await rm(old, { recursive: true, force: true });
+      // The rename commits the update: an interrupted delete then leaves no partial apk.old behind.
+      if (existsSync(old)) {
+        const done = `${dirs.apk}.done.${process.pid}`;
+        await rename(old, done);
+        await rm(done, { recursive: true, force: true });
+      }
       say(`Apple Music ${want} installed.`);
     } finally { updatingApks = false; unlockApp(); }
     return true;
@@ -567,7 +586,8 @@ export async function updateApple(say: (text: string) => void = console.log, for
 async function playerReady(access: Access) {
   for (const until = Date.now() + 60000; ; await sleep(250)) {
     const state = await ask(access, "state", 2000).catch(() => undefined);
-    if (state && !state.error) return;
+    // Android's playback states, where 7 is STATE_ERROR.
+    if (state && !state.error && typeof state.state === "number" && state.state !== 7) return;
     if (Date.now() > until) throw new Error(`its player did not become ready within a minute${state?.error ? ` (${state.error})` : ""}`);
   }
 }

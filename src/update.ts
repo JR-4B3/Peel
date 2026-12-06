@@ -105,6 +105,9 @@ export async function installRelease(release: Release, root: string, status: (te
   // binary may not have.
   if (!release.binary && execIsPeel && !externalBun())
     throw new Error(`Peel ${release.version} runs on Bun, which is not installed. Install it from https://bun.sh to switch to it.`);
+  // The folder a new copy replaced. It stays until the launcher and current name the new copy,
+  // and comes back if that fails, since an older launcher may still start it.
+  let replaced: string | undefined;
   if (!await usable(target)) {
     status(`Downloading Peel ${release.version}...`);
     const [archive, sums] = await Promise.all([fetch(release.archive), fetch(release.sums)]);
@@ -145,26 +148,37 @@ export async function installRelease(release: Release, root: string, status: (te
       } else {
         // A folder without its entry point is broken, so a new copy replaces it.
         const old = `${target}.${process.pid}.old`;
-        if (existsSync(target)) await rename(target, old);
+        if (existsSync(target)) { await rename(target, old); replaced = old; }
         // Another Peel may have finished the same version first. Its copy is as good.
         await rename(partial, target).catch(async error => {
           if (await usable(target)) return;
           // The old copy comes back, so a failed repair leaves what was there.
           if (existsSync(old) && !existsSync(target)) await rename(old, target).catch(() => {});
+          replaced = undefined;
           throw error;
         });
-        await rm(old, { recursive: true, force: true });
       }
     } finally {
       await rm(partial, { recursive: true, force: true });
       await rm(download, { recursive: true, force: true });
     }
   }
-  await ready?.(target);
-  const pointer = join(root, `current.${process.pid}.tmp`);
-  await writeFile(pointer, release.version);
-  await rename(pointer, join(root, "current"));
-
+  try {
+    await ready?.(target);
+    const pointer = join(root, `current.${process.pid}.tmp`);
+    await writeFile(pointer, release.version);
+    await rename(pointer, join(root, "current"));
+  } catch (error) {
+    if (replaced) {
+      const old = replaced, failed = `${target}.${process.pid}.failed`;
+      // Neither folder is deleted when the swap back fails halfway, so nothing working is lost.
+      replaced = undefined;
+      try { await rename(target, failed); await rename(old, target); await rm(failed, { recursive: true, force: true }); } catch {}
+    }
+    throw error;
+  } finally {
+    if (replaced) await rm(replaced, { recursive: true, force: true });
+  }
 }
 
 // Keep installed versions for rollback and for other Peel windows still using them.

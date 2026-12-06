@@ -241,6 +241,14 @@ test.skipIf(process.platform === "win32")("the binary of an installed source ver
   await chmod(join(folder, "peel"), 0o644);
   await update.installRelease(binary, root);
   expect(statSync(join(folder, "peel")).mode & 0o111).not.toBe(0);
+  // A source-only release of the same version replaces the folder, but when the launcher cannot
+  // be written the folder with the working binary comes back.
+  await rm(join(folder, "src"), { recursive: true });
+  await build("stable", "0.2.0");
+  await expect(update.installRelease(await update.latestRelease("stable"), root, undefined, async () => { throw new Error("no launcher"); })).rejects.toThrow("no launcher");
+  expect(statSync(join(folder, "peel")).isFile()).toBe(true);
+  expect(existsSync(join(folder, "src"))).toBe(false);
+  expect(readdirSync(join(root, "versions"))).toEqual(["0.2.0"]);
   // When the launcher cannot be replaced, current keeps naming the version that runs.
   await build("nightly", "0.3.0-nightly.test", "engine", "host", true);
   await expect(update.installRelease(await update.latestRelease("nightly"), root, undefined, async () => { throw new Error("no launcher"); })).rejects.toThrow("no launcher");
