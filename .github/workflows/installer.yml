@@ -113,7 +113,7 @@ jobs:
       # No Bun on these runners: the binary has it built in.
       - if: runner.os != 'Windows'
         run: |
-          ! command -v bun
+          if command -v bun; then echo "Bun should not be installed here." >&2; exit 1; fi
           mkdir unpacked && tar -xzf dist/peel-${{ matrix.target }}.tar.gz -C unpacked
           unpacked/peel --install-release --channel nightly --archive dist/peel-${{ matrix.target }}.tar.gz --sums dist/SHASUMS256.txt
           ~/.local/bin/peel --version | grep -F "$(git rev-parse --short=7 HEAD)"
@@ -157,3 +157,45 @@ jobs:
           test -x "$root/versions/$version/peel"
           grep -q "Peel launcher 2" ~/.local/bin/peel
           env PATH=/usr/bin:/bin ~/.local/bin/peel --version | grep -F "$(git rev-parse --short=7 HEAD)"
+
+  # On Windows the old launcher is a batch file, which cmd reads on after the program it started
+  # exits. The binary install goes through the old peel.cmd and rewrites it while it runs, and cmd
+  # must end once with Peel's exit code.
+  windows-migration:
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory unpacked | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xzf dist/peel.tar.gz -C unpacked
+          bun unpacked/src/update.ts install --channel nightly --archive dist/peel.tar.gz --sums dist/SHASUMS256.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The launcher that Peels from before the binaries wrote.
+          $root = Join-Path $env:LOCALAPPDATA 'Peel'
+          $launcher = Join-Path $root 'bin\peel.cmd'
+          $bun = (Get-Command bun).Source
+          $old = @('@echo off', 'rem Peel launcher', 'setlocal', 'chcp 65001 >nul', 'set "PEEL_VERSION="', "set /p PEEL_VERSION=<`"$root\current`"",
+            "cd /d `"$root\versions\%PEEL_VERSION%`"", "set `"PEEL_ELECTRON_DIR=$root\electron`"", "`"$bun`" src\index.ts %*")
+          [System.IO.File]::WriteAllText($launcher, ($old -join "`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding $false))
+          $output = cmd /c "`"$launcher`" --install-release --channel nightly --archive `"$PWD\dist\peel-windows-x64.tar.gz`" --sums `"$PWD\dist\SHASUMS256.txt`" 2>&1"
+          $code = $LASTEXITCODE
+          $output
+          if ($code) { throw "The install through the old launcher exited with $code." }
+          if ($output -match 'is not recognized|cannot find|syntax') { throw "cmd read on in the new launcher." }
+          if (-not (Select-String -Path $launcher -Pattern 'Peel launcher 2' -Quiet)) { throw "The launcher was not replaced." }
+          $version = Get-Content (Join-Path $root 'current')
+          if (-not (Test-Path (Join-Path $root "versions\$version\peel.exe"))) { throw "peel.exe was not installed beside the source." }
+          $env:Path = ($env:Path -split ';' | Where-Object { $_ -notlike '*bun*' }) -join ';'
+          $installed = & $launcher --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($installed -notmatch (git rev-parse --short=7 HEAD)) { throw "Installed $installed, not this branch." }

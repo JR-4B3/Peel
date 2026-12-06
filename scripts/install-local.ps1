@@ -45,23 +45,31 @@ if ($releaseRoot) {
     ('set /p PEEL_VERSION=<"{0}\current"' -f $root),
     'if not defined PEEL_VERSION exit /b 1',
     ('set "PEEL_DIR={0}\versions\%PEEL_VERSION%"' -f $root),
-    'cd /d "%PEEL_DIR%" || exit /b 1',
     # Every version shares one engine download.
-    ('set "PEEL_ELECTRON_DIR={0}\electron"' -f $root),
-    'if exist "%PEEL_DIR%\peel.exe" goto peel'
+    ('set "PEEL_ELECTRON_DIR={0}\electron"' -f $root)
   )
 } else {
-  $start = @(('set "PEEL_DIR={0}"' -f $project.Replace('%', '%%')), 'cd /d "%PEEL_DIR%" || exit /b 1')
+  $start = @(('set "PEEL_DIR={0}"' -f $project.Replace('%', '%%')))
 }
-# A version from before Peel was compiled runs on Bun.
-$run = if ($bun) { '"{0}" src\index.ts %*' -f $bun.Replace('%', '%%') } else { 'echo This version of Peel runs on Bun, which is not installed. & exit /b 1' }
+# A source folder, or a version from before Peel was compiled, runs on Bun. The launcher looks for
+# it each time, since Bun may come after the launcher: first where it was at install, then on PATH
+# and in its default folder.
+$installedBun = if ($bun) { $bun.Replace('%', '%%') } else { '' }
+$run = @(
+  ('set "PEEL_BUN={0}"' -f $installedBun),
+  'if not exist "%PEEL_BUN%" for %%b in (bun.exe) do set "PEEL_BUN=%%~$PATH:b"',
+  'if not defined PEEL_BUN set "PEEL_BUN=%USERPROFILE%\.bun\bin\bun.exe"',
+  'if not exist "%PEEL_BUN%" (echo This version of Peel runs on Bun, which is not installed. Install it from https://bun.sh. & exit /b 1)',
+  '"%PEEL_BUN%" src\index.ts %*',
+  'exit /b'
+)
 # "Peel launcher 2" tells src/update.ts that this launcher starts compiled versions.
 # cmd reads a batch file a line at a time from where it left off. An update rewrites this file while
 # Peel runs from it, and once Peel exits, cmd reads on at the old file's length in the new one. The
 # line of spaces is longer than any launcher, so that position falls inside it, and the line after
 # it ends the old run. A new run jumps over both.
 $skip = @('@echo off', 'rem Peel launcher 2', 'goto start', (' ' * 4096), 'exit /b', ':start')
-$lines = $skip + @('setlocal', 'chcp 65001 >nul') + $start + @($run, 'exit /b', ':peel', '"%PEEL_DIR%\peel.exe" %*', 'exit /b')
+$lines = $skip + @('setlocal', 'chcp 65001 >nul') + $start + @('cd /d "%PEEL_DIR%" || exit /b 1', 'if exist "%PEEL_DIR%\peel.exe" goto peel') + $run + @(':peel', '"%PEEL_DIR%\peel.exe" %*', 'exit /b')
 # Written beside the old launcher and moved over it, so a failed write leaves the old one working.
 $newLauncher = "$launcher.$PID.tmp"
 [System.IO.File]::WriteAllText($newLauncher, ($lines -join "`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding $false))

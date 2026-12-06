@@ -76,19 +76,32 @@ test.skipIf(process.platform !== "linux")("a player that another process started
   } finally { player.kill(); other.kill(); }
 });
 
-// The player's processes are found through /proc, so only on Linux.
-test.skipIf(process.platform !== "linux")("no player starts while Apple Music's sign-in window uses the app data", async () => {
+// Processes are told apart through /proc, so only on Linux.
+test.skipIf(process.platform !== "linux")("no player starts while another process holds Apple Music's app data, and a lock whose process ended does not count", async () => {
   mkdirSync(atlDirs().state, { recursive: true });
   mkdirSync(join(home, "runtime", "bin"), { recursive: true });
   writeFileSync(join(home, "runtime", "bin", "android-translation-layer"), "#!/bin/sh\n", { mode: 0o755 });
-  const window = Bun.spawn(["sh", "-c", "sleep 30", join(home, "runtime", "bin", "android-translation-layer")]);
+  const window = Bun.spawn(["sleep", "30"]);
+  const start = (pid: number) => readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").pop()!.split(" ")[19];
+  const lock = join(atlDirs().state, "app.lock");
   try {
-    writeFileSync(join(atlDirs().state, "signin.json"), JSON.stringify([window.pid]));
+    writeFileSync(lock, JSON.stringify({ pid: window.pid, start: start(window.pid), kind: "signin" }));
     await expect(atlController()).rejects.toThrow("sign-in window is open");
-    // Once the window closed, the same file no longer counts.
+    // The same process ID with another start time is a new process.
+    writeFileSync(lock, JSON.stringify({ pid: window.pid, start: "1", kind: "signin" }));
+    await expect(atlController()).rejects.toThrow("Apple Music is not installed");
+    // The failed start gave the lock back.
+    expect(existsSync(lock)).toBe(false);
+    writeFileSync(lock, JSON.stringify({ pid: window.pid, start: start(window.pid), kind: "signin" }));
     window.kill(); await window.exited;
-    await expect(atlController()).rejects.not.toThrow("sign-in window is open");
+    await expect(atlController()).rejects.toThrow("Apple Music is not installed");
   } finally { window.kill(); rmSync(join(home, "runtime"), { recursive: true, force: true }); }
+});
+
+test("without PipeWire's tools, the status says so instead of failing", () => {
+  const path = process.env.PATH;
+  process.env.PATH = join(home, "no-tools");
+  try { expect(atlStatus().pipewireRates).toBe("PipeWire not found"); } finally { process.env.PATH = path; }
 });
 
 test("starting the player without a runtime says how to set it up", async () => {

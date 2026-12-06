@@ -1,8 +1,8 @@
 // The settings page, the engine's stream quality, and release updates.
 import { afterEach, expect, test } from "bun:test";
 import { createTestRenderer } from "@opentui/core/testing";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defaults, readPreferences, savePreferences, saveTerminalConfig, type Preferences } from "../src/config";
@@ -231,6 +231,10 @@ test.skipIf(process.platform === "win32")("the binary of an installed source ver
   await update.installRelease(binary, root);
   expect(existsSync(join(folder, "peel"))).toBe(true);
   expect(readdirSync(join(root, "versions"))).toEqual(["0.2.0"]);
+  // So does one whose binary cannot run.
+  await chmod(join(folder, "peel"), 0o644);
+  await update.installRelease(binary, root);
+  expect(statSync(join(folder, "peel")).mode & 0o111).not.toBe(0);
   // When the launcher cannot be replaced, current keeps naming the version that runs.
   await build("nightly", "0.3.0-nightly.test", "engine", "host", true);
   await expect(update.installRelease(await update.latestRelease("nightly"), root, undefined, async () => { throw new Error("no launcher"); })).rejects.toThrow("no launcher");

@@ -8,8 +8,8 @@
 // state folder. GTK needs a Wayland display even without windows, so a headless Weston from the
 // runtime runs beside ATL.
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -142,11 +142,9 @@ let displays = 0;
 // The processes of the running player, so a host that ended without stopping them (killed, or
 // crashed) does not leave a second Apple Music playing beside the next one.
 const pidFile = () => join(atlDirs().state, "player.json");
-// The sign-in window's ATL, which uses the same app data, so no player starts beside it.
-const signInFile = () => join(atlDirs().state, "signin.json");
-function playerPids(file = pidFile()): number[] {
+function playerPids(): number[] {
   try {
-    const pids: number[] = JSON.parse(readFileSync(file, "utf8"));
+    const pids: number[] = JSON.parse(readFileSync(pidFile(), "utf8"));
     const runtime = (() => { try { return realpathSync(atlDirs().runtime); } catch { return atlDirs().runtime; } })();
     return pids.filter(pid => { try { const line = readFileSync(`/proc/${pid}/cmdline`, "utf8"); return line.includes(runtime) || line.includes(atlDirs().runtime); } catch { return false; } });
   } catch { return []; }
@@ -158,10 +156,48 @@ function killLeftovers() {
 export const atlRunning = () => !!running && alive(running.atl) && alive(running.weston);
 // A player that another process, the host of an open Peel, started.
 export const playerElsewhere = () => !running && playerPids().length > 0;
-const signInOpen = () => playerPids(signInFile()).length > 0;
+
+// One process at a time uses Apple Music's app data and APKs: a host's player, the sign-in window,
+// or an update. app.lock names it by process ID and start time, so the lock of a process that
+// ended, or whose ID a new process got, does not count. Within a process the lock nests.
+type LockKind = "player" | "signin" | "update";
+const lockFile = () => join(atlDirs().state, "app.lock");
+const busy: Record<LockKind, string> = {
+  player: "Hi-res plays in an open Peel. Close Peel, then run this again.",
+  signin: "Apple Music's sign-in window is open. Finish signing in or close it, then try again.",
+  update: "Peel is updating Apple Music for hi-res. Try again once that finished.",
+};
+const processStart = (pid: number) => { try { return readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").pop()!.split(" ")[19]; } catch { return undefined; } };
+function lockHolder(): { pid: number; kind: LockKind } | undefined {
+  try {
+    const held = JSON.parse(readFileSync(lockFile(), "utf8"));
+    return held.start && processStart(held.pid) === held.start ? held : undefined;
+  } catch { return undefined; }
+}
+let lockDepth = 0;
+function lockApp(kind: LockKind) {
+  if (lockDepth > 0) { lockDepth++; return; }
+  mkdirSync(atlDirs().state, { recursive: true, mode: 0o700 });
+  const mine = JSON.stringify({ pid: process.pid, start: processStart(process.pid), kind });
+  for (let attempt = 0; ; attempt++) {
+    try { writeFileSync(lockFile(), mine, { flag: "wx", mode: 0o600 }); lockDepth = 1; return; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+    const held = lockHolder();
+    if (held) throw new Error(busy[held.kind] ?? busy.player);
+    if (attempt) throw new Error("Another Peel is starting hi-res. Try again.");
+    // The lock of a process that ended.
+    rmSync(lockFile(), { force: true });
+  }
+}
+function unlockApp() {
+  if (lockDepth === 0 || --lockDepth > 0) return;
+  try { if (JSON.parse(readFileSync(lockFile(), "utf8")).pid === process.pid) rmSync(lockFile(), { force: true }); } catch {}
+}
+process.on("exit", () => { if (lockDepth) { lockDepth = 1; unlockApp(); } });
 function refuseWhilePlaying() {
-  if (playerElsewhere()) throw new Error("Hi-res plays in an open Peel. Close Peel, then run this again.");
-  if (signInOpen()) throw new Error("Apple Music's sign-in window is open. Finish signing in or close it, then run this again.");
+  if (playerElsewhere()) throw new Error(busy.player);
+  const held = lockHolder();
+  if (held && held.pid !== process.pid) throw new Error(busy[held.kind] ?? busy.player);
 }
 // A process and everything it started. ART starts dex2oat, which compiles the app, in a process
 // group of its own, so only its parent's list of children leads to it.
@@ -202,15 +238,25 @@ function child(kind: "weston" | "atl", command: string, args: string[], options:
   return proc;
 }
 
+// Whether this process's player holds the app lock.
+let playerLocked = false;
 async function start(say: (text: string) => void): Promise<Access> {
   await atlStop();
+  lockApp("player");
+  playerLocked = true;
+  try { return await launch(say); } catch (error) {
+    if (!running) await atlStop();
+    throw error;
+  }
+}
+
+async function launch(say: (text: string) => void): Promise<Access> {
   const stop = stops;
   const interrupted = () => { if (stops !== stop) throw new Error("The hi-res player was stopped while it started."); };
   killLeftovers();
   stopWithSignals();
   const dirs = atlDirs(), files = apks();
   if (!runtimeInstalled()) throw new Error("The hi-res runtime is not installed. Run: peel --hires setup");
-  if (signInOpen()) throw new Error("Apple Music's sign-in window is open. Finish signing in or close it, then play again.");
   // A Peel update can bring a new runtime.
   if (RUNTIME.sha256 && !runtimeCurrent()) await installRuntime(say, true);
   interrupted();
@@ -266,6 +312,7 @@ async function start(say: (text: string) => void): Promise<Access> {
 export async function atlStop() {
   stops++;
   running = undefined;
+  if (playerLocked) { playerLocked = false; unlockApp(); }
   const all = [...children];
   if (!all.length) return;
   for (const [proc, kind] of all) signal(proc, kind === "atl" ? "SIGKILL" : "SIGTERM");
@@ -433,19 +480,26 @@ export async function updateApple(say: (text: string) => void = console.log, for
     for (const name of files) verifyApk(join(unpacked, name), APPLE_CERT);
     await writeFile(join(unpacked, "apks.json"), JSON.stringify({ version: want, files } satisfies Apks));
     await atlStop();
-    await mkdir(join(dirs.apk, ".."), { recursive: true, mode: 0o700 });
-    await rm(`${dirs.apk}.old`, { recursive: true, force: true });
-    if (existsSync(dirs.apk)) await rename(dirs.apk, `${dirs.apk}.old`);
-    await rename(unpacked, dirs.apk);
-    await rm(`${dirs.apk}.old`, { recursive: true, force: true });
-    say(`Apple Music ${want} installed.`);
-    // ART compiles a new APK on its first start, which takes about 10 seconds. Starting it once
-    // here keeps that wait out of the first song.
-    if (signedIn() && runtimeInstalled()) {
-      say("Preparing it...");
-      // The update is installed either way; the first song then waits for the compile instead.
-      try { await atlController(); } catch (error) { say(`Could not prepare it: ${(error as Error).message}`); } finally { await atlStop(); }
-    }
+    lockApp("update");
+    try {
+      // The new APKs are copied beside the old ones first, since the downloads folder can be on
+      // another filesystem, where a rename fails.
+      const staged = `${dirs.apk}.new`, old = `${dirs.apk}.old`;
+      await mkdir(join(dirs.apk, ".."), { recursive: true, mode: 0o700 });
+      await Promise.all([staged, old].map(dir => rm(dir, { recursive: true, force: true })));
+      await cp(unpacked, staged, { recursive: true });
+      if (existsSync(dirs.apk)) await rename(dirs.apk, old);
+      await rename(staged, dirs.apk).catch(async error => { if (existsSync(old)) await rename(old, dirs.apk); throw error; });
+      await rm(old, { recursive: true, force: true });
+      say(`Apple Music ${want} installed.`);
+      // ART compiles a new APK on its first start, which takes about 10 seconds. Starting it once
+      // here keeps that wait out of the first song.
+      if (signedIn() && runtimeInstalled()) {
+        say("Preparing it...");
+        // The update is installed either way; the first song then waits for the compile instead.
+        try { await atlController(); } catch (error) { say(`Could not prepare it: ${(error as Error).message}`); } finally { await atlStop(); }
+      }
+    } finally { unlockApp(); }
     return true;
   } finally { await rm(work, { recursive: true, force: true }); }
 }
@@ -458,6 +512,12 @@ export async function signIn(say: (text: string) => void = console.log) {
   if (!process.env.WAYLAND_DISPLAY && !process.env.DISPLAY) throw new Error("Signing in needs a desktop session: run this in a terminal on the desktop.");
   refuseWhilePlaying();
   await atlStop();
+  lockApp("signin");
+  try { return await openSignIn(files, say); } finally { unlockApp(); }
+}
+
+async function openSignIn(files: Apks, say: (text: string) => void) {
+  const dirs = atlDirs();
   await Promise.all([dirs.state, dirs.cache, dirs.app].map(dir => mkdir(dir, { recursive: true, mode: 0o700 })));
   await applySettings();
   // Signed in already, the listener signs in again or switches accounts, and closes the window.
@@ -469,8 +529,7 @@ export async function signIn(say: (text: string) => void = console.log) {
   const app = spawn(join(dirs.runtime, "bin", "android-translation-layer"), ["-w", "1100", "-h", "800", "-X", "-Xmx512m", ...files.files.map(name => join(dirs.apk, name))],
     { cwd: dirs.apk, env, stdio: ["ignore", out, out] });
   closeSync(out);
-  if (app.pid) writeFileSync(signInFile(), JSON.stringify([app.pid]), { mode: 0o600 });
-  const stop = () => { signal(app, "SIGKILL"); rmSync(signInFile(), { force: true }); process.exit(130); };
+  const stop = () => { signal(app, "SIGKILL"); process.exit(130); };
   process.once("SIGINT", stop).once("SIGTERM", stop).once("SIGHUP", stop);
   try {
     for (const until = Date.now() + 15 * 60000; ; await sleep(2000)) {
@@ -481,15 +540,19 @@ export async function signIn(say: (text: string) => void = console.log) {
       }
       if (!again && Date.now() > until) throw new Error("Not signed in after 15 minutes.");
     }
-  } finally { process.off("SIGINT", stop).off("SIGTERM", stop).off("SIGHUP", stop); signal(app, "SIGKILL"); rmSync(signInFile(), { force: true }); }
+  } finally { process.off("SIGINT", stop).off("SIGTERM", stop).off("SIGHUP", stop); signal(app, "SIGKILL"); }
 }
 
 // PipeWire runs a device at 48 kHz unless its allowed rates list more, and then resamples every
 // song to that. These are the rates Apple Music's songs come in.
 export const SONG_RATES = [44100, 48000, 88200, 96000, 176400, 192000];
+// Bun.spawnSync throws for a command that is not installed.
+const pwMetadata = () => Bun.which("pw-metadata", { PATH: process.env.PATH ?? "" });
 // The rates PipeWire may switch a device to, or undefined without PipeWire.
 export function allowedRates(): number[] | undefined {
-  const read = Bun.spawnSync(["pw-metadata", "-n", "settings", "0", "clock.allowed-rates"], { stdout: "pipe", stderr: "ignore", timeout: 5000 });
+  const bin = pwMetadata();
+  if (!bin) return undefined;
+  const read = Bun.spawnSync([bin, "-n", "settings", "0", "clock.allowed-rates"], { stdout: "pipe", stderr: "ignore", timeout: 5000 });
   if (read.exitCode !== 0) return undefined;
   return read.stdout.toString().match(/key:'clock\.allowed-rates' value:'([^']*)'/)?.[1]?.match(/\d+/g)?.map(Number) ?? [];
 }
@@ -505,8 +568,10 @@ async function allowSongRates(say: (text: string) => void) {
   const folder = join(xdg("XDG_CONFIG_HOME", ".config"), "pipewire", "pipewire.conf.d"), file = join(folder, "50-peel-hires.conf");
   await mkdir(folder, { recursive: true });
   await writeFile(file, rateConfig(rates));
-  Bun.spawnSync(["pw-metadata", "-n", "settings", "0", "clock.allowed-rates", `[ ${rates.join(" ")} ]`], { stdout: "ignore", stderr: "ignore", timeout: 5000 });
-  say(`PipeWire now plays each song at its own rate, from 44.1 to 192 kHz, instead of resampling it to ${current.length ? current.join(", ") : "48000"} Hz. The setting is in ${file}.`);
+  Bun.spawnSync([pwMetadata()!, "-n", "settings", "0", "clock.allowed-rates", `[ ${rates.join(" ")} ]`], { stdout: "ignore", stderr: "ignore", timeout: 5000 });
+  const now = allowedRates();
+  if (now && SONG_RATES.every(rate => now.includes(rate))) say(`PipeWire now plays each song at its own rate, from 44.1 to 192 kHz, instead of resampling it to ${current.length ? current.join(", ") : "48000"} Hz. The setting is in ${file}.`);
+  else say(`PipeWire did not take the rates from 44.1 to 192 kHz yet, so songs are resampled to ${current.length ? current.join(", ") : "48000"} Hz. ${file} sets them once PipeWire restarts (systemctl --user restart pipewire).`);
 }
 
 export async function atlSetup(say: (text: string) => void = console.log) {
@@ -514,7 +579,8 @@ export async function atlSetup(say: (text: string) => void = console.log) {
   await installRuntime(say);
   await updateApple(say);
   if (!signedIn()) await signIn(say);
-  await applySettings();
+  lockApp("update");
+  try { await applySettings(); } finally { unlockApp(); }
   await allowSongRates(say);
   say("Hi-res is set up. Peel plays through it from its next start.");
 }

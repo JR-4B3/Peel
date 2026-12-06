@@ -41,17 +41,16 @@ trap 'rm -f "$peel_new_launcher"' EXIT
     printf 'dir="$root/versions/$(cat "$root/current")"\n'
     # Every version shares one engine download.
     printf 'export PEEL_ELECTRON_DIR="$root/electron"\n'
-    printf 'cd "$dir" || exit 1\n'
-    printf 'if [[ -x "$dir/peel" ]]; then exec "$dir/peel" "$@"; fi\n'
-    # A version from before Peel was compiled runs on Bun.
   else
-    printf 'cd %q\n' "$peel_project_dir"
+    printf 'dir=%q\n' "$peel_project_dir"
   fi
-  if [[ -n "$peel_bun" ]]; then
-    printf 'exec %q src/index.ts "$@"\n' "$peel_bun"
-  else
-    printf 'echo "This version of Peel runs on Bun, which is not installed." >&2; exit 1\n'
-  fi
+  printf 'cd "$dir" || exit 1\n'
+  printf 'if [[ -x "$dir/peel" ]]; then exec "$dir/peel" "$@"; fi\n'
+  # A source folder, or a version from before Peel was compiled, runs on Bun. The launcher looks
+  # for it each time, since Bun may come after the launcher: first where it was at install, as a
+  # menu entry's PATH can lack it, then on PATH and in its default folder.
+  printf 'for bun in %q "$(command -v bun)" "$HOME/.bun/bin/bun"; do [[ -x "$bun" ]] && exec "$bun" src/index.ts "$@"; done\n' "$peel_bun"
+  printf 'echo "This version of Peel runs on Bun, which is not installed. Install it from https://bun.sh." >&2; exit 1\n'
 } > "$peel_new_launcher"
 chmod 755 "$peel_new_launcher"
 mv -f "$peel_new_launcher" "$peel_launcher"

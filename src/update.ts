@@ -4,7 +4,7 @@
 // <root>/versions/<version>, and <root>/current names the version the launcher starts. Updates
 // unpack beside it and switch current, so the running Peel is never changed. A source checkout has
 // no version.json and updates through git instead.
-import { existsSync } from "node:fs";
+import { accessSync, constants, existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -92,11 +92,18 @@ export async function installRelease(release: Release, root: string, status: (te
   if (!validVersion(release.version)) throw new Error(`${JSON.stringify(release.version)} is not a valid Peel version.`);
   const versions = join(root, "versions"), target = join(versions, release.version);
   const entry = (dir: string) => release.binary ? join(dir, binaryName) : join(dir, "src", "index.ts");
+  // A folder starts this release when it names its version and holds its entry point, a binary
+  // that can run.
+  const usable = async (dir: string) => {
+    if (!existsSync(entry(dir)) || (await currentBuild(dir))?.version !== release.version) return false;
+    if (!release.binary || process.platform === "win32") return true;
+    try { accessSync(entry(dir), constants.X_OK); return true; } catch { return false; }
+  };
   // The launcher starts a source version with the Bun on PATH, which a computer that got Peel as a
   // binary may not have.
   if (!release.binary && execIsPeel && !Bun.which("bun") && !existsSync(join(homedir(), ".bun", "bin", process.platform === "win32" ? "bun.exe" : "bun")))
     throw new Error(`Peel ${release.version} runs on Bun, which is not installed. Install it from https://bun.sh to switch to it.`);
-  if (!existsSync(entry(target))) {
+  if (!await usable(target)) {
     status(`Downloading Peel ${release.version}...`);
     const [archive, sums] = await Promise.all([fetch(release.archive), fetch(release.sums)]);
     if (!archive.ok || !sums.ok) throw new Error(`Could not download Peel ${release.version}: HTTP ${archive.ok ? sums.status : archive.status}.`);
@@ -116,6 +123,7 @@ export async function installRelease(release: Release, root: string, status: (te
       await run([tar, "-xzf", file, "-C", partial]);
       const unpacked = await currentBuild(partial);
       if (unpacked?.version !== release.version) throw new Error(`The archive for Peel ${release.version} holds another version.`);
+      if (!await usable(partial)) throw new Error(`The archive for Peel ${release.version} lacks ${release.binary ? binaryName : "src/index.ts"}.`);
       if (!release.binary) {
         status(`Installing Peel ${release.version}...`);
         const install = bunCommand("install", "--frozen-lockfile", "--production");
@@ -124,13 +132,14 @@ export async function installRelease(release: Release, root: string, status: (te
       if (release.binary && existsSync(join(target, "src", "index.ts")) && (await currentBuild(target))?.version === release.version) {
         // The source archive of this version is installed and may be running: the binary goes
         // beside it, and the launcher starts the binary from then on.
+        await rm(entry(target), { force: true });
         await rename(join(partial, binaryName), entry(target));
       } else {
         // A folder without its entry point is broken, so a new copy replaces it.
         const old = `${target}.${process.pid}.old`;
         if (existsSync(target)) await rename(target, old);
         // Another Peel may have finished the same version first. Its copy is as good.
-        await rename(partial, target).catch(error => { if (!existsSync(entry(target))) throw error; });
+        await rename(partial, target).catch(async error => { if (!await usable(target)) throw error; });
         await rm(old, { recursive: true, force: true });
       }
     } finally {
@@ -251,7 +260,8 @@ export async function launcherStartsBinaries() {
 export async function installCommand(args: string[]) {
   const option = (name: string) => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
   const channel: Channel = option("--channel") === "nightly" ? "nightly" : "stable";
-  const root = option("--root") ?? defaultRoot();
+  // The launcher names the root, so it must not depend on the folder the installer ran in.
+  const root = resolve(option("--root") ?? defaultRoot());
   const archive = option("--archive"), sums = option("--sums"), build = await currentBuild();
   if ((archive || sums) && !(archive && sums && build)) throw new Error(`--archive and --sums go together, run from the archive's unpacked copy${build ? "" : `, which has version.json (looked in ${appDir})`}.`);
   const name = archive ? basename(archive) : "";
