@@ -603,7 +603,12 @@ export async function signIn(say: Say = console.log) {
     let ticks = 0, closedSince = 0;
     for (const started = Date.now(); ; await sleep(400)) {
       readLog();
-      if (!again && signedIn()) { await sleep(3000); done(); return; }
+      if (!again && signedIn()) {
+        // Apple Music saves the rest of the sign-in within a few seconds. It also opens its sign-in
+        // again, since the start screen still sees the interrupted sign-in: that ends the wait early.
+        for (const shown = dialogs.shown, until = Date.now() + 3000; Date.now() < until && dialogs.shown === shown; await sleep(100)) readLog();
+        done(); return;
+      }
       if (!alive(app)) {
         if (again && signedIn()) { done(); return; }
         // Cancel in Apple's window closes its dialogs and then the app.
