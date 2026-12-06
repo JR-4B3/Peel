@@ -340,6 +340,15 @@ export async function installCommand(args: string[]) {
     const release: Release = archive && sums && build
       ? { ...build, archive: pathToFileURL(resolve(archive)).href, name, sums: pathToFileURL(resolve(sums)).href, binary: name !== "peel.tar.gz" }
       : await latestRelease(channel);
+    // An installer that downloaded its archive before another one finished keeps the newer Peel of
+    // the same channel that one installed, and only renews the launcher for it.
+    const installed = (await readFile(join(root, "current"), "utf8").catch(() => "")).trim(), folder = join(root, "versions", installed);
+    const newer = validVersion(installed) ? await currentBuild(folder) : undefined;
+    if (newer && newer.channel === release.channel && compareBuilds({ version: newer.version, time: newer.time ?? newer.date }, { version: release.version, time: release.time ?? release.date }) > 0) {
+      console.log(`Peel ${newer.version}, newer than ${release.version}, is installed already.`);
+      if (await installLauncher(folder, root)) throw new Error("The peel command could not be installed.");
+      return;
+    }
     await keepLauncherOnError(() => installRelease(release, root, console.log, async dir => {
       if (await installLauncher(dir, root)) throw new Error("The peel command could not be installed.");
     }));

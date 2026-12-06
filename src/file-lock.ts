@@ -19,7 +19,12 @@ export function tryLockFile(path: string): Release | undefined {
     const name = Buffer.from(`${path}\0`, "utf16le");
     // GENERIC_READ | GENERIC_WRITE, no sharing, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL.
     const handle = windows!.CreateFileW(ptr(name), 0xC0000000, 0, null, 4, 0x80, null);
-    if (handle === -1n) return undefined;
+    if (handle === -1n) {
+      // Another process holds the file open: Node's own open then fails with a sharing violation
+      // (EBUSY). Any other error, such as a folder in its place or no access, does not pass.
+      try { closeSync(openSync(path, "a")); } catch (error) { if ((error as NodeJS.ErrnoException).code === "EBUSY") return undefined; throw error; }
+      return undefined;
+    }
     return () => { windows!.CloseHandle(handle); };
   }
   flock ??= dlopen(process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } }).symbols.flock as (fd: number, operation: number) => number;

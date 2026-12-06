@@ -5,10 +5,10 @@ name: Installer
 
 on:
   pull_request:
-    paths: [install.sh, install.ps1, src/update.ts, src/config.ts, src/build.ts, src/app.ts, src/main.ts, scripts/install-local.*, scripts/package.ts, .github/workflows/installer.yml]
+    paths: [install.sh, install.ps1, src/update.ts, src/config.ts, src/build.ts, src/app.ts, src/file-lock.ts, src/main.ts, scripts/install-local.*, scripts/package.ts, .github/workflows/installer.yml]
   push:
     branches: [main]
-    paths: [install.sh, install.ps1, src/update.ts, src/config.ts, src/build.ts, src/app.ts, src/main.ts, scripts/install-local.*, scripts/package.ts, .github/workflows/installer.yml]
+    paths: [install.sh, install.ps1, src/update.ts, src/config.ts, src/build.ts, src/app.ts, src/file-lock.ts, src/main.ts, scripts/install-local.*, scripts/package.ts, .github/workflows/installer.yml]
   schedule:
     - cron: "41 3 * * 1"
   workflow_dispatch:

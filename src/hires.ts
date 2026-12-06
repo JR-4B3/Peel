@@ -1261,7 +1261,7 @@ export async function runHiresHost() {
   // says nothing about the device, so no output rate is reported.
   function rates(): Pick<Playback, "sampleRate" | "outputRate"> {
     const song = current.rateItem === current.item ? current.songRate : undefined, stream = knownRate();
-    const output = deviceRate() ?? (stream !== song ? stream : undefined);
+    const output = deviceRate() ?? (song && stream !== song ? stream : undefined);
     return { ...song ? { sampleRate: song } : {}, ...output ? { outputRate: output } : {} };
   }
 

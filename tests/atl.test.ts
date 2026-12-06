@@ -4,7 +4,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appleInstalled, applySettings, atlController, atlDirs, atlStatus, atlSupported, installRuntime, atlReady, playerElsewhere, signedIn } from "../src/atl";
+import { appleInstalled, applySettings, atlController, atlDirs, atlStatus, atlSupported, installRuntime, atlReady, playerElsewhere, signIn, signedIn } from "../src/atl";
 
 const home = mkdtempSync(join(tmpdir(), "peel-atl-"));
 // Bun runs every test file in one process, so the folders go back afterwards.
@@ -81,9 +81,9 @@ test.skipIf(process.platform !== "linux")("a player that another process started
   const other = Bun.spawn(["sleep", "30"]);
   try {
     expect(playerElsewhere()).toBe(false);
-    writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify([other.pid]));
+    writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify({ owner: { pid: 1 }, pids: [other.pid] }));
     expect(playerElsewhere()).toBe(false);
-    writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify([player.pid, other.pid]));
+    writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify({ owner: { pid: 1 }, pids: [player.pid, other.pid] }));
     expect(playerElsewhere()).toBe(true);
     // peel --hires status shows it.
     expect(atlStatus().running).toBe(player.pid);
@@ -122,8 +122,13 @@ test.skipIf(process.platform !== "linux")("no player starts while another proces
   } finally { window.kill(); }
   // A player whose host crashed is stopped, and the new host takes the lock.
   const player = holder("player", 999999999, [process.execPath, "-e", "await Bun.sleep(30000)", join(home, "runtime", "bin", "android-translation-layer")]);
-  writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify([player.pid]));
+  // A player another Peel started since is not the crashed one's, and stays.
+  writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify({ owner: { pid: 4242, start: "1" }, pids: [player.pid] }));
   try {
+    await expect(atlController()).rejects.toThrow("Hi-res plays in an open Peel");
+    expect(await Promise.race([player.exited, Bun.sleep(200).then(() => "running")])).toBe("running");
+    // The crashed Peel's own player is stopped, and the new host takes the lock.
+    writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify({ owner: { pid: 999999999, start: "1" }, pids: [player.pid] }));
     await expect(atlController()).rejects.toThrow("Apple Music is not installed");
     expect(await player.exited).not.toBe(0);
   } finally { player.kill(); rmSync(join(home, "runtime"), { recursive: true, force: true }); }
@@ -188,6 +193,26 @@ test.skipIf(process.platform === "win32")("a rate PipeWire forces on every devic
 test("starting the player without a runtime says how to set it up", async () => {
   await expect(atlController()).rejects.toThrow("peel --hires setup");
 });
+
+// The lock is the kernel's flock, so only on Linux.
+test.skipIf(process.platform !== "linux")("signing in again with an Apple Music that cannot start says so instead of reporting success", async () => {
+  mkdirSync(join(home, "runtime", "bin"), { recursive: true });
+  // Present, but not a program that can run.
+  for (const name of ["android-translation-layer", "weston"]) writeFileSync(join(home, "runtime", "bin", name), "", { mode: 0o644 });
+  const apk = atlDirs().apk;
+  mkdirSync(apk, { recursive: true });
+  writeFileSync(join(apk, "apks.json"), JSON.stringify({ version: "5.0", files: ["com.apple.android.music.apk"] }));
+  writeFileSync(join(apk, "com.apple.android.music.apk"), "base");
+  mkdirSync(prefs(), { recursive: true });
+  writeFileSync(join(prefs(), "com.apple.android.music.playback_preferences.xml"), `<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <int name="subscription_status" value="1" />\n</map>\n`);
+  const display = process.env.WAYLAND_DISPLAY;
+  process.env.WAYLAND_DISPLAY = "peel-test-none";
+  try { await expect(signIn(() => {})).rejects.toThrow("could not open"); }
+  finally {
+    if (display === undefined) delete process.env.WAYLAND_DISPLAY; else process.env.WAYLAND_DISPLAY = display;
+    rmSync(join(home, "runtime"), { recursive: true, force: true });
+  }
+}, 15000);
 
 test("a runtime missing Weston counts as not installed", async () => {
   mkdirSync(join(home, "runtime", "bin"), { recursive: true });

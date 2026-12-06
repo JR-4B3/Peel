@@ -163,18 +163,23 @@ const children = new Map<ChildProcess, "weston" | "atl">();
 let stops = 0;
 let displays = 0;
 
-// The processes of the running player, so a host that ended without stopping them (killed, or
-// crashed) does not leave a second Apple Music playing beside the next one.
+// The processes of the running player and the Peel that started it, so a host that ended without
+// stopping them (killed, or crashed) does not leave a second Apple Music playing beside the next one.
 const pidFile = () => join(atlDirs().data, "player.json");
-function playerPids(): number[] {
+type Owner = { pid: number; start?: string };
+// With owner, only the processes of that Peel's player: a player another Peel started since does
+// not count as left over.
+function playerPids(owner?: Owner): number[] {
   try {
-    const pids: number[] = JSON.parse(readFileSync(pidFile(), "utf8"));
+    const record: { owner?: Owner; pids: number[] } = JSON.parse(readFileSync(pidFile(), "utf8"));
+    if (owner && (record.owner?.pid !== owner.pid || record.owner?.start !== owner.start)) return [];
+    const pids = Array.isArray(record.pids) ? record.pids.filter(pid => Number.isInteger(pid) && pid > 0) : [];
     const runtime = (() => { try { return realpathSync(atlDirs().runtime); } catch { return atlDirs().runtime; } })();
     return pids.filter(pid => { try { const line = readFileSync(`/proc/${pid}/cmdline`, "utf8"); return line.includes(runtime) || line.includes(atlDirs().runtime); } catch { return false; } });
   } catch { return []; }
 }
-function killLeftovers() {
-  for (const pid of playerPids()) signal(pid, "SIGKILL");
+function killLeftovers(owner?: Owner) {
+  for (const pid of playerPids(owner)) signal(pid, "SIGKILL");
 }
 // Whether this process's player runs and answers, as opposed to starting or stopped.
 export const atlRunning = () => !!running && alive(running.atl) && alive(running.weston);
@@ -212,7 +217,7 @@ let lockFd: number | undefined, lockDepth = 0;
 async function takeLock(fd: number): Promise<LockKind | undefined> {
   for (const until = Date.now() + 5000; !tryLock(fd); await sleep(100)) {
     const held = holder();
-    if (held && held.kind !== "signin" && processStart(held.pid) !== held.start && Date.now() < until) { killLeftovers(); continue; }
+    if (held && held.kind !== "signin" && processStart(held.pid) !== held.start && Date.now() < until) { killLeftovers(held); continue; }
     return held?.kind ?? "player";
   }
   return undefined;
@@ -364,7 +369,7 @@ async function launch(say: (text: string) => void): Promise<Access> {
     ...files.files.map(name => join(dirs.apk, name))], { cwd: dirs.apk, env }, "atl.log");
   const current: Running = { weston, atl, access, display };
   // Before the player counts as running: a failed write stops it again (start calls atlStop).
-  writeFileSync(pidFile(), JSON.stringify([atl.pid, weston.pid]), { mode: 0o600 });
+  writeFileSync(pidFile(), JSON.stringify({ owner: { pid: process.pid, start: processStart(process.pid) }, pids: [atl.pid, weston.pid] }), { mode: 0o600 });
   running = current;
   // ATL and Weston live and end together.
   atl.once("exit", () => { if (alive(weston)) signal(weston, "SIGTERM"); if (running === current) running = undefined; });
@@ -649,6 +654,7 @@ async function openSignIn(say: (text: string) => void) {
   process.once("SIGINT", stop).once("SIGTERM", stop).once("SIGHUP", stop);
   try {
     for (const until = Date.now() + 15 * 60000; ; await sleep(2000)) {
+      if (failedToStart.has(app)) throw new Error(`Apple Music's window could not open. See ${log("signin.log")}`);
       if (!again && signedIn()) { await sleep(3000); say("Signed in."); return; }
       if (!alive(app)) {
         if (again && signedIn()) { say("Signed in."); return; }
