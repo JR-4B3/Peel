@@ -8,7 +8,7 @@
 // state folder. GTK needs a Wayland display even without windows, so a headless Weston from the
 // runtime runs beside ATL.
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -60,12 +60,32 @@ export const atlSupported = () => process.platform === "linux" && process.arch =
 function requireSupported() {
   if (!atlSupported()) throw new Error("Hi-res playback runs on Linux on x86_64 computers.");
 }
-export const atlReady = () => atlSupported() && runtimeInstalled() && appleInstalled() && signedIn();
+export const atlReady = () => atlSupported() && runtimeInstalled() && appleInstalled() && signedIn() && !setupRunning();
+
+// peel --hires setup, signin and update start Apple Music themselves. While one runs, hi-res does
+// not count as ready, so an open Peel does not start a second Apple Music on the same data.
+const setupFile = () => join(atlDirs().state, "setup.pid");
+export function setupRunning() {
+  try {
+    const pid = Number(readFileSync(setupFile(), "utf8"));
+    // A process that ended without removing the file, and another that got its number, do not count.
+    return Number.isInteger(pid) && pid > 0 && pid !== process.pid && readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("--hires");
+  } catch { return false; }
+}
+export async function holdSetup() {
+  if (setupRunning()) throw new Error("Another peel --hires command is running. Wait for it to finish.");
+  await mkdir(atlDirs().state, { recursive: true, mode: 0o700 });
+  writeFileSync(setupFile(), String(process.pid));
+  // Only this process's own marker goes.
+  return () => { try { if (readFileSync(setupFile(), "utf8") === String(process.pid)) rmSync(setupFile(), { force: true }); } catch {} };
+}
 
 // ---- Settings Apple Music must have for bit-perfect hi-res ------------------------------------
 
 // Lossless and Hi-Res Lossless on, no Sound Check, no crossfade, and no bit stream switching:
 // with switching on, ExoPlayer starts each song in AAC and moves to ALAC 10 to 20 seconds in.
+// The welcome card (key_shown_whats_new) is skipped, and the diagnostics question is answered with
+// Don't send, so the sign-in window shows only the sign-in.
 // The files are written only while ATL is stopped, since the app keeps its own copy in memory.
 const SETTINGS: Record<string, Record<string, string | boolean>> = {
   [`${APPLE}.playback_preferences.xml`]: {
@@ -73,11 +93,14 @@ const SETTINGS: Record<string, Record<string, string | boolean>> = {
     key_wifi_audio_quality: "HIGH_RES_LOSSLESS", key_cellular_audio_quality: "HIGH_RES_LOSSLESS",
     key_is_bit_stream_switching_enabled: false, key_enable_crossfade: false, key_crossfade_off_preference: true,
   },
-  "preferences.xml": { key_sound_check: false },
+  "preferences.xml": { key_sound_check: false, key_shown_whats_new: true, diagnostics_dialog_shown: true, key_diagnostics_new: false, allow_diagnostics: false },
 };
 const xmlEscape = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
-export async function applySettings() {
-  for (const [file, values] of Object.entries(SETTINGS)) {
+// Apple Music's start screen opens its sign-in at once while key_signin_interrupted is set, instead
+// of loading its main screen, which ATL cannot draw. Sign-in sets it and the player clears it.
+export async function applySettings(signingIn = false) {
+  const settings = { ...SETTINGS, "preferences.xml": { ...SETTINGS["preferences.xml"], key_signin_interrupted: signingIn } };
+  for (const [file, values] of Object.entries(settings)) {
     const path = prefsFile(file);
     let xml = prefsText(path) ?? "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n</map>\n";
     // Android writes an empty map as <map />.
@@ -93,6 +116,35 @@ export async function applySettings() {
     // Only once the new file is complete: ATL would load a .bak left beside it instead.
     await rm(`${path}.bak`, { force: true });
   }
+}
+
+// ---- Reporting to the terminal ------------------------------------------------------------------
+
+// How setup reports: say prints a line, progress (in a terminal only) rewrites one line in place.
+export type Say = ((text: string) => void) & { progress?: (text: string) => void; clear?: () => void };
+// The reporter for peel --hires commands. A progress line is cleared before the next line prints.
+export function terminalSay(): Say {
+  const tty = !!process.stdout.isTTY;
+  let shown = false;
+  const clear = () => { if (shown) { process.stdout.write("\r\x1b[2K"); shown = false; } };
+  let last = "";
+  const say: Say = (text: string) => { clear(); console.log(text); };
+  say.clear = clear;
+  // A line that did not change is not written again.
+  if (tty) say.progress = (text: string) => { if (shown && text === last) return; process.stdout.write(`\r\x1b[2K${text}`); shown = true; last = text; };
+  return say;
+}
+const megabytes = (bytes: number) => `${Math.round(bytes / (1 << 20))} MB`;
+// The bytes of the files in a folder and its subfolders, for download progress.
+function folderBytes(dir: string): number {
+  let total = 0;
+  try {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      total += entry.isDirectory() ? folderBytes(path) : (() => { try { return statSync(path).size; } catch { return 0; } })();
+    }
+  } catch {}
+  return total;
 }
 
 // ---- The running player ------------------------------------------------------------------------
@@ -272,7 +324,7 @@ export async function atlStop() {
   if (!all.length) return;
   for (const [proc, kind] of all) signal(proc, kind === "atl" ? "SIGKILL" : "SIGTERM");
   const ended = (proc: ChildProcess) => alive(proc) ? new Promise(resolve => proc.once("exit", resolve)) : Promise.resolve();
-  await Promise.race([Promise.all(all.map(([proc]) => ended(proc))), sleep(5000)]);
+  await Promise.race([Promise.all(all.map(([proc]) => ended(proc))), sleep(5000, undefined, { ref: false })]);
   for (const [proc] of all) if (alive(proc)) signal(proc, "SIGKILL");
 }
 
@@ -280,7 +332,7 @@ export async function atlStop() {
 
 // The runtime, built from atl/ by .github/workflows/hires-runtime.yml and published as a release
 // asset. Peel trusts only the archive with this SHA-256, so a new runtime comes with a new Peel.
-const RUNTIME = { tag: "hires-runtime-2", sha256: "02a005657f93f2791bc8bf205d47f627efa219342e4383a60a0c5012945c6990" };
+const RUNTIME = { tag: "hires-runtime-3", sha256: "4a98ee5b0b15cc1b53d4b492b4c003dc04b5fe895fa45953346724d39e59290b" };
 const RUNTIME_NAME = "peel-hires-runtime-x86_64";
 // The SHA-256 of the archive a runtime folder was unpacked from.
 const runtimeMark = () => join(atlDirs().runtime, ".peel-runtime");
@@ -319,7 +371,7 @@ async function untar(tar: Uint8Array, dest: string) {
 
 // Downloads the pinned runtime when the installed one is missing or another, checks its SHA-256
 // and swaps it in. A host starting the player calls it too, so a Peel update brings its runtime.
-export async function installRuntime(say: (text: string) => void = console.log, fromHost = false) {
+export async function installRuntime(say: Say = console.log, fromHost = false) {
   requireSupported();
   if (runtimeCurrent()) return false;
   // The host replaces it only while its own player is stopped; anyone else waits for Peel to close.
@@ -334,11 +386,13 @@ export async function installRuntime(say: (text: string) => void = console.log, 
   let received = 0, shown = 0;
   for await (const chunk of response.body) {
     chunks.push(chunk); hasher.update(chunk); received += chunk.length;
+    if (say.progress) { say.progress(`Downloading the hi-res runtime: ${total ? `${Math.floor(received * 100 / total)}%` : megabytes(received)}`); continue; }
     const percent = total ? Math.floor(received * 10 / total) * 10 : 0;
     if (percent > shown && percent < 100) { shown = percent; say(`Downloading the hi-res runtime: ${percent}%`); }
   }
   const sum = hasher.digest("hex");
   if (sum !== runtimeSha()) throw new Error("The downloaded hi-res runtime does not match its pinned SHA-256.");
+  say.progress?.("Unpacking the hi-res runtime...");
   // Each process unpacks into folders of its own, so two at once do not mix their files.
   const fresh = `${dirs.runtime}.${process.pid}.new`, old = `${dirs.runtime}.${process.pid}.old`;
   try {
@@ -359,7 +413,7 @@ async function apkeep(say: (text: string) => void) {
   const dirs = atlDirs(), bin = join(dirs.downloads, "apkeep");
   const valid = async (path: string) => existsSync(path) && new Bun.CryptoHasher("sha256").update(await Bun.file(path).arrayBuffer()).digest("hex") === APKEEP_SHA256;
   if (!await valid(bin)) {
-    say(`Downloading apkeep ${APKEEP_VERSION}...`);
+    say(`Downloading apkeep ${APKEEP_VERSION}, the EFF's tool that fetches Android apps...`);
     await mkdir(dirs.downloads, { recursive: true, mode: 0o700 });
     const response = await fetch(`https://github.com/EFForg/apkeep/releases/download/${APKEEP_VERSION}/apkeep-x86_64-unknown-linux-gnu`, { signal: AbortSignal.timeout(300_000) });
     if (!response.ok) throw new Error(`Downloading apkeep failed: HTTP ${response.status}`);
@@ -411,24 +465,32 @@ async function unzip(file: string, dest: string, take: (name: string) => boolean
 
 // Downloads the newest Apple Music, checks Apple's signature on every APK and swaps it in. Peel's
 // host starts the new version the next time it starts the player.
-export async function updateApple(say: (text: string) => void = console.log, force = false) {
+export async function updateApple(say: Say = console.log, force = false) {
   requireSupported();
   const dirs = atlDirs(), bin = await apkeep(say);
+  say.progress?.("Looking up the newest Apple Music...");
   // apkeep has no timeouts of its own, and a stalled download would hang the update.
   const list = Bun.spawnSync([bin, "-l", "-a", APPLE, "-d", "apk-pure", "-o", "arch=x86_64"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
   const want = list.stdout.toString().trim().split("\n").pop()?.split(",").map(part => part.replace(/^[ |]*/, "").trim()).filter(Boolean).pop();
   if (!want || !/^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/.test(want)) throw new Error("Could not read the newest Apple Music version.");
   if (apks()?.version === want && !force) { say(`Apple Music ${want} is current.`); return false; }
+  say.clear?.();
   refuseWhilePlaying();
-  say(`Downloading Apple Music ${want}...`);
+  if (!say.progress) say(`Downloading Apple Music ${want}...`);
   // Beside the APKs, so the new ones move in with a rename: the cache can be on another filesystem.
   const parent = join(dirs.apk, "..");
   await mkdir(parent, { recursive: true, mode: 0o700 });
   const work = await mkdtemp(join(parent, "download-"));
   try {
-    const got = Bun.spawnSync([bin, "-a", `${APPLE}@${want}`, "-d", "apk-pure", "-o", "acknowledge_dangers=true,arch=x86_64", work], { stdout: "ignore", stderr: "pipe", timeout: 1_800_000 });
+    const got = Bun.spawn([bin, "-a", `${APPLE}@${want}`, "-d", "apk-pure", "-o", "acknowledge_dangers=true,arch=x86_64", work], { stdout: "ignore", stderr: "pipe", timeout: 1_800_000 });
+    const stderr = new Response(got.stderr).text();
+    while (got.exitCode === null && got.signalCode === null) {
+      say.progress?.(`Downloading Apple Music: ${megabytes(folderBytes(work))}`);
+      await Promise.race([got.exited, sleep(500)]);
+    }
     const xapk = (await readdir(work)).find(name => name.endsWith(".xapk"));
-    if (got.exitCode !== 0 || !xapk) throw new Error(`The Apple Music download failed: ${got.signalCode ? "it took longer than 30 minutes" : got.stderr.toString().trim().split("\n").pop() ?? ""}`);
+    if (got.exitCode !== 0 || !xapk) throw new Error(`The Apple Music download failed: ${got.signalCode ? "it took longer than 30 minutes" : (await stderr).trim().split("\n").pop() ?? ""}`);
+    say.progress?.(`Checking that Apple Music ${want} is signed by Apple...`);
     const unpacked = join(work, "apks");
     await mkdir(unpacked);
     const names = await unzip(join(work, xapk), unpacked, name => name === `${APPLE}.apk` || /^config\.(x86_64|[a-z]*dpi)\.apk$/.test(name));
@@ -456,7 +518,7 @@ export async function updateApple(say: (text: string) => void = console.log, for
       } finally { await atlStop(); }
     }
     await rm(old, { recursive: true, force: true });
-    say(`Apple Music ${want} installed.`);
+    say(`Apple Music ${want} installed, signed by Apple.`);
     return true;
   } finally { await rm(work, { recursive: true, force: true }); }
 }
@@ -472,37 +534,107 @@ async function playerReady(access: Access) {
   }
 }
 
-// Opens Apple Music in a window on the listener's display to sign in, and closes it once the
-// subscription shows as active.
-export async function signIn(say: (text: string) => void = console.log) {
+// The dialogs ATL shows and closes, read from its log as it grows. ATL logs "showing the Dialog
+// <name>" and "dismissing the Dialog <name>" (or "hiding"), one line each.
+export function dialogWatch() {
+  const open = new Set<string>();
+  let rest = "", shown = 0;
+  return {
+    open, get shown() { return shown; },
+    feed(text: string) {
+      const lines = (rest + text).split("\n");
+      rest = lines.pop() ?? "";
+      for (const line of lines) {
+        const match = line.match(/(showing|dismissing|hiding) the Dialog (\S+)/);
+        if (match?.[1] === "showing") { open.add(match[2]!); shown++; } else if (match) open.delete(match[2]!);
+      }
+    },
+  };
+}
+
+// Opens Apple Music's own sign-in window on the listener's display, and closes it once the
+// subscription shows as active. Peel never sees the password: it goes from Apple's form to Apple.
+// ATL keeps Apple Music's main screen hidden, so only the sign-in shows.
+export async function signIn(say: Say = console.log) {
   const dirs = atlDirs(), files = apks();
   if (!files || !runtimeInstalled()) throw new Error("Set up hi-res first: peel --hires setup");
   if (!process.env.WAYLAND_DISPLAY && !process.env.DISPLAY) throw new Error("Signing in needs a desktop session: run this in a terminal on the desktop.");
   refuseWhilePlaying();
   await atlStop();
   await Promise.all([dirs.state, dirs.cache, dirs.app].map(dir => mkdir(dir, { recursive: true, mode: 0o700 })));
-  await applySettings();
+  await applySettings(true);
   // Signed in already, the listener signs in again or switches accounts, and closes the window.
   const again = signedIn();
-  say(again ? "Opening Apple Music. Sign in again there, then close its window." : "Opening Apple Music. Sign in there; the window closes once your subscription shows as active.");
-  const env: Record<string, string> = { PATH: "/usr/bin:/bin", HOME: homedir(), ANDROID_APP_DATA_DIR: dirs.app, XDG_CACHE_HOME: dirs.cache, GSK_RENDERER: "cairo", GTK_A11Y: "none", DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent" };
+  const env: Record<string, string> = { PATH: "/usr/bin:/bin", HOME: homedir(), ANDROID_APP_DATA_DIR: dirs.app, XDG_CACHE_HOME: dirs.cache, GSK_RENDERER: "cairo", GTK_A11Y: "none",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent", ATL_HIDE_MAIN_WINDOW: "1" };
   for (const name of ["XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "LANG"]) if (process.env[name]) env[name] = process.env[name]!;
-  const out = openSync(log("signin.log"), "w");
-  const app = spawn(join(dirs.runtime, "bin", "android-translation-layer"), ["-w", "1100", "-h", "800", "-X", "-Xmx512m", ...files.files.map(name => join(dirs.apk, name))],
+  const logFile = log("signin.log");
+  rmSync(logFile, { force: true });
+  const out = openSync(logFile, "w", 0o600);
+  // The dialogs take most of the window's width, and the window's size sets theirs.
+  const app = spawn(join(dirs.runtime, "bin", "android-translation-layer"), ["-w", "600", "-h", "760", "-X", "-Xmx512m", ...files.files.map(name => join(dirs.apk, name))],
     { cwd: dirs.apk, env, stdio: ["ignore", out, out] });
   closeSync(out);
-  const stop = () => { signal(app, "SIGKILL"); process.exit(130); };
+  const exited = new Promise(resolve => app.once("exit", resolve));
+  const stop = () => { say.clear?.(); signal(app, "SIGKILL"); process.exit(130); };
   process.once("SIGINT", stop).once("SIGTERM", stop).once("SIGHUP", stop);
   try {
-    for (const until = Date.now() + 15 * 60000; ; await sleep(2000)) {
-      if (!again && signedIn()) { await sleep(3000); say("Signed in."); return; }
+    const dialogs = dialogWatch();
+    let read = 0;
+    const readLog = () => {
+      try {
+        const size = statSync(logFile).size;
+        if (size <= read) return;
+        const fd = openSync(logFile, "r"), chunk = Buffer.alloc(size - read);
+        let got = 0;
+        try { got = readSync(fd, chunk, 0, chunk.length, read); } finally { closeSync(fd); }
+        read += got;
+        dialogs.feed(chunk.subarray(0, got).toString("utf8"));
+      } catch {}
+    };
+    if (!say.progress) say("Opening Apple Music's sign-in window...");
+    // closedSince: when the last dialog closed. Between the sign-in and the code dialog, Apple
+    // Music waits for Apple's servers, so only dialogs gone for 15 seconds mean the listener closed
+    // the window. Signed in already, Peel cannot tell a new sign-in from the old one, so it reports
+    // what Apple Music shows once the window is closed.
+    const done = () => say(again ? "The sign-in window is closed. Apple Music shows an active subscription." : "Signed in to Apple Music.");
+    let ticks = 0, closedSince = 0;
+    for (const started = Date.now(); ; await sleep(400)) {
+      readLog();
+      if (!again && signedIn()) { await sleep(3000); done(); return; }
       if (!alive(app)) {
-        if (again && signedIn()) { say("Signed in."); return; }
-        throw new Error("Apple Music closed before the sign-in finished. Run peel --hires signin again.");
+        if (again && signedIn()) { done(); return; }
+        // Cancel in Apple's window closes its dialogs and then the app.
+        readLog();
+        if (dialogs.shown && !dialogs.open.size) throw new Error("The sign-in was cancelled. Run peel --hires signin to try again.");
+        throw new Error("Apple Music closed before the sign-in finished. Run peel --hires signin to try again.");
       }
-      if (!again && Date.now() > until) throw new Error("Not signed in after 15 minutes.");
+      if (Date.now() - started > 30 * 60000) throw new Error("Not signed in after 30 minutes. Run peel --hires signin to try again.");
+      if (!dialogs.shown) {
+        if (Date.now() - started > 120_000) throw new Error(`Apple Music's sign-in window did not open within 2 minutes. Its log is ${logFile}.`);
+        say.progress?.(`Opening Apple Music's sign-in window${".".repeat(ticks++ % 3 + 1)}`);
+        continue;
+      }
+      if (ticks >= 0) {
+        ticks = -1;
+        say("Apple Music's sign-in window is open. Sign in there with your Apple Account.");
+        say("Your password goes from Apple's window to Apple only. Peel does not see or store it.");
+        say(again ? "Close the window when you are done." : "If Apple asks for a code, it sends one to your Apple devices or by text message. The window closes once you are signed in.");
+      }
+      if (dialogs.open.size) { closedSince = 0; say.clear?.(); continue; }
+      closedSince ||= Date.now();
+      if (Date.now() - closedSince < 15_000) { say.progress?.("Waiting for Apple Music..."); continue; }
+      if (again && signedIn()) { done(); return; }
+      throw new Error("The sign-in window was closed before you signed in. Run peel --hires signin to try again.");
     }
-  } finally { process.off("SIGINT", stop).off("SIGTERM", stop).off("SIGHUP", stop); signal(app, "SIGKILL"); }
+  } finally {
+    process.off("SIGINT", stop).off("SIGTERM", stop).off("SIGHUP", stop);
+    signal(app, "SIGKILL");
+    // An unreferenced timer, so the command ends as soon as the app has.
+    await Promise.race([exited, sleep(5000, undefined, { ref: false })]);
+    // With the app gone, its start screen goes back to normal for the player.
+    await applySettings();
+  }
 }
 
 // PipeWire runs a device at 48 kHz unless its allowed rates list more, and then resamples every
@@ -536,14 +668,26 @@ async function allowSongRates(say: (text: string) => void) {
   else say(`${file} lets PipeWire play each song at its own rate, from 44.1 to 192 kHz, once it restarts (systemctl --user restart pipewire). Until then songs are resampled.`);
 }
 
-export async function atlSetup(say: (text: string) => void = console.log) {
+export async function atlSetup(say: Say = console.log) {
   requireSupported();
+  if (!signedIn()) {
+    say("Hi-res plays Apple Music's Android app inside Peel.");
+    say("Setup downloads Peel's hi-res runtime from GitHub and Apple Music from APKPure, checks that Apple signed the app, and opens Apple's own sign-in window.");
+  }
   await installRuntime(say);
   await updateApple(say);
-  if (!signedIn()) await signIn(say);
-  await applySettings();
+  if (!signedIn()) {
+    await signIn(say);
+    // A first start compiles the app, which takes about 10 seconds, and shows it plays under ATL.
+    say("Preparing Apple Music for its first song...");
+    try { await playerReady(await atlController()); } catch (error) {
+      throw new Error(`You are signed in, but Apple Music's player did not start: ${(error as Error).message}. Its logs are in ${atlDirs().state}.`);
+    } finally { await atlStop(); }
+  }
+  // A player that runs keeps its own copy; it writes the settings itself at its next start.
+  if (!playerElsewhere()) await applySettings();
   await allowSongRates(say);
-  say("Hi-res is set up. Peel plays through it from its next start.");
+  say("Hi-res is set up. Peel now plays Apple Music in lossless and Hi-Res Lossless. An open Peel offers the switch under Audio quality in Settings.");
 }
 
 export function atlStatus() {

@@ -16,7 +16,11 @@ export function settingsRows(settings: SettingsContext): Row[] {
   const high = preferences.quality === "high", stable = preferences.channel === "stable";
   const hearts = preferences.heartsInFavourites;
   const rows: Row[] = [
-    {
+    model.hiresReady && !lossless ? {
+      id: "quality", lead: icon.quality, name: "Audio quality", right: "Restart for Hi-Res Lossless",
+      description: "Hi-res is set up. Peel restarts to play Apple Music in lossless, up to 24-bit/192 kHz. The music stops.",
+      activate: () => model.switchToHires(),
+    } : {
       id: "quality", lead: icon.quality, name: "Audio quality",
       right: lossless ? "Hi-Res Lossless" : high ? "High  256 kbps" : "Standard  64 kbps",
       description: lossless ? "Apple Music's Android app plays ALAC up to 24-bit/192 kHz. Its own Audio Quality setting chooses the quality, not Peel."
