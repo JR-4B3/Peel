@@ -183,9 +183,10 @@ function killLeftovers(owner?: Owner) {
   // A Peel that crashed between starting ATL and writing player.json leaves an ATL that holds the
   // lock with no record: the processes with app.lock open whose command is ATL. Only while the lock
   // note still names that Peel: a new holder writes its note before it starts its own ATL.
-  const note = holder();
-  if (owner && note?.pid === owner.pid && note.start === owner.start) for (const pid of lockUsers()) {
-    try { if (readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("android-translation-layer")) signal(pid, "SIGKILL"); } catch {}
+  const crashed = () => { const note = holder(); return !!owner && note?.pid === owner.pid && note.start === owner.start; };
+  if (crashed()) for (const pid of lockUsers()) {
+    // Checked again before each one, as another Peel may have taken over in between.
+    try { if (readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("android-translation-layer") && crashed()) signal(pid, "SIGKILL"); } catch {}
   }
 }
 function lockUsers(): number[] {
@@ -666,6 +667,8 @@ async function openSignIn(say: (text: string) => void) {
   // A runtime whose program cannot run: the wait below then reports that Apple Music closed.
   app.once("error", error => { failedToStart.add(app); try { appendFileSync(log("signin.log"), `\nCould not start Apple Music: ${error.message}\n`); } catch {} });
   const opened = Date.now();
+  let closed = 0;
+  app.once("exit", () => { closed = Date.now(); });
   const stop = () => { signal(app, "SIGKILL"); process.exit(130); };
   process.once("SIGINT", stop).once("SIGTERM", stop).once("SIGHUP", stop);
   try {
@@ -675,7 +678,7 @@ async function openSignIn(say: (text: string) => void) {
       if (!alive(app)) {
         // An Apple Music that failed within seconds never showed its window, whatever it signed in before.
         const failed = !!app.exitCode || !!app.signalCode;
-        if (failed && Date.now() - opened < 15000) throw new Error(`Apple Music's window could not open. See ${log("signin.log")}`);
+        if (failed && (closed || Date.now()) - opened < 15000) throw new Error(`Apple Music's window could not open. See ${log("signin.log")}`);
         if (again && signedIn()) {
           say(failed ? `Apple Music closed with an error (see ${log("signin.log")}). It still has an active subscription, so hi-res keeps working. To switch accounts, run peel --hires signin again.` : "Signed in.");
           return;
@@ -742,8 +745,10 @@ async function allowSongRates(say: (text: string) => void) {
 // minutes. Setup stops and removes them. The root parts need sudo and stay; the message says how.
 const WAYDROID_UNITS = ["peel-hires-watchdog.timer", "peel-hires-update.timer", "peel-hires-watchdog.service", "peel-hires-update.service", "peel-hires-display.service", "peel-hires-session@.service"];
 export async function retireWaydroid(say: (text: string) => void) {
-  const units = join(xdg("XDG_CONFIG_HOME", ".config"), "systemd", "user"), command = join(process.env.HOME || homedir(), ".local", "bin", "peel-hires");
-  const found = WAYDROID_UNITS.filter(unit => existsSync(join(units, unit)));
+  const home = process.env.HOME || homedir(), command = join(home, ".local", "bin", "peel-hires");
+  // Its installer wrote to ~/.config, which XDG_CONFIG_HOME may name differently.
+  const folders = [...new Set([join(home, ".config", "systemd", "user"), join(xdg("XDG_CONFIG_HOME", ".config"), "systemd", "user")])];
+  const found = folders.flatMap(folder => WAYDROID_UNITS.filter(unit => existsSync(join(folder, unit))).map(unit => join(folder, unit)));
   let wrapper = false;
   try {
     // Only the command that install.sh wrote: a script naming Peel's release, or a link into hires/bin.
@@ -751,15 +756,17 @@ export async function retireWaydroid(say: (text: string) => void) {
     wrapper = link ? link.endsWith(join("hires", "bin", "peel-hires")) : readFileSync(command, "utf8").includes("Runs peel-hires from the Peel release");
   } catch {}
   if (!found.length && !wrapper) return;
-  const systemctl = Bun.which("systemctl");
+  const systemctl = Bun.which("systemctl"), stuck: string[] = [];
   if (systemctl && found.length) {
-    Bun.spawnSync([systemctl, "--user", "disable", "--now", "peel-hires-watchdog.timer", "peel-hires-update.timer"], { stdout: "ignore", stderr: "ignore", timeout: 30000 });
+    const timers = ["peel-hires-watchdog.timer", "peel-hires-update.timer"];
+    Bun.spawnSync([systemctl, "--user", "disable", "--now", ...timers], { stdout: "ignore", stderr: "ignore", timeout: 30000 });
     Bun.spawnSync([systemctl, "--user", "stop", "peel-hires-session@headless.service", "peel-hires-session@visible.service", "peel-hires-display.service"], { stdout: "ignore", stderr: "ignore", timeout: 60000 });
+    for (const timer of timers) if (Bun.spawnSync([systemctl, "--user", "-q", "is-active", timer], { stdout: "ignore", stderr: "ignore", timeout: 10000 }).exitCode === 0) stuck.push(timer);
   }
-  for (const unit of found) await rm(join(units, unit), { force: true });
+  for (const unit of found) await rm(unit, { force: true });
   if (systemctl && found.length) Bun.spawnSync([systemctl, "--user", "daemon-reload"], { stdout: "ignore", stderr: "ignore", timeout: 30000 });
   if (wrapper) await rm(command, { force: true });
-  say("Removed the timers and peel-hires command of Peel's earlier Waydroid hi-res. Its root parts stay: remove them with sudo rm -r /usr/local/libexec/peel-hires /var/lib/peel-hires /etc/sudoers.d/peel-hires, and Waydroid itself if nothing else uses it.");
+  say(`Removed the timers and peel-hires command of Peel's earlier Waydroid hi-res.${stuck.length ? ` These did not stop: ${stuck.join(", ")}. Run: systemctl --user disable --now ${stuck.join(" ")}` : ""} Its root parts stay. Its helper pointed Waydroid at images it keeps, so switch Waydroid back first, then remove them: sudo /usr/local/libexec/peel-hires/peel-hires-root activate stock && sudo rm -r /usr/local/libexec/peel-hires /var/lib/peel-hires /etc/sudoers.d/peel-hires`);
 }
 
 export async function atlSetup(say: (text: string) => void = console.log) {

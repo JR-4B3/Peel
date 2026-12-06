@@ -1,7 +1,8 @@
 // Checks hi-res playback on this computer end to end: the real hi-res host starts Apple Music
-// under ATL from `peel --hires setup`, plays four songs at 44.1, 96, 48 and 192 kHz, and every
-// sample of each song's stream must reach PipeWire unchanged, at the song's own rate. Then pause,
-// seek and quit.
+// under ATL from `peel --hires setup`, plays four songs at 44.1, 96, 48 and 192 kHz, and each
+// song's stream must reach PipeWire at the song's own rate with every sample on the song's
+// bit-depth grid, which resampling, dither or a volume change would break. Then pause, seek and
+// quit.
 //
 // It plays into a silent sink it adds for the test, so nothing is heard, and works on a copy of
 // the signed-in app's data, so the listener's own player is not touched. Run it while no hi-res
@@ -115,7 +116,7 @@ try {
     const scale = 2 ** (song.bits - 1);
     let nonzero = 0, onGrid = 0;
     for (const sample of samples) if (sample !== 0) { nonzero++; if (Number.isInteger(sample * scale)) onGrid++; }
-    check(nonzero > song.rate && onGrid === nonzero, `${song.rate} Hz bit-perfect: ${onGrid} of ${nonzero} samples on the ${song.bits}-bit grid`);
+    check(nonzero > song.rate && onGrid === nonzero, `${song.rate} Hz, not resampled or dithered: ${onGrid} of ${nonzero} samples on the ${song.bits}-bit grid`);
   }
   await call("pause");
   check(!!await until(5, async () => (await playback())?.state === "paused" && streams().every(input => input.corked)), "pause corks the stream");

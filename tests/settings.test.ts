@@ -237,6 +237,11 @@ test.skipIf(process.platform === "win32")("the binary of an installed source ver
   await update.installRelease(binary, root);
   expect(statSync(join(folder, "peel")).isFile()).toBe(true);
   expect(existsSync(join(folder, "src", "index.ts"))).toBe(true);
+  // So does a binary for another CPU, left by another computer that shares the folder.
+  const elf = Buffer.alloc(64); elf.writeUInt32BE(0x7f454c46, 0); elf.writeUInt16LE(process.arch === "arm64" ? 62 : 183, 18);
+  await writeFile(join(folder, "peel"), elf, { mode: 0o755 });
+  await update.installRelease(binary, root);
+  expect(readFileSync(join(folder, "peel"), "utf8")).toStartWith("#!/bin/sh");
   // So does one whose binary cannot run.
   await chmod(join(folder, "peel"), 0o644);
   await update.installRelease(binary, root);
@@ -306,6 +311,19 @@ test("an update waiting for another install looks the release up once it may ins
   });
   await check;
   expect(await readFile(join(root, "current"), "utf8")).toBe("0.3.0-nightly.b");
+});
+
+test("a binary counts as this computer's only when it is built for its system and CPU", async () => {
+  const { fitsHere } = await import("../src/update");
+  expect(fitsHere(process.execPath)).toBe(true);
+  const other = process.arch === "arm64" ? "x64" : "arm64";
+  expect(fitsHere(process.execPath, process.platform, other)).toBe(false);
+  const dir = await mkdtemp(join(tmpdir(), "peel-fits-")); cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, "script"), "#!/bin/sh\n");
+  expect(fitsHere(join(dir, "script"))).toBe(true);
+  await writeFile(join(dir, "empty"), "");
+  expect(fitsHere(join(dir, "empty"))).toBe(false);
+  expect(fitsHere(join(dir, "missing"))).toBe(false);
 });
 
 test("a channel without a release says so", async () => {

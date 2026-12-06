@@ -66,7 +66,7 @@ To run Peel from a git checkout instead, see [docs/development.md](docs/developm
 
 Apple's web player streams AAC at 256 kbps, and Apple decrypts Hi-Res Lossless only inside its own apps. On Linux, Peel runs the playback part of Apple Music's Android app without Android, through [Android Translation Layer](https://gitlab.com/android_translation_layer/android_translation_layer), and its audio reaches PipeWire unchanged.
 
-- Each song plays at its own rate, from 44.1 to 192 kHz. `bun scripts/check-hires.ts` checks every sample at 44.1, 48, 96 and 192 kHz. PipeWire allows only 48 kHz by default, so setup adds `~/.config/pipewire/pipewire.conf.d/50-peel-hires.conf` with the other rates when they are missing. `peel --hires status` lists the allowed rates.
+- Each song plays at its own rate, from 44.1 to 192 kHz. `bun scripts/check-hires.ts` checks at 44.1, 48, 96 and 192 kHz that every sample stays on the song's bit-depth grid, which resampling, dither or a volume change would break. PipeWire allows only 48 kHz by default, so setup adds `~/.config/pipewire/pipewire.conf.d/50-peel-hires.conf` with the other rates when they are missing. `peel --hires status` lists the allowed rates.
 - Once it's set up, Peel uses it by itself. Search, the queue, lyrics and devices work the same.
 - The player runs only while Peel is open. It starts in about 2 seconds, and the first song plays about 2 seconds later. While a song plays it holds about 570 MB.
 - No container, no root and no Android image. Peel downloads a 43 MB runtime and Apple Music's APK, and checks Apple's signature on the APK before it runs it.
@@ -79,7 +79,14 @@ peel --hires status   # show what is installed
 
 It needs an x86_64 Linux PC with PipeWire. [atl/README.md](atl/README.md) describes the runtime and its patches.
 
-Peel's earlier hi-res ran Android in Waydroid. `peel --hires setup` stops and removes its user timers and the `peel-hires` command. The parts its installer put in with sudo stay until you remove them: `sudo rm -r /usr/local/libexec/peel-hires /var/lib/peel-hires /etc/sudoers.d/peel-hires`, and Waydroid itself if nothing else uses it.
+Peel's earlier hi-res ran Android in Waydroid. `peel --hires setup` stops and removes its user timers and the `peel-hires` command. The parts its installer put in with sudo stay until you remove them. Its helper had pointed Waydroid at images in `/var/lib/peel-hires`, so switch Waydroid back to its own images first, then remove the rest:
+
+```sh
+sudo /usr/local/libexec/peel-hires/peel-hires-root activate stock
+sudo rm -r /usr/local/libexec/peel-hires /var/lib/peel-hires /etc/sudoers.d/peel-hires
+```
+
+Remove Waydroid itself only if nothing else uses it.
 
 ## Devices
 

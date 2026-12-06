@@ -4,7 +4,7 @@
 // <root>/versions/<version>, and <root>/current names the version the launcher starts. Updates
 // unpack beside it and switch current, so the running Peel is never changed. A source checkout has
 // no version.json and updates through git instead.
-import { accessSync, constants, existsSync, statSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, openSync, readSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -86,6 +86,22 @@ const validVersion = (version: unknown): version is string =>
   typeof version === "string" && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version);
 
 // Whether the launcher can start the version in dir: a binary that can run, or the source with Bun.
+// Whether the program at path runs on this computer: an ELF, Mach-O or PE file for this CPU, or a
+// script. Another computer with another CPU may share the install folder and leave its own binary.
+export function fitsHere(path: string, platform = process.platform, arch = process.arch) {
+  const head = Buffer.alloc(512);
+  let length = 0;
+  try { const fd = openSync(path, "r"); try { length = readSync(fd, head, 0, head.length, 0); } finally { closeSync(fd); } } catch { return false; }
+  if (length >= 2 && head[0] === 0x23 && head[1] === 0x21) return true;
+  const machine = ({ linux: { x64: 62, arm64: 183 }, darwin: { x64: 0x01000007, arm64: 0x0100000c }, win32: { x64: 0x8664, arm64: 0xaa64 } } as Record<string, Record<string, number>>)[platform]?.[arch];
+  if (machine === undefined) return true;
+  if (platform === "linux") return length >= 20 && head.readUInt32BE(0) === 0x7f454c46 && head.readUInt16LE(18) === machine;
+  if (platform === "darwin") return length >= 8 && head.readUInt32LE(0) === 0xfeedfacf && head.readUInt32LE(4) === machine;
+  if (length < 0x40 || head.toString("latin1", 0, 2) !== "MZ") return false;
+  const pe = head.readUInt32LE(0x3c);
+  return pe + 6 <= length && head.toString("latin1", pe, pe + 4) === "PE\0\0" && head.readUInt16LE(pe + 4) === machine;
+}
+
 // Like the launchers, anything in the binary's place counts as the binary.
 function startable(dir: string) {
   const binary = join(dir, binaryName);
@@ -93,7 +109,7 @@ function startable(dir: string) {
     try {
       const file = statSync(binary);
       if (process.platform !== "win32") accessSync(binary, constants.X_OK);
-      return file.isFile() && file.size > 0;
+      return file.isFile() && file.size > 0 && fitsHere(binary);
     } catch { return false; }
   }
   return existsSync(join(dir, "src", "index.ts")) && (!execIsPeel || !!externalBun());
@@ -128,7 +144,9 @@ export async function installRelease(release: Release, root: string, status: (te
     // A regular file with content: a folder or an emptied file in its place cannot start.
     try { const file = statSync(entry(dir)); if (!file.isFile() || file.size === 0) return false; } catch { return false; }
     if ((await currentBuild(dir))?.version !== release.version) return false;
-    if (!release.binary || process.platform === "win32") return true;
+    if (!release.binary) return true;
+    if (!fitsHere(entry(dir))) return false;
+    if (process.platform === "win32") return true;
     try { accessSync(entry(dir), constants.X_OK); return true; } catch { return false; }
   };
   // The launcher starts a source version with the Bun on PATH, which a computer that got Peel as a
