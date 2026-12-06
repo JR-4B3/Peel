@@ -4,12 +4,12 @@
 // <root>/versions/<version>, and <root>/current names the version the launcher starts. Updates
 // unpack beside it and switch current, so the running Peel is never changed. A source checkout has
 // no version.json and updates through git instead.
-import { accessSync, constants, existsSync } from "node:fs";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { appDir, binaryName, bunCommand, commandEnv, execIsPeel, peelCommand } from "./app";
+import { appDir, binaryName, bunCommand, commandEnv, execIsPeel, externalBun, launcherPath, peelCommand } from "./app";
 import { compareBuilds, hiresBuild } from "./build";
 import { readPreferences, saveJson, type Channel } from "./config";
 
@@ -95,13 +95,15 @@ export async function installRelease(release: Release, root: string, status: (te
   // A folder starts this release when it names its version and holds its entry point, a binary
   // that can run.
   const usable = async (dir: string) => {
-    if (!existsSync(entry(dir)) || (await currentBuild(dir))?.version !== release.version) return false;
+    // A regular file with content: a folder or an emptied file in its place cannot start.
+    try { const file = statSync(entry(dir)); if (!file.isFile() || file.size === 0) return false; } catch { return false; }
+    if ((await currentBuild(dir))?.version !== release.version) return false;
     if (!release.binary || process.platform === "win32") return true;
     try { accessSync(entry(dir), constants.X_OK); return true; } catch { return false; }
   };
   // The launcher starts a source version with the Bun on PATH, which a computer that got Peel as a
   // binary may not have.
-  if (!release.binary && execIsPeel && !Bun.which("bun") && !existsSync(join(homedir(), ".bun", "bin", process.platform === "win32" ? "bun.exe" : "bun")))
+  if (!release.binary && execIsPeel && !externalBun())
     throw new Error(`Peel ${release.version} runs on Bun, which is not installed. Install it from https://bun.sh to switch to it.`);
   if (!await usable(target)) {
     status(`Downloading Peel ${release.version}...`);
@@ -139,7 +141,12 @@ export async function installRelease(release: Release, root: string, status: (te
         const old = `${target}.${process.pid}.old`;
         if (existsSync(target)) await rename(target, old);
         // Another Peel may have finished the same version first. Its copy is as good.
-        await rename(partial, target).catch(async error => { if (!await usable(target)) throw error; });
+        await rename(partial, target).catch(async error => {
+          if (await usable(target)) return;
+          // The old copy comes back, so a failed repair leaves what was there.
+          if (existsSync(old) && !existsSync(target)) await rename(old, target).catch(() => {});
+          throw error;
+        });
         await rm(old, { recursive: true, force: true });
       }
     } finally {
@@ -246,10 +253,7 @@ export async function installLauncher(dir = appDir, root = installRoot(dir), qui
 
 // Whether the peel command starts a version's compiled binary: launchers write "Peel launcher 2".
 export async function launcherStartsBinaries() {
-  const launcher = process.platform === "win32"
-    ? join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Peel", "bin", "peel.cmd")
-    : join(homedir(), ".local", "bin", "peel");
-  return (await readFile(launcher, "utf8").catch(() => "")).includes("Peel launcher 2");
+  return (await readFile(launcherPath(), "utf8").catch(() => "")).includes("Peel launcher 2");
 }
 
 // peel --install-release [--channel nightly] [--root <folder>], or bun src/update.ts install from a

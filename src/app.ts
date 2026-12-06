@@ -3,7 +3,8 @@
 // version.json. A source folder runs src/index.ts on Bun.
 //
 // This file must not import Peel's other modules, since the hi-res host imports it.
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -16,12 +17,39 @@ export const binaryName = process.platform === "win32" ? "peel.exe" : "peel";
 export const execIsPeel = compiled || process.env.BUN_BE_BUN === "1";
 export const bunEnv = (): Record<string, string> => execIsPeel ? { BUN_BE_BUN: "1" } : {};
 
+// The peel command, written by scripts/install-local.sh or .ps1.
+export const launcherPath = () => process.platform === "win32"
+  ? join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Peel", "bin", "peel.cmd")
+  : join(homedir(), ".local", "bin", "peel");
+
+// A Bun installed on this computer, found as the launcher finds it: where it was when the launcher
+// was written, then on PATH, then in its default folder.
+export function externalBun(): string | undefined {
+  const usable = (path?: string) => !!path && existsSync(path) && statSync(path).isFile();
+  let recorded: string | undefined;
+  try {
+    const launcher = readFileSync(launcherPath(), "utf8");
+    if (process.platform === "win32") recorded = launcher.match(/^set "PEEL_BUN=(.*)"\r?$/m)?.[1]?.replaceAll("%%", "%");
+    else {
+      // bash's printf %q: plain, 'quoted', or with backslash escapes.
+      const word = launcher.match(/^for bun in (.+?) "\$\(command -v bun\)"/m)?.[1];
+      recorded = word?.startsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word?.replace(/\\(.)/g, "$1");
+    }
+  } catch {}
+  const onPath = Bun.which("bun", { PATH: process.env.PATH ?? "" }) ?? undefined;
+  const home = join(homedir(), ".bun", "bin", process.platform === "win32" ? "bun.exe" : "bun");
+  return [recorded, onPath, home].find(usable);
+}
+
 // The command that starts the Peel in dir with args, run from dir: its binary, or Bun with its
-// src/index.ts. A compiled Peel runs as Bun itself with BUN_BE_BUN, for a source folder such as a
-// test build or a release from before Peel was compiled.
+// src/index.ts. For a source folder, such as a test build or a release from before Peel was
+// compiled, that is the Bun the launcher would use, so the source Peel runs as it does from the
+// launcher. Without one, a compiled Peel runs it as Bun itself with BUN_BE_BUN.
 export function peelCommand(dir: string, args: string[]): { cmd: string[]; cwd: string; env: Record<string, string> } {
   const binary = join(dir, binaryName);
   if (existsSync(binary)) return { cmd: [binary, ...args], cwd: dir, env: {} };
+  const bun = execIsPeel ? externalBun() : undefined;
+  if (bun) return { cmd: [bun, "src/index.ts", ...args], cwd: dir, env: {} };
   return { cmd: [process.execPath, "src/index.ts", ...args], cwd: dir, env: bunEnv() };
 }
 

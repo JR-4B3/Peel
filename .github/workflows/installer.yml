@@ -127,6 +127,34 @@ jobs:
           $version = & "$env:LOCALAPPDATA\Peel\bin\peel.cmd" --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ($version -notmatch (git rev-parse --short=7 HEAD)) { throw "Installed $version, not this branch." }
+      # Bun installed after the launcher was written: a source release still starts through it,
+      # as after a switch to a channel whose release has no binaries.
+      - if: matrix.target == 'linux-x64' || matrix.target == 'windows-x64'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - if: matrix.target == 'linux-x64'
+        run: |
+          root=~/.local/share/peel dir=~/.local/share/peel/versions/0.0.1-source
+          mkdir -p "$dir" && tar -xzf dist/peel.tar.gz -C "$dir"
+          (cd "$dir" && bun install --frozen-lockfile --production)
+          echo 0.0.1-source > "$root/current"
+          ~/.local/bin/peel --version | grep -F "$(git rev-parse --short=7 HEAD)"
+      - if: matrix.target == 'windows-x64'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:LOCALAPPDATA 'Peel'
+          $dir = Join-Path $root 'versions\0.0.1-source'
+          New-Item -ItemType Directory $dir | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xzf dist/peel.tar.gz -C $dir
+          Push-Location $dir
+          bun install --frozen-lockfile --production
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Pop-Location
+          Set-Content -NoNewline -Path (Join-Path $root 'current') -Value '0.0.1-source'
+          $version = & "$root\bin\peel.cmd" --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($version -notmatch (git rev-parse --short=7 HEAD)) { throw "Started $version, not this branch's source." }
 
   # Peels from before the binaries install the source archive with Bun. The next update finds the
   # binary of the same version, puts it beside the source, and replaces the old launcher, after

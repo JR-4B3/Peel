@@ -1,7 +1,7 @@
 // The parts of the hi-res player (src/atl.ts) that need no runtime: Apple Music's settings, the
 // sign-in check, and the guard against a second player beside a running one.
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applySettings, atlController, atlDirs, atlStatus, atlSupported, installRuntime, atlReady, playerElsewhere, signedIn } from "../src/atl";
@@ -61,7 +61,7 @@ test("Apple Music counts as signed in once it records an active subscription", a
 test.skipIf(process.platform !== "linux")("a player that another process started counts until it ends, and a reused process ID does not", async () => {
   mkdirSync(atlDirs().state, { recursive: true });
   // A process whose command line names the runtime, as the player's do, and one that does not.
-  const player = Bun.spawn(["sh", "-c", "sleep 30", join(home, "runtime", "bin", "android-translation-layer")]);
+  const player = Bun.spawn(["sh", "-c", "sleep 30; :", join(home, "runtime", "bin", "android-translation-layer")]);
   const other = Bun.spawn(["sleep", "30"]);
   try {
     expect(playerElsewhere()).toBe(false);
@@ -76,27 +76,39 @@ test.skipIf(process.platform !== "linux")("a player that another process started
   } finally { player.kill(); other.kill(); }
 });
 
-// Processes are told apart through /proc, so only on Linux.
-test.skipIf(process.platform !== "linux")("no player starts while another process holds Apple Music's app data, and a lock whose process ended does not count", async () => {
+// The lock is the kernel's flock, and processes are told apart through /proc, so only on Linux.
+test.skipIf(process.platform !== "linux")("no player starts while another process holds Apple Music's app data, and a crashed host's player is stopped", async () => {
   mkdirSync(atlDirs().state, { recursive: true });
   mkdirSync(join(home, "runtime", "bin"), { recursive: true });
   writeFileSync(join(home, "runtime", "bin", "android-translation-layer"), "#!/bin/sh\n", { mode: 0o755 });
-  const window = Bun.spawn(["sleep", "30"]);
-  const start = (pid: number) => readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").pop()!.split(" ")[19];
+  const { dlopen, FFIType } = await import("bun:ffi");
+  const { flock } = dlopen("libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } }).symbols;
   const lock = join(atlDirs().state, "app.lock");
+  // A process that holds the lock as ATL does, through the file it got from the Peel that started it.
+  // The player's command line names the runtime, which Peel checks before it stops a process.
+  const holder = (kind: string, pid: number, command: string[]) => {
+    const fd = openSync(lock, "a");
+    expect(flock(fd, 6)).toBe(0);
+    const proc = Bun.spawn(command, { stdio: ["ignore", "ignore", "ignore", fd] });
+    closeSync(fd);
+    writeFileSync(`${lock}.json`, JSON.stringify({ pid, start: "1", kind }));
+    return proc;
+  };
+  // A sign-in window whose Peel is gone keeps the lock until it closes.
+  const window = holder("signin", process.pid, ["sleep", "30"]);
   try {
-    writeFileSync(lock, JSON.stringify({ pid: window.pid, start: start(window.pid), kind: "signin" }));
     await expect(atlController()).rejects.toThrow("sign-in window is open");
-    // The same process ID with another start time is a new process.
-    writeFileSync(lock, JSON.stringify({ pid: window.pid, start: "1", kind: "signin" }));
-    await expect(atlController()).rejects.toThrow("Apple Music is not installed");
-    // The failed start gave the lock back.
-    expect(existsSync(lock)).toBe(false);
-    writeFileSync(lock, JSON.stringify({ pid: window.pid, start: start(window.pid), kind: "signin" }));
     window.kill(); await window.exited;
     await expect(atlController()).rejects.toThrow("Apple Music is not installed");
-  } finally { window.kill(); rmSync(join(home, "runtime"), { recursive: true, force: true }); }
-});
+  } finally { window.kill(); }
+  // A player whose host crashed is stopped, and the new host takes the lock.
+  const player = holder("player", 999999999, [process.execPath, "-e", "await Bun.sleep(30000)", join(home, "runtime", "bin", "android-translation-layer")]);
+  writeFileSync(join(atlDirs().state, "player.json"), JSON.stringify([player.pid]));
+  try {
+    await expect(atlController()).rejects.toThrow("Apple Music is not installed");
+    expect(await player.exited).not.toBe(0);
+  } finally { player.kill(); rmSync(join(home, "runtime"), { recursive: true, force: true }); }
+}, 15000);
 
 test("without PipeWire's tools, the status says so instead of failing", () => {
   const path = process.env.PATH;

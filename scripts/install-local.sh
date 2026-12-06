@@ -30,6 +30,19 @@ if [[ -e "$peel_launcher" ]] && ! head -3 "$peel_launcher" | grep -q '^# Peel la
   echo 'An existing ~/.local/bin/peel belongs to another program. Leaving it in place.' >&2
   exit 1
 fi
+# The menu entry is checked before anything changes, so a conflict leaves the old launcher.
+peel_app="$HOME/Applications/Peel.app"
+peel_apps_dir="$HOME/.local/share/applications"
+peel_desktop="$peel_apps_dir/peel.desktop"
+if [[ "$(uname -s)" == Darwin ]]; then
+  if [[ -e "$peel_app" && ! -e "$peel_app/Contents/Resources/peel-launcher" ]]; then
+    echo 'An existing ~/Applications/Peel.app belongs to another program. Leaving it in place.' >&2
+    exit 1
+  fi
+elif [[ -e "$peel_desktop" ]] && ! grep -q '^X-Peel-Launcher=true$' "$peel_desktop"; then
+  echo 'An existing peel.desktop belongs to another program. Leaving it in place.' >&2
+  exit 1
+fi
 # "Peel launcher 2" tells src/update.ts that this launcher starts compiled versions. The launcher
 # is written beside the old one and renamed over it, so a failed write leaves the old one working.
 peel_new_launcher="$peel_launcher.$$.tmp"
@@ -56,11 +69,6 @@ chmod 755 "$peel_new_launcher"
 mv -f "$peel_new_launcher" "$peel_launcher"
 if [[ "$(uname -s)" == Darwin ]]; then
   # macOS opens apps, not desktop entries. Peel.app opens a terminal window that runs the launcher.
-  peel_app="$HOME/Applications/Peel.app"
-  if [[ -e "$peel_app" && ! -e "$peel_app/Contents/Resources/peel-launcher" ]]; then
-    echo 'An existing ~/Applications/Peel.app belongs to another program. Leaving it in place.' >&2
-    exit 1
-  fi
   mkdir -p "$peel_app/Contents/MacOS" "$peel_app/Contents/Resources"
   printf '%s\n' "$peel_launcher" > "$peel_app/Contents/Resources/peel-launcher"
   cat > "$peel_app/Contents/Info.plist" <<'PLIST'
@@ -113,15 +121,9 @@ APP
   printf 'Installed %s and %s. Run peel --connect once, then peel.\n' "$peel_launcher" "$peel_app"
   exit 0
 fi
-peel_apps_dir="$HOME/.local/share/applications"
 mkdir -p "$peel_apps_dir"
-peel_desktop="$peel_apps_dir/peel.desktop"
 # Ghostty requires a GTK application ID, which needs at least one dot.
 peel_window_class=io.github.jr4b3.peel
-if [[ -e "$peel_desktop" ]] && ! grep -q '^X-Peel-Launcher=true$' "$peel_desktop"; then
-  echo 'An existing peel.desktop belongs to another program. Leaving it in place.' >&2
-  exit 1
-fi
 # Desktop Exec fields have their own quoting rules, separate from shell quoting. Inside double
 # quotes a backslash escapes \, ", ` and $. The whole value is then a desktop entry string, whose
 # own escapes double every backslash, and % is doubled for the field codes.

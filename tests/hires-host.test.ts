@@ -228,19 +228,22 @@ beforeAll(async () => {
   // PulseAudio's tools, simulated: one playing stream of Apple Music at the rate in the rate file,
   // recorded as zeros while Android is silent and as music otherwise. pactl and pacat note each
   // run. pactl lists no stream while the no-stream file exists, and while the old-stream file
-  // exists it lists an older stream at the rate in that file before the playing one.
+  // exists it lists an older stream at the rate in that file before the playing one. Its device
+  // runs at the rate in the device-rate file, or follows the stream without it. Only the stream
+  // listings count as runs.
   await mkdir(join(temporary, "bin"));
   const rate = join(temporary, "rate"), old = join(temporary, "old-stream");
   const muted = join(temporary, "muted"), runs = join(temporary, "pactl-runs");
   writeFileSync(runs, ""); writeFileSync(join(temporary, "pacat-runs"), "");
   await writeFile(join(temporary, "bin", "pactl"), [
     "#!/bin/sh",
+    `if [ "$4" = sinks ]; then if [ -e '${join(temporary, "device-rate")}' ]; then read -r device < '${join(temporary, "device-rate")}'; echo '[{"index":1,"sample_specification":"s32le 2ch '$device'Hz"}]'; else echo '[]'; fi; exit 0; fi`,
     `printf x >> '${runs}'`,
     `if [ -e '${join(temporary, "no-stream")}' ]; then echo '[]'; exit 0; fi`,
     `rate=96000; [ -e '${rate}' ] && read -r rate < '${rate}'`,
     `mute=false; [ -e '${muted}' ] && mute=true`,
     `older=; [ -e '${old}' ] && { read -r was < '${old}'; older='{"index":6,"corked":false,"mute":'$mute',"sample_specification":"float32le 2ch '$was'Hz","properties":{"application.name":"Peel"}},'; }`,
-    `echo '['$older'{"index":7,"corked":false,"mute":'$mute',"sample_specification":"float32le 2ch '$rate'Hz","properties":{"application.name":"Peel"}}]'`, "",
+    `echo '['$older'{"index":7,"sink":1,"corked":false,"mute":'$mute',"sample_specification":"float32le 2ch '$rate'Hz","properties":{"application.name":"Peel"}}]'`, "",
   ].join("\n"), { mode: 0o700 });
   await writeFile(join(temporary, "bin", "pacat"), `#!/bin/sh\nprintf x >> '${join(temporary, "pacat-runs")}'\nif [ -e '${join(temporary, "silent")}' ]; then /usr/bin/head -c 96000 /dev/zero; else /usr/bin/head -c 96000 /dev/urandom; fi\nexec /bin/sleep 5\n`, { mode: 0o700 });
   const reservation = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
@@ -1271,6 +1274,14 @@ test.skipIf(!supported)("in normal playback each pactl run serves the quality ta
   await Bun.sleep(800);
   expect(pactlRuns() - listed).toBeGreaterThan(1);
   expect(pactlRuns() - listed).toBe(pacatRuns() - recorded);
+}, 20000);
+
+test.skipIf(!supported)("a device that PipeWire holds at 48 kHz shows as the output rate, so the tag says the song is resampled", async () => {
+  writeFileSync(join(temporary, "device-rate"), "48000");
+  try {
+    await play("541", "542");
+    expect(await reportedRate()).toBe(48000);
+  } finally { rmSync(join(temporary, "device-rate"), { force: true }); }
 }, 20000);
 
 test.skipIf(!supported)("with two of Apple Music's streams listed, the quality tag and the silence watcher both take the newest", async () => {

@@ -850,7 +850,7 @@ export async function runHiresHost() {
     void call("recover", [false, "silence", cause]).catch(error => say(`the recovery after silence failed: ${message(error)}`)).finally(() => { recovering = false; });
   }
 
-  type Stream = { index: number; corked?: boolean; mute?: boolean; volume?: Record<string, { value?: number }>; sample_specification?: string; properties?: Record<string, string> };
+  type Stream = { index: number; sink?: number; corked?: boolean; mute?: boolean; volume?: Record<string, { value?: number }>; sample_specification?: string; properties?: Record<string, string>; deviceRate?: number };
   // Apple Music's playing streams in PipeWire (named Peel, src/atl.ts), or undefined without
   // PulseAudio's tools. Only
   // readStreams runs it, so each pactl run serves the silence watcher and the rate it reads alike.
@@ -859,18 +859,30 @@ export async function runHiresHost() {
     const list = Bun.spawn(["pactl", "-f", "json", "list", "sink-inputs"], { stdout: "pipe", stderr: "ignore" });
     let all: Stream[];
     try { all = JSON.parse(await new Response(list.stdout).text()); } catch { return undefined; }
-    return all.filter(stream => stream.properties?.["application.name"] === "Peel" && !stream.corked);
+    const playing = all.filter(stream => stream.properties?.["application.name"] === "Peel" && !stream.corked);
+    // The rate of the device each stream plays on. PipeWire resamples a stream whose device runs
+    // at another rate, such as one its allowed rates hold at 48 kHz.
+    if (playing.length) {
+      const sinks = Bun.spawn(["pactl", "-f", "json", "list", "sinks"], { stdout: "pipe", stderr: "ignore" });
+      try {
+        const devices: { index: number; sample_specification?: string }[] = JSON.parse(await new Response(sinks.stdout).text());
+        for (const stream of playing) stream.deviceRate = rateOf(devices.find(device => device.index === stream.sink) ?? {});
+      } catch {}
+    }
+    return playing;
   }
-  const rateOf = (stream: Stream) => Number(/(\d+)Hz/.exec(stream.sample_specification ?? "")?.[1]) || undefined;
+  const rateOf = (stream: { sample_specification?: string }) => Number(/(\d+)Hz/.exec(stream.sample_specification ?? "")?.[1]) || undefined;
   // The rate of the playing stream, from a listing of streams(). This is the one place that
   // decides which stream plays, for the silence watcher and the rate it reads alike. It takes the
   // newest stream, the one with the highest index, since PipeWire counts its indexes up. Two
   // streams are open only for a moment: when a song at another rate starts, its new stream can
   // appear while the old one is still listed, and likewise after a restart of Apple Music. The
   // newest stream is the one that plays on.
+  // The rate is the device's, where PipeWire knows it, since that is the rate the listener hears.
   function streamRate(list: Stream[] | undefined): number | undefined {
     if (!list?.length) return undefined;
-    return rateOf(list.reduce((newest, stream) => stream.index > newest.index ? stream : newest));
+    const newest = list.reduce((newest, stream) => stream.index > newest.index ? stream : newest);
+    return newest.deviceRate ?? rateOf(newest);
   }
 
   // Records half a second of each of Apple Music's playing streams at its own rate, so the recording
@@ -1239,8 +1251,8 @@ export async function runHiresHost() {
     if (playingSong()?.id === song.id && value !== undefined) rated = { id: song.id, value, checked: Date.now() };
   }
 
-  // The playing song's own rate, from the audio track Apple Music plays it on, and the rate of
-  // its stream in PipeWire, read by the silence watcher.
+  // The playing song's own rate, from the audio track Apple Music plays it on, and the rate its
+  // device in PipeWire runs at, read by the silence watcher.
   function rates(): Pick<Playback, "sampleRate" | "outputRate"> {
     const song = current.rateItem === current.item ? current.songRate : undefined;
     const output = knownRate();
