@@ -1,6 +1,6 @@
 # Packaging plan: one installer, no containers
 
-Status: agreed direction (2026-12-04). Steps 2 and 3 are done: CI builds the runtime (`atl/tools/build-runtime.sh`, `.github/workflows/hires-runtime.yml`), and Peel downloads it. This is the plan to follow when Peel's hi-res
+Status: agreed direction (2026-12-04). Steps 2 and 3 are done: CI builds the runtime (`atl/tools/build-runtime.sh`, `.github/workflows/hires-runtime.yml`), the `hires-runtime-1` prerelease holds it, and Peel downloads it. This is the plan to follow when Peel's hi-res
 backend moves from Waydroid to ATL. Users must never set up a container.
 
 ## Benchmark: opencode
