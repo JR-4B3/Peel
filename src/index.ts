@@ -185,6 +185,8 @@ try {
       model.changed();
     }, 3000);
     model.switchToHires = () => void currentBuild().then(build => {
+      // A peel --hires command started since holds hi-res back until it ends.
+      if (!hiresSelected()) { model.status = "A hi-res command is running. Restart for Hi-Res Lossless once it finishes."; model.changed(); return; }
       if (!build || !installRoot(appDir)) { model.status = "Quit Peel with q and start it again to play in Hi-Res Lossless."; model.changed(); return; }
       restartInto = build.version; renderer.destroy();
     }, error => model.fail(error));

@@ -67,18 +67,23 @@ test("sign-in follows which of Apple Music's dialogs are open, across log lines 
   expect(dialogs.shown).toBe(2);
 });
 
-test("a running peel --hires command holds hi-res back from an open Peel until it ends", async () => {
+test.skipIf(process.platform !== "linux")("a running peel --hires command holds hi-res back from an open Peel until it ends", async () => {
   // This process holds it: it does not hold itself back.
   const release = await holdSetup();
   expect(setupRunning()).toBe(false);
-  const other = Bun.spawn(["sh", "-c", "sleep 30", "--hires"]);
+  release();
+  expect(existsSync(join(atlDirs().state, "setup.pid"))).toBe(false);
+  // The shell prints once it runs, so its command line is in /proc by then. Killed, it stops its sleep.
+  const other = Bun.spawn(["sh", "-c", 'trap "kill $!; exit" TERM; sleep 30 & echo started; wait', "--hires"], { stdout: "pipe", stderr: "ignore" });
   try {
+    await other.stdout.getReader().read();
     writeFileSync(join(atlDirs().state, "setup.pid"), String(other.pid));
     expect(setupRunning()).toBe(true);
+    // A second command waits for the first, and does not take its marker.
+    await expect(holdSetup()).rejects.toThrow("Another peel --hires command is running");
     other.kill(); await other.exited;
     expect(setupRunning()).toBe(false);
-  } finally { other.kill(); release(); }
-  expect(existsSync(join(atlDirs().state, "setup.pid"))).toBe(false);
+  } finally { other.kill(); }
 });
 
 test("a preferences backup that a stopped write left behind counts in place of the file", async () => {

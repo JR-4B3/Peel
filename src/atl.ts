@@ -73,9 +73,11 @@ export function setupRunning() {
   } catch { return false; }
 }
 export async function holdSetup() {
+  if (setupRunning()) throw new Error("Another peel --hires command is running. Wait for it to finish.");
   await mkdir(atlDirs().state, { recursive: true, mode: 0o700 });
   writeFileSync(setupFile(), String(process.pid));
-  return () => rmSync(setupFile(), { force: true });
+  // Only this process's own marker goes.
+  return () => { try { if (readFileSync(setupFile(), "utf8") === String(process.pid)) rmSync(setupFile(), { force: true }); } catch {} };
 }
 
 // ---- Settings Apple Music must have for bit-perfect hi-res ------------------------------------
@@ -322,7 +324,7 @@ export async function atlStop() {
   if (!all.length) return;
   for (const [proc, kind] of all) signal(proc, kind === "atl" ? "SIGKILL" : "SIGTERM");
   const ended = (proc: ChildProcess) => alive(proc) ? new Promise(resolve => proc.once("exit", resolve)) : Promise.resolve();
-  await Promise.race([Promise.all(all.map(([proc]) => ended(proc))), sleep(5000)]);
+  await Promise.race([Promise.all(all.map(([proc]) => ended(proc))), sleep(5000, undefined, { ref: false })]);
   for (const [proc] of all) if (alive(proc)) signal(proc, "SIGKILL");
 }
 
@@ -584,19 +586,27 @@ export async function signIn(say: Say = console.log) {
         const size = statSync(logFile).size;
         if (size <= read) return;
         const fd = openSync(logFile, "r"), chunk = Buffer.alloc(size - read);
-        try { readSync(fd, chunk, 0, chunk.length, read); } finally { closeSync(fd); }
-        read = size;
-        dialogs.feed(chunk.toString("utf8"));
+        let got = 0;
+        try { got = readSync(fd, chunk, 0, chunk.length, read); } finally { closeSync(fd); }
+        read += got;
+        dialogs.feed(chunk.subarray(0, got).toString("utf8"));
       } catch {}
     };
     if (!say.progress) say("Opening Apple Music's sign-in window...");
-    // closedSince: when the last dialog closed. Apple Music closes one dialog and opens the next
-    // within a second, so dialogs gone for longer mean the listener closed the window.
+    // closedSince: when the last dialog closed. Between the sign-in and the code dialog, Apple
+    // Music waits for Apple's servers, so only dialogs gone for 15 seconds mean the listener closed
+    // the window. Signed in already, Peel cannot tell a new sign-in from the old one, so it reports
+    // what Apple Music shows once the window is closed.
+    const done = () => say(again ? "The sign-in window is closed. Apple Music shows an active subscription." : "Signed in to Apple Music.");
     let ticks = 0, closedSince = 0;
     for (const started = Date.now(); ; await sleep(400)) {
       readLog();
-      if (!again && signedIn()) { await sleep(3000); say("Signed in to Apple Music."); return; }
-      if (!alive(app)) throw new Error("Apple Music closed before the sign-in finished. Run peel --hires signin to try again.");
+      if (!again && signedIn()) { await sleep(3000); done(); return; }
+      if (!alive(app)) {
+        if (again && signedIn()) { done(); return; }
+        throw new Error("Apple Music closed before the sign-in finished. Run peel --hires signin to try again.");
+      }
+      if (Date.now() - started > 30 * 60000) throw new Error("Not signed in after 30 minutes. Run peel --hires signin to try again.");
       if (!dialogs.shown) {
         if (Date.now() - started > 120_000) throw new Error(`Apple Music's sign-in window did not open within 2 minutes. Its log is ${logFile}.`);
         say.progress?.(`Opening Apple Music's sign-in window${".".repeat(ticks++ % 3 + 1)}`);
@@ -608,16 +618,17 @@ export async function signIn(say: Say = console.log) {
         say("Your password goes from Apple's window to Apple only. Peel does not see or store it.");
         say(again ? "Close the window when you are done." : "If Apple asks for a code, it sends one to your Apple devices or by text message. The window closes once you are signed in.");
       }
-      if (dialogs.open.size) { closedSince = 0; continue; }
+      if (dialogs.open.size) { closedSince = 0; say.clear?.(); continue; }
       closedSince ||= Date.now();
-      if (Date.now() - closedSince < (again ? 2000 : 20_000)) continue;
-      if (again && signedIn()) { say("Signed in to Apple Music."); return; }
+      if (Date.now() - closedSince < 15_000) { say.progress?.("Waiting for Apple Music..."); continue; }
+      if (again && signedIn()) { done(); return; }
       throw new Error("The sign-in window was closed before you signed in. Run peel --hires signin to try again.");
     }
   } finally {
     process.off("SIGINT", stop).off("SIGTERM", stop).off("SIGHUP", stop);
     signal(app, "SIGKILL");
-    await Promise.race([exited, sleep(5000)]);
+    // An unreferenced timer, so the command ends as soon as the app has.
+    await Promise.race([exited, sleep(5000, undefined, { ref: false })]);
     // With the app gone, its start screen goes back to normal for the player.
     await applySettings();
   }
@@ -670,7 +681,8 @@ export async function atlSetup(say: Say = console.log) {
       throw new Error(`You are signed in, but Apple Music's player did not start: ${(error as Error).message}. Its logs are in ${atlDirs().state}.`);
     } finally { await atlStop(); }
   }
-  await applySettings();
+  // A player that runs keeps its own copy; it writes the settings itself at its next start.
+  if (!playerElsewhere()) await applySettings();
   await allowSongRates(say);
   say("Hi-res is set up. Peel now plays Apple Music in lossless and Hi-Res Lossless. An open Peel offers the switch under Audio quality in Settings.");
 }
