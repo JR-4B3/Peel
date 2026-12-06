@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Sat, 5 Dec 2026 14:37:16 +0100
+Subject: [PATCH 4/4] libpthread: skip mincore() when locking an initialized
+ object
+
+Every mutex, condition, rwlock and semaphore call checked with mincore()
+whether the object's glibc copy is mapped, about 2,300 system calls a
+second while Apple Music plays. Bionic's static initializers are small
+values and never a mapped address, so a pointer of at least 0x10000 means
+the object is initialized. Destroy now resets the pointer, so an object
+used after destroy is initialized again instead of pointing to unmapped
+memory.
+---
+ pthread_wrapper/libpthread.c | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/pthread_wrapper/libpthread.c b/pthread_wrapper/libpthread.c
+index e426a8f..a1a8693 100644
+--- a/pthread_wrapper/libpthread.c
++++ b/pthread_wrapper/libpthread.c
+@@ -144,10 +144,13 @@ struct bionic_pthread_cleanup_t {
+ // pointer ends up on the other, leaving a mutex locked with no owner. Serialize the lazy init and
+ // check again under the lock. The init functions publish the pointer only after filling it.
+ static pthread_mutex_t lazy_init_lock = PTHREAD_MUTEX_INITIALIZER;
++// Bionic's static initializers are small values (0, 0x4000, 0x8000), never a mapped address, and
++// destroy resets the pointer, so lock and unlock can skip the mincore() call of IS_MAPPED.
++#define HAS_GLIBC(x) ((uintptr_t)__atomic_load_n(&(x)->glibc, __ATOMIC_ACQUIRE) >= 0x10000)
+ #define INIT_IF_NOT_MAPPED(x, init) do { \
+-	if (!IS_MAPPED(x)) { \
++	if (!HAS_GLIBC(x)) { \
+ 		pthread_mutex_lock(&lazy_init_lock); \
+-		if (!IS_MAPPED(x)) \
++		if (!HAS_GLIBC(x)) \
+ 			init(x); \
+ 		pthread_mutex_unlock(&lazy_init_lock); \
+ 	} \
+@@ -214,6 +217,7 @@ int bionic_sem_destroy(bionic_sem_t *sem)
+ 	if (IS_MAPPED(sem)) {
+ 		ret = sem_destroy(sem->glibc);
+ 		munmap(sem->glibc, sizeof(*sem->glibc));
++		PUBLISH(sem, NULL);
+ 	}
+ 	return ret;
+ }
+@@ -278,6 +282,7 @@ int bionic_pthread_rwlock_destroy(bionic_rwlock_t *rwlock)
+ 	if (IS_MAPPED(rwlock)) {
+ 		ret = pthread_rwlock_destroy(rwlock->glibc);
+ 		munmap(rwlock->glibc, sizeof(*rwlock->glibc));
++		PUBLISH(rwlock, NULL);
+ 	}
+ 	return ret;
+ 
+@@ -333,6 +338,7 @@ int bionic_pthread_attr_destroy(bionic_attr_t *attr)
+ 	if (IS_MAPPED(attr)) {
+ 		ret = pthread_attr_destroy(attr->glibc);
+ 		munmap(attr->glibc, sizeof(*attr->glibc));
++		PUBLISH(attr, NULL);
+ 	}
+ 	return ret;
+ }
+@@ -453,6 +459,7 @@ int bionic_pthread_mutexattr_destroy(bionic_mutexattr_t *attr)
+ 	if (IS_MAPPED(attr)) {
+ 		ret = pthread_mutexattr_destroy(attr->glibc);
+ 		munmap(attr->glibc, sizeof(*attr->glibc));
++		PUBLISH(attr, NULL);
+ 	}
+ 	return ret;
+ }
+@@ -498,6 +505,7 @@ int bionic_pthread_mutex_destroy(bionic_mutex_t *mutex)
+ 	if (IS_MAPPED(mutex)) {
+ 		ret = pthread_mutex_destroy(mutex->glibc);
+ 		munmap(mutex->glibc, sizeof(*mutex->glibc));
++		PUBLISH(mutex, NULL);
+ 	}
+ 	return ret;
+ }
+@@ -547,6 +555,7 @@ int bionic_pthread_condattr_destroy(bionic_condattr_t *attr)
+ 	if (IS_MAPPED(attr)) {
+ 		ret = pthread_condattr_destroy(attr->glibc);
+ 		munmap(attr->glibc, sizeof(*attr->glibc));
++		PUBLISH(attr, NULL);
+ 	}
+ 	return ret;
+ }
+@@ -585,6 +594,7 @@ int bionic_pthread_cond_destroy(bionic_cond_t *cond)
+ 	if (IS_MAPPED(cond)) {
+ 		ret = pthread_cond_destroy(cond->glibc);
+ 		munmap(cond->glibc, sizeof(*cond->glibc));
++		PUBLISH(cond, NULL);
+ 	}
+ 	return ret;
+ }

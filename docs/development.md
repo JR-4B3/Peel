@@ -6,7 +6,7 @@
 | --- | --- |
 | `src/` | The terminal app: interface (`ui/`, one file per part of the screen: player, cover grid, lists, settings, device popups), state (`model.ts`), Apple Music API (`apple.ts`), engine client (`engine.ts`), devices (`devices.ts`, `link.ts`, `remote.ts`), SSH helper (`remote-host.ts`), hi-res host (`hires.ts`), updates (`update.ts`) |
 | `engine/` | The playback engine: MusicKit JS in castlabs' Electron, controlled over a local HTTP interface with a private key |
-| `hires/` | The Linux hi-res pipeline: Waydroid image builder, audio driver, rate helper, root helper, controller, systemd units and tests |
+| `atl/` | The Linux hi-res player: patches to Android Translation Layer, ART and bionic_translation, and `tools/bundle.py`, which builds the runtime Peel downloads |
 | `tests/` | Bun tests. `fixture.ts` is a stand-in for Apple's API and for Peel's engine |
 | `scripts/` | Launcher scripts, release packaging, engine signing, and checks that need real hardware |
 | `docs/` | How devices work, this page, and the roadmap |
@@ -19,10 +19,10 @@ The code and its comments use these words in one sense each.
 | Word | Meaning |
 | --- | --- |
 | engine | A player process that Peel sends commands to: the web engine in `engine/`, or the hi-res host. |
-| hi-res host | `src/hires.ts` running as its own process, the `peel-hires-host` service where systemd runs. It speaks the engine's protocol and drives Android. |
+| hi-res host | `src/hires.ts` running as its own process, the `peel-hires-host` service where systemd runs. It speaks the engine's protocol and drives Apple Music under ATL (`src/atl.ts`). |
 | SSH host | The computer `peel --remote <ssh-host>` controls. `DevicePlayer.sshHost` holds its name. |
 | remote Peel | A Peel that controls another computer, over SSH or through the devices popup. |
-| controller | Only the Java program inside Android (`hires/android/control/Control.java`) that `peel-hires controller` starts. |
+| controller | Only `PeelControl`, the socket inside ATL (ATL patch 0007) that the hi-res host sends playback commands to. |
 | owner | A Peel process that keeps an engine running. When the last one exits, the engine stops. |
 | claim | The shared record of which device plays, with a generation number. The highest generation wins. |
 
@@ -84,13 +84,13 @@ bun test
 
 The tests drive the real interface through OpenTUI's test renderer. They feed it the same mouse and keyboard sequences a terminal sends and read back the rendered cells. Playback runs against `tests/fixture.ts`, which keeps a queue the way `engine/engine.js` does and records each engine method Peel calls. Apple Music's API is a local server with fixed answers. Nothing reaches Apple, starts a real engine or plays sound.
 
-`tests/hires-host.test.ts` runs the real hi-res host against a simulated Android controller. `hires/tests/offline/run.sh` checks the hi-res updater, health checks, audio driver and the controller's reading of Android's audio dump without Waydroid.
+`tests/hires-host.test.ts` runs the real hi-res host against a simulated controller. `tests/apk-verify.test.ts` signs small APKs with throwaway certificates and checks that a changed byte or another signer fails.
 
 Checks that need real machines:
 
 - `bun scripts/capture-ui.ts` saves the rendered interface at 48, 80 and 120 columns to `evidence/`, with fixture data.
 - `bun scripts/verify-devices.ts wait` on one computer and `bun scripts/verify-devices.ts pair` on another pair two real computers over the network and move a queue between stand-in engines. Neither computer's music changes.
-- `peel-hires test` on a hi-res machine boots the current release, plays a known signal through Android and checks that the samples reach PipeWire unchanged. With `APPLE_PLAY_TEST=on` it also plays real Apple Music songs: one at 192 kHz, and four at different rates to check that Android's mixer follows each song with sound.
+- `bun scripts/check-hires.ts` on a computer where `peel --hires setup` ran starts the real hi-res host on a copy of the setup, plays four songs at 44.1, 96, 48 and 192 kHz into a silent sink, and checks that every sample reaches PipeWire unchanged. Then it checks pause, seek and quit.
 
 ## Releases
 

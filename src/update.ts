@@ -1,25 +1,32 @@
-// Release installs and updates. A release is one archive for every system: Peel runs on Bun, so
-// each machine installs its own native packages with bun install after unpacking. An installed
-// Peel lives in <root>/versions/<version>, and <root>/current names the version the launcher
-// starts. Updates unpack beside it and switch current, so the running Peel is never changed.
-// A source checkout has no version.json and updates through git instead.
+// Release installs and updates. A release has one archive per system, peel-<system>-<cpu>.tar.gz,
+// holding the compiled peel binary with Bun built in (src/app.ts), and peel.tar.gz with the source
+// for Peels from before that, which install it with bun install. An installed Peel lives in
+// <root>/versions/<version>, and <root>/current names the version the launcher starts. Updates
+// unpack beside it and switch current, so the running Peel is never changed. A source checkout has
+// no version.json and updates through git instead.
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
+import { appDir, bunCommand, commandEnv, execIsPeel, externalBun, launcherPath, peelCommand } from "./app";
 import { compareBuilds, hiresBuild } from "./build";
 import { readPreferences, saveJson, type Channel } from "./config";
 
 export const repository = process.env.PEEL_REPOSITORY ?? "JR-4B3/Peel";
 const api = process.env.PEEL_RELEASES_API ?? `https://api.github.com/repos/${repository}/releases`;
-const appDir = fileURLToPath(new URL("..", import.meta.url));
 // Checked at most this often, unless the channel changes.
 const checkInterval = 6 * 60 * 60 * 1000;
 
 // time is the commit's time in UTC. Releases from before it was recorded have only the build date.
 export interface Build { version: string; channel: Channel | "try"; commit: string; date: string; time?: string }
-export interface Release extends Build { archive: string; sums: string }
+// archive is the URL of the archive to install, named name in the sums file. binary says it holds
+// the compiled peel binary rather than the source.
+export interface Release extends Build { archive: string; name: string; sums: string; binary: boolean }
+
+// This computer's archive in a release, such as peel-linux-x64.tar.gz.
+export const binaryArchive = (platform = process.platform, arch = process.arch) =>
+  `peel-${platform === "win32" ? "windows" : platform}-${arch}.tar.gz`;
 
 // The build this Peel runs from, or undefined for a source checkout.
 export async function currentBuild(dir = appDir): Promise<Build | undefined> {
@@ -56,15 +63,17 @@ export async function latestRelease(channel: Channel): Promise<Release> {
   const release = Array.isArray(answer) ? answer.find(item => !item.draft && !item.prerelease && /^v\d/.test(item.tag_name ?? "")) : answer;
   if (!release) throw new Error(`There is no ${channel} release yet.`);
   const asset = (name: string) => release.assets.find(item => item.name === name)?.browser_download_url;
-  const info = asset("version.json"), archive = asset("peel.tar.gz"), sums = asset("SHASUMS256.txt");
+  // Releases from before Peel was compiled have only the source archive.
+  const binary = asset(binaryArchive()), name = binary ? binaryArchive() : "peel.tar.gz";
+  const info = asset("version.json"), archive = binary ?? asset("peel.tar.gz"), sums = asset("SHASUMS256.txt");
   if (!info || !archive || !sums) throw new Error(`The ${channel} release is missing files. It may still be uploading.`);
   const build = await (await fetch(info, { signal: AbortSignal.timeout(15000) })).json() as Build;
   if (!validVersion(build.version)) throw new Error(`The ${channel} release has no valid version.`);
-  return { ...build, archive, sums };
+  return { ...build, archive, name, sums, binary: !!binary };
 }
 
-async function run(args: string[], cwd?: string) {
-  const child = Bun.spawn(args, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+async function run(args: string[], cwd?: string, env: Record<string, string> = {}) {
+  const child = Bun.spawn(args, { cwd, env: commandEnv(env), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [output, error, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   if (code) throw new Error(`${basename(args[0]!)} ${args[1] ?? ""} failed: ${(error || output).trim().split("\n").at(-1)}`);
 }
@@ -76,16 +85,22 @@ const validVersion = (version: unknown): version is string =>
   typeof version === "string" && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version);
 
 // Downloads, checks, and unpacks a release into <root>/versions/<version>, installs its packages,
-// and then points <root>/current at it. A release already there is reused.
-export async function installRelease(release: Release, root: string, status: (text: string) => void = () => {}) {
+// and then points <root>/current at it. A release already there is reused. ready runs before the
+// switch, such as writing a launcher that can start the release, and an error from it leaves
+// current as it was.
+export async function installRelease(release: Release, root: string, status: (text: string) => void = () => {}, ready?: (dir: string) => Promise<void>) {
   if (!validVersion(release.version)) throw new Error(`${JSON.stringify(release.version)} is not a valid Peel version.`);
+  // The launcher starts a source release with an installed Bun, which a computer that got Peel as
+  // a binary may not have.
+  if (!release.binary && execIsPeel && !externalBun())
+    throw new Error(`Peel ${release.version} runs on Bun, which is not installed. Install it from https://bun.sh to switch to it.`);
   const versions = join(root, "versions"), target = join(versions, release.version);
   if (!existsSync(join(target, "version.json"))) {
     status(`Downloading Peel ${release.version}...`);
     const [archive, sums] = await Promise.all([fetch(release.archive), fetch(release.sums)]);
     if (!archive.ok || !sums.ok) throw new Error(`Could not download Peel ${release.version}: HTTP ${archive.ok ? sums.status : archive.status}.`);
     const bytes = await archive.arrayBuffer();
-    const expected = (await sums.text()).split("\n").map(line => line.trim().split(/\s+/)).find(([, name]) => name === "peel.tar.gz")?.[0];
+    const expected = (await sums.text()).split("\n").map(line => line.trim().split(/\s+/)).find(([, name]) => name === release.name)?.[0];
     if (!expected || new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== expected) throw new Error(`Peel ${release.version} did not match its published checksum.`);
     // The archive goes into a folder only this account can open. A fixed name in the shared temp
     // folder could be replaced by another account between the download and tar.
@@ -100,8 +115,11 @@ export async function installRelease(release: Release, root: string, status: (te
       await run([tar, "-xzf", file, "-C", partial]);
       const unpacked = await currentBuild(partial);
       if (unpacked?.version !== release.version) throw new Error(`The archive for Peel ${release.version} holds another version.`);
-      status(`Installing Peel ${release.version}...`);
-      await run([process.execPath, "install", "--frozen-lockfile", "--production"], partial);
+      if (!release.binary) {
+        status(`Installing Peel ${release.version}...`);
+        const install = bunCommand("install", "--frozen-lockfile", "--production");
+        await run(install.cmd, partial, install.env);
+      }
       // Another Peel may have finished the same version first. Its copy is as good.
       await rename(partial, target).catch(error => { if (!existsSync(join(target, "version.json"))) throw error; });
     } finally {
@@ -109,6 +127,7 @@ export async function installRelease(release: Release, root: string, status: (te
       await rm(download, { recursive: true, force: true });
     }
   }
+  await ready?.(target);
   const pointer = join(root, `current.${process.pid}.tmp`);
   await writeFile(pointer, release.version);
   await rename(pointer, join(root, "current"));
@@ -149,7 +168,7 @@ export function restartCommand(version: string, dir = appDir, args = process.arg
   const root = installRoot(dir);
   if (!root) throw new Error("A source folder has no other version to start.");
   const kept = args.filter((arg, index) => arg !== "--local" && arg !== "--remote" && args[index - 1] !== "--remote");
-  return { cmd: [process.execPath, "src/index.ts", ...kept], cwd: join(root, "versions", version) };
+  return peelCommand(join(root, "versions", version), kept);
 }
 
 // A version short enough for the settings page: nightly builds keep their commit, not their date.
@@ -175,7 +194,11 @@ async function update(channel: Channel, force: boolean, now: number, dir: string
   let message: string;
   try {
     const release = await latestRelease(channel);
-    await installRelease(release, root);
+    // A launcher from before Peel was compiled starts only source folders, so it is replaced
+    // before current names a binary release.
+    await installRelease(release, root, undefined, async dir => {
+      if (release.binary && !await launcherStartsBinaries() && await installLauncher(dir, root, true)) throw new Error("Could not update the peel command for the new version.");
+    });
     if (release.version === build.version) message = `${label}, the newest ${channel} build.`;
     else {
       message = `Peel ${release.version} is installed. Restart Peel from Settings, or it starts the next time you open Peel.`;
@@ -190,32 +213,47 @@ async function update(channel: Channel, force: boolean, now: number, dir: string
 // Writes the peel command and the menu, Applications or Start menu entry for the Peel in dir: a
 // release install's launcher starts whichever version <root>/current names, a source folder's
 // starts that folder. peel --install-launcher runs it again, for an entry an older Peel wrote.
-export async function installLauncher(dir = appDir, root = installRoot(dir)) {
+// quiet keeps its output off the screen, for an update that runs while the interface shows.
+export async function installLauncher(dir = appDir, root = installRoot(dir), quiet = false) {
   const script = process.platform === "win32"
     // Named in full: Bun does not always find powershell on PATH.
     ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-ExecutionPolicy", "Bypass", "-File", join(dir, "scripts", "install-local.ps1")]
     : ["bash", join(dir, "scripts", "install-local.sh")];
-  const child = Bun.spawn(script, { stdio: ["inherit", "inherit", "inherit"], env: { ...process.env, ...(root ? { PEEL_RELEASE_ROOT: root } : {}) } });
+  const output = quiet ? "ignore" : "inherit";
+  const child = Bun.spawn(script, { stdio: [quiet ? "ignore" : "inherit", output, output], env: commandEnv(root ? { PEEL_RELEASE_ROOT: root } : {}) });
   return await child.exited;
 }
 
-// bun src/update.ts install [--channel nightly] [--root <folder>]: installs the newest release
-// and a launcher that starts whichever version <root>/current names.
-// --archive <peel.tar.gz> --sums <SHASUMS256.txt> installs that archive instead of looking the release
-// up again. install.sh and install.ps1 pass the archive they downloaded and unpacked this file from,
-// so the version they checked is the one that gets installed.
-if (import.meta.main && process.argv[2] === "install") {
-  const option = (name: string) => { const index = process.argv.indexOf(name); return index > 0 ? process.argv[index + 1] : undefined; };
+// Whether the peel command starts a version's compiled binary: launchers write "Peel launcher 2".
+export async function launcherStartsBinaries() {
+  return (await readFile(launcherPath(), "utf8").catch(() => "")).includes("Peel launcher 2");
+}
+
+// peel --install-release [--channel nightly] [--root <folder>], or bun src/update.ts install from a
+// source archive: installs the newest release and a launcher that starts whichever version
+// <root>/current names. --archive <file> --sums <SHASUMS256.txt> installs that archive instead of
+// looking the release up again. install.sh and install.ps1 pass the archive they downloaded and
+// unpacked this Peel from, so the version they checked is the one that gets installed.
+export async function installCommand(args: string[]) {
+  const option = (name: string) => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
   const channel: Channel = option("--channel") === "nightly" ? "nightly" : "stable";
-  const root = option("--root") ?? defaultRoot();
+  // The launcher names the root, so it must not depend on the folder the installer ran in.
+  const root = resolve(option("--root") ?? defaultRoot());
   const archive = option("--archive"), sums = option("--sums"), build = await currentBuild();
-  if ((archive || sums) && !(archive && sums && build)) throw new Error("--archive and --sums go together, run from the archive's unpacked copy.");
+  if ((archive || sums) && !(archive && sums && build)) throw new Error(`--archive and --sums go together, run from the archive's unpacked copy${build ? "" : `, which has version.json (looked in ${appDir})`}.`);
+  const name = archive ? basename(archive) : "";
   const release: Release = archive && sums && build
-    ? { ...build, archive: pathToFileURL(resolve(archive)).href, sums: pathToFileURL(resolve(sums)).href }
+    ? { ...build, archive: pathToFileURL(resolve(archive)).href, name, sums: pathToFileURL(resolve(sums)).href, binary: name !== "peel.tar.gz" }
     : await latestRelease(channel);
-  await installRelease(release, root, console.log);
+  // The launcher goes in before current names the release, so an old launcher never starts a
+  // version it cannot run.
+  await installRelease(release, root, console.log, async dir => {
+    if (await installLauncher(dir, root)) throw new Error("The peel command could not be installed.");
+  });
   // The channel is a setting, so the installed Peel keeps updating from the same one.
   const preferences = await readPreferences();
   await saveJson("layout.json", { ...preferences, channel });
-  process.exitCode = await installLauncher(join(root, "versions", release.version), root);
+  return 0;
 }
+
+if (import.meta.main && process.argv[2] === "install") process.exitCode = await installCommand(process.argv.slice(3));

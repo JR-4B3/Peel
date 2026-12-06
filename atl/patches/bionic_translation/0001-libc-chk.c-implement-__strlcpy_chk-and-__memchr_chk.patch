@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Thu, 3 Dec 2026 13:40:42 +0100
+Subject: [PATCH 1/4] libc-chk.c: implement __strlcpy_chk and __memchr_chk
+
+Needed by Apple Music (libmediaplatform.so imports __strlcpy_chk;
+libandroidappmusic.so imports __memchr_chk).
+
+Bionic signatures:
+  size_t __strlcpy_chk(char *dst, const char *src, size_t size, size_t dst_len);
+  void *__memchr_chk(const void *s, int c, size_t n, size_t actual_size);
+
+glibc >= 2.38 already provides an ABI-compatible __strlcpy_chk, so
+bionic___strlcpy_chk is built for musl and older glibc (< 2.38, using
+<bsd/string.h> from the existing libbsd dependency). __memchr_chk does
+not exist in glibc or musl, so bionic___memchr_chk is built everywhere.
+
+Move string.strlcpy{,_align,_overread} from glibc_all_common.txt to
+common.txt so the musl CI jobs cover __strlcpy_chk.
+
+(__register_atfork, also imported by libandroidappmusic.so, is intentionally
+left to !21.)
+---
+ libc/libc-chk.c                             | 30 +++++++++++++++++++++
+ tests/expected_to_pass/common.txt           |  3 +++
+ tests/expected_to_pass/glibc_all_common.txt |  3 ---
+ 3 files changed, 33 insertions(+), 3 deletions(-)
+
+diff --git a/libc/libc-chk.c b/libc/libc-chk.c
+index bfdc771..b4a3848 100644
+--- a/libc/libc-chk.c
++++ b/libc/libc-chk.c
+@@ -18,6 +18,15 @@
+ #include <unistd.h>
+ #include <limits.h>
+ 
++#if defined(__GLIBC__) && defined(__GLIBC_PREREQ)
++#if !__GLIBC_PREREQ(2, 38)
++#define NEED_BIONIC_STRLCPY_CHK 1
++#include <bsd/string.h>
++#endif
++#else
++#define NEED_BIONIC_STRLCPY_CHK 1
++#endif
++
+ /* musl needs these, glibc implements them (and probably did even before bionic) */
+ #ifndef __GLIBC__
+ 
+@@ -102,6 +111,18 @@ char * bionic___stpncpy_chk(char* __restrict dest, const char* __restrict src, s
+ 
+ #endif
+ 
++/* glibc >= 2.38 provides a compatible __strlcpy_chk */
++#ifdef NEED_BIONIC_STRLCPY_CHK
++size_t bionic___strlcpy_chk(char *dst, const char *src, size_t size, size_t dst_len)
++{
++	if (__builtin_expect(size > dst_len, 0)) {
++		fprintf(stderr, "strlcpy: prevented write past end of buffer\n");
++		abort();
++	}
++	return strlcpy(dst, src, size);
++}
++#endif
++
+ /* these exist in glibc, but have incompatible ABI */
+ 
+ char *bionic___fgets_chk(char *dest, int supplied_size, FILE* stream, size_t dest_len_from_compiler)
+@@ -214,6 +235,15 @@ ssize_t bionic___write_chk(int fd, const void* buf, size_t count, size_t buf_siz
+ 	return write(fd, buf, count);
+ }
+ 
++void *bionic___memchr_chk(const void *s, int c, size_t n, size_t actual_size)
++{
++	if (__builtin_expect(n > actual_size, 0)) {
++		fprintf(stderr, "memchr: prevented read past end of buffer\n");
++		abort();
++	}
++	return (void *)memchr(s, c, n);
++}
++
+ /* NOTE: fortify level 2 is not meant for production, so arguably if some app uses it we should
+  * fix it for them and have _chk2 functions not actually check anything */
+ 
+diff --git a/tests/expected_to_pass/common.txt b/tests/expected_to_pass/common.txt
+index f6d9d72..b0b05ca 100644
+--- a/tests/expected_to_pass/common.txt
++++ b/tests/expected_to_pass/common.txt
+@@ -1003,6 +1003,9 @@ string.strcpy3
+ string.strcpy4
+ string.strcpy_align
+ string.strcpy_overread
++string.strlcpy
++string.strlcpy_align
++string.strlcpy_overread
+ string.strlen_align
+ string.strlen_overread
+ string.strncmp
+diff --git a/tests/expected_to_pass/glibc_all_common.txt b/tests/expected_to_pass/glibc_all_common.txt
+index ec91b51..024bd95 100644
+--- a/tests/expected_to_pass/glibc_all_common.txt
++++ b/tests/expected_to_pass/glibc_all_common.txt
+@@ -376,9 +376,6 @@ string.strerrorname_np
+ string.strlcat
+ string.strlcat_align
+ string.strlcat_overread
+-string.strlcpy
+-string.strlcpy_align
+-string.strlcpy_overread
+ string.strncat
+ string.strncat2
+ string.strncat3

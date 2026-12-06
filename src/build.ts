@@ -6,7 +6,7 @@
 // restarting the host back and forth.
 //
 // This file must not import Peel's other modules, since the host runs without them.
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 
 // hash covers the code. version and time order builds. A release's version.json gives its
@@ -14,9 +14,8 @@ import { dirname, join, relative, resolve } from "node:path";
 // recorded. A source folder gives package.json's version and the time of its code (sourceTime).
 export interface HostBuild { hash: string; version: string; time: string }
 
-// The host's code in dir: src/hires.ts and the modules it imports, the peel-hires script it runs,
-// and the controller that script compiles and starts inside Android. A controller of another
-// build is replaced only when the host asks for a new one, which a restarted host does.
+// The host's code in dir: src/hires.ts and the modules it imports, including the player it starts
+// (src/atl.ts). A compiled release's version.json names the hash of the code it was built from.
 export function hiresBuild(folder: string): HostBuild & { files: string[] } {
   const dir = resolve(folder), hasher = new Bun.CryptoHasher("sha256"), files = [join(dir, "src", "hires.ts")];
   for (let at = 0; at < files.length; at++) {
@@ -29,21 +28,14 @@ export function hiresBuild(folder: string): HostBuild & { files: string[] } {
       if (!files.includes(imported)) files.push(imported);
     }
   }
-  const control = join(dir, "hires", "android", "control");
-  const java = existsSync(control) ? readdirSync(control).filter(name => name.endsWith(".java")).sort().map(name => join(control, name)) : [];
-  for (const file of [join(dir, "hires", "bin", "peel-hires"), ...java]) {
-    if (!existsSync(file)) continue;
-    // The name goes in too, so moving code from one file to another changes the hash.
-    hasher.update(relative(dir, file).replaceAll("\\", "/"));
-    hasher.update(readFileSync(file));
-    files.push(file);
-  }
   const read = (name: string) => { try { return JSON.parse(readFileSync(join(dir, name), "utf8")); } catch { return undefined; } };
-  const release = read("version.json") as { version?: string; time?: string; date?: string } | undefined;
+  const release = read("version.json") as { version?: string; time?: string; date?: string; hires?: string } | undefined;
   const order = release?.version
     ? { version: release.version, time: release.time ?? release.date ?? "" }
     : { version: String(read("package.json")?.version ?? "0.0.0"), time: sourceTime(dir, files) };
-  return { hash: hasher.digest("hex"), ...order, files };
+  // A compiled release has no source files; scripts/package.ts records their hash in version.json.
+  const hash = !files.length && release?.hires ? release.hires : hasher.digest("hex");
+  return { hash, ...order, files };
 }
 
 // The time of the code in a source folder, in the format scripts/package.ts records. In a git

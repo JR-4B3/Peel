@@ -30,6 +30,8 @@ const android = {
   silent: 0,
   // A seek shows only after this many milliseconds, as a slow seek right after a restart.
   seekDelay: 0,
+  // The next play starts buffering, then Apple pauses by itself.
+  undoPlay: false,
   // Like Apple Music, the controller ignores a list or addition of more songs than limit, and its
   // queue answer lists only the playing entry and the next view - 1. The host's window is the
   // same size in these tests.
@@ -42,18 +44,14 @@ const android = {
   commands: [] as string[],
   // When Apple Music was last restarted.
   restartedAt: 0,
-  // The rates the controller reports: its mixer's, and the playing song's track's, which belongs to
-  // the playing entry unless rateItem names another. Unset, it reports neither, like a controller
-  // that has not read them yet.
-  mixerRate: undefined as number | undefined, songRate: undefined as number | undefined, rateItem: undefined as number | undefined,
-  // How many times the host asked the controller to move Android's tracks to the mixer's current
-  // buffer, and whether that ends a silence, as it does for a track left on the old buffer.
-  rebinds: 0, rebindHelps: false,
-  // Until this time Apple Music's playback service is not running, so commands that need its
-  // session answer no-session, as after Android started or Apple Music stopped.
+  // The rate of the playing song's track, which belongs to the playing entry unless rateItem names
+  // another. Unset, the controller reports none, like one whose track has not opened yet.
+  songRate: undefined as number | undefined, rateItem: undefined as number | undefined,
+  // Until this time Apple Music's player is starting, so commands that need its session answer
+  // no-session, as right after the player started.
   noSessionUntil: 0,
 };
-// The simulated pactl reports Android's stream at this rate.
+// The simulated pactl reports Apple Music's stream at this rate.
 const streamRate = (hz: number) => writeFileSync(join(temporary, "rate"), String(hz));
 // The host's stderr, which the systemd journal records. Its lines from a mark on.
 const hostLog = () => readFileSync(join(temporary, "host.log"), "utf8");
@@ -86,15 +84,15 @@ const silence = (times: number) => {
 };
 function reset() {
   // Queue IDs keep counting, as Apple's do: a new queue never reuses an old entry's ID.
-  Object.assign(android, { selected: 0, position: 0, state: 2, volume: 1, queue: [], partialAdd: false, splitAt: undefined, commands: [], stall: 0, restarts: 0, seekDelay: 0, noSessionUntil: 0,
-    repeat: 0, shuffle: false, unshuffled: undefined, error: undefined, mixerRate: undefined, songRate: undefined, rateItem: undefined, rebinds: 0, rebindHelps: false });
+  Object.assign(android, { selected: 0, position: 0, state: 2, volume: 1, queue: [], partialAdd: false, splitAt: undefined, commands: [], stall: 0, restarts: 0, seekDelay: 0, undoPlay: false, noSessionUntil: 0,
+    repeat: 0, shuffle: false, unshuffled: undefined, error: undefined, songRate: undefined, rateItem: undefined });
   silence(0); streamRate(96000); muteStream(false); noStream(false); oldStream();
   android.ignore.clear(); android.fail.clear(); android.dropAfter.clear(); android.drops.clear(); android.gone.clear();
 }
 const snapshot = () => {
   const item = android.queue[android.selected];
   return { state: android.state, position: android.position, item: item?.queueId ?? -1, id: item?.id, title: item?.title, duration: 300000, ...android.error ? { error: android.error } : {},
-    ...android.mixerRate ? { mixerRate: android.mixerRate } : {}, ...android.songRate ? { songRate: android.songRate, rateItem: android.rateItem ?? item?.queueId ?? -1 } : {} };
+    ...android.songRate ? { songRate: android.songRate, rateItem: android.rateItem ?? item?.queueId ?? -1 } : {} };
 };
 const batchOf = (ids: string[]) => { android.batch++; return ids.filter(id => !android.drops.has(id)).map((id, index) => ({ queueId: android.batch * 2 ** 32 + index, id, title: `Song ${id}` })); };
 
@@ -104,9 +102,8 @@ function apply(name: string, args: string[]): unknown {
   if (android.fail.has(name) || android.fail.has([name, ...args].join(" "))) return { error: `simulated ${name} failure` };
   switch (name) {
     case "ping": return { ok: true };
-    case "rebind": android.rebinds++; if (android.rebindHelps) silence(0); return { sessions: 3 };
     case "queue": return { queue: android.queue.slice(android.selected, android.selected + android.view) };
-    case "list": if (args[1]!.split(",").length > android.limit) return undefined; android.queue = batchOf(args[1]!.split(",")); android.unshuffled = [...android.queue]; android.selected = Number(args[0]); android.position = 0; android.state = android.stall ? 6 : 3; break;
+    case "list": if (args[1]!.split(",").length > android.limit) return undefined; android.queue = batchOf(args[1]!.split(",")); android.unshuffled = [...android.queue]; android.selected = Number(args[0]); android.position = 0; android.state = android.stall ? 6 : android.undoPlay ? 2 : 3; break;
     case "restart": android.restarts++; android.restartedAt = Date.now(); android.stall = Math.max(0, android.stall - 1); silence(android.silent - 1); android.queue = []; android.selected = 0; android.state = 1; android.repeat = 0; android.shuffle = false; return { ok: true };
     case "repeat": android.repeat = Number(args[0]); break;
     // Shuffle reverses the songs after the playing one, and turning it off puts the order back.
@@ -146,7 +143,11 @@ function apply(name: string, args: string[]): unknown {
     case "volume": android.volume = Number(args[0]); break;
     case "pause": android.state = 2; break;
     case "stop": android.state = 1; break;
-    case "play": android.state = android.stall ? 6 : 3; break;
+    case "play":
+      android.state = android.stall ? 6 : 3;
+      // Apple undoes a play that came while it set up the new queue: it pauses a moment later.
+      if (android.undoPlay) { android.undoPlay = false; android.state = 6; setTimeout(() => { android.state = 2; }, 100); }
+      break;
     // A song that plays or buffers goes on with the next one, which buffers while a stall lasts.
     case "next": if (android.selected + 1 < android.queue.length) { android.selected++; android.position = 0; if (android.state === 3 || android.state === 6) android.state = android.stall ? 6 : 3; } break;
     case "previous": android.position = 0; break;
@@ -211,41 +212,38 @@ beforeAll(async () => {
   const cache = join(temporary, "cache");
   await mkdir(cache);
   await writeFile(join(cache, "apple-developer-token.json"), JSON.stringify({ token: "offline", expires: Date.now() + 7 * 86400000 }));
-  // The simulated peel-hires records each call, answers `controller` with the controller's
-  // address, and takes half a second to stop Android, or 5 seconds while the idle-waits file
-  // exists, as when it waits for Android's audio to close. USR1 interrupts it, as it does the
-  // real one.
+  // The simulated player records each call, answers `controller` with the control socket's
+  // address, and takes half a second to stop, or 5 seconds while the idle-waits file exists.
+  // USR1 interrupts it.
   const command = join(temporary, "controller"), log = join(temporary, "calls");
   await writeFile(command, [
     "#!/bin/sh",
     `echo "$*" >> '${log}'`,
-    `[ "$1" = controller ] && printf '%s\\n' '{"host":"127.0.0.1","port":${controlPort},"key":"offline"}'`,
+    // The key changes when a test writes another into the key file, as for a new player.
+    `key=offline; [ -e '${join(temporary, "key")}' ] && read -r key < '${join(temporary, "key")}'`,
+    `[ "$1" = controller ] && printf '%s\\n' '{"host":"127.0.0.1","port":${controlPort},"key":"'$key'"}'`,
     `[ "$1 $2" = "session idle" ] && { trap "echo interrupted >> '${log}'; exit 0" USR1; echo waiting >> '${log}'; t=0.5; [ -e '${join(temporary, "idle-waits")}' ] && t=5; /bin/sleep $t & wait $!; echo stopped >> '${log}'; }`,
     "exit 0", "",
   ].join("\n"), { mode: 0o700 });
-  // PulseAudio's tools, simulated: one playing Waydroid stream at the rate in the rate file,
+  // PulseAudio's tools, simulated: one playing stream of Apple Music at the rate in the rate file,
   // recorded as zeros while Android is silent and as music otherwise. pactl and pacat note each
   // run. pactl lists no stream while the no-stream file exists, and while the old-stream file
-  // exists it lists an older stream at the rate in that file before the playing one.
+  // exists it lists an older stream at the rate in that file before the playing one. Its device
+  // runs at the rate in the device-rate file, or follows the stream without it. Only the stream
+  // listings count as runs.
   await mkdir(join(temporary, "bin"));
   const rate = join(temporary, "rate"), old = join(temporary, "old-stream");
   const muted = join(temporary, "muted"), runs = join(temporary, "pactl-runs");
   writeFileSync(runs, ""); writeFileSync(join(temporary, "pacat-runs"), "");
   await writeFile(join(temporary, "bin", "pactl"), [
     "#!/bin/sh",
+    `if [ "$4" = sinks ]; then device=96000; [ -e '${rate}' ] && read -r device < '${rate}'; [ -e '${join(temporary, "device-rate")}' ] && read -r device < '${join(temporary, "device-rate")}'; echo '[{"index":1,"sample_specification":"s32le 2ch '$device'Hz"}]'; exit 0; fi`,
     `printf x >> '${runs}'`,
     `if [ -e '${join(temporary, "no-stream")}' ]; then echo '[]'; exit 0; fi`,
     `rate=96000; [ -e '${rate}' ] && read -r rate < '${rate}'`,
     `mute=false; [ -e '${muted}' ] && mute=true`,
-    `older=; [ -e '${old}' ] && { read -r was < '${old}'; older='{"index":6,"corked":false,"mute":'$mute',"sample_specification":"float32le 2ch '$was'Hz","properties":{"application.name":"Waydroid"}},'; }`,
-    `echo '['$older'{"index":7,"corked":false,"mute":'$mute',"sample_specification":"float32le 2ch '$rate'Hz","properties":{"application.name":"Waydroid"}}]'`, "",
-  ].join("\n"), { mode: 0o700 });
-  // adb, simulated: Android's audio dump, or a failure after 3 seconds while adb-fails exists.
-  await writeFile(join(temporary, "bin", "adb"), [
-    "#!/bin/sh",
-    `if [ -e '${join(temporary, "adb-fails")}' ]; then /bin/sleep 3; echo "error: device offline" >&2; exit 1; fi`,
-    `[ "$*" = "-s 127.0.0.1:5555 shell dumpsys media.audio_flinger" ] || exit 1`,
-    "printf 'Output thread 0x1 type 0 (MIXER):\\n  Signal power history:\\n   00:00:00.000: [ -30.0 ]\\n'", "",
+    `older=; [ -e '${old}' ] && { read -r was < '${old}'; older='{"index":6,"corked":false,"mute":'$mute',"sample_specification":"float32le 2ch '$was'Hz","properties":{"application.name":"Peel"}},'; }`,
+    `echo '['$older'{"index":7,"sink":1,"corked":false,"mute":'$mute',"sample_specification":"float32le 2ch '$rate'Hz","properties":{"application.name":"Peel"}}]'`, "",
   ].join("\n"), { mode: 0o700 });
   await writeFile(join(temporary, "bin", "pacat"), `#!/bin/sh\nprintf x >> '${join(temporary, "pacat-runs")}'\nif [ -e '${join(temporary, "silent")}' ]; then /usr/bin/head -c 96000 /dev/zero; else /usr/bin/head -c 96000 /dev/urandom; fi\nexec /bin/sleep 5\n`, { mode: 0o700 });
   const reservation = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
@@ -771,7 +769,6 @@ const poll = async (done: () => boolean, attempts = 150) => {
   expect(done()).toBe(true);
 };
 const listen = async () => { for (let attempt = 0; attempt < 40; attempt++) { await send("/state"); await Bun.sleep(20); } };
-const dumps = () => join(temporary, "state", "peel-hires", "audio-dumps");
 
 test.skipIf(!supported)("a start that stays buffering restarts Apple Music once and continues, and a second stall pauses", async () => {
   android.stall = 1;
@@ -871,10 +868,6 @@ test.skipIf(!supported)("a Next that Apple Music ignores during a stall leaves t
 }, 20000);
 
 test.skipIf(!supported)("a song that plays silent restarts Apple Music once and continues, and silence again soon after only says so", async () => {
-  // Older dumps beyond the newest five are deleted. The stall test left dumps of its own.
-  await rm(dumps(), { recursive: true, force: true });
-  await mkdir(dumps(), { recursive: true });
-  for (let at = 0; at < 6; at++) await writeFile(join(dumps(), `audio_flinger-2000-01-01T00-00-0${at}.000Z.txt`), "old");
   const mark = hostLog().length;
   await play("501", "502");
   // The host does not check the first seconds of a song.
@@ -890,18 +883,12 @@ test.skipIf(!supported)("a song that plays silent restarts Apple Music once and 
   await poll(() => android.restarts === 1 && android.state === 3 && android.position === 60000);
   expect(android.queue[android.selected]?.id).toBe("501");
   expect(android.queue.map(item => item.id)).toEqual(["501", "502"]);
-  expect((await send("/state")).body.playback.error).toBe("Android played silence, so Peel restarted Apple Music. The song continues where it was.");
+  expect((await send("/state")).body.playback.error).toBe("Apple Music played silence, so Peel restarted it. The song continues where it was.");
   await poll(() => logSince(mark).some(line => line.includes("recovered after")));
   const lines = logSince(mark);
   expect(lines[0]).toBe("hires-recovery: heard only zeros: song 501 at 60.0 s, stream 96000 Hz");
   expect(lines).toContain("hires-recovery: restarting Apple Music after silence: song 501 at 60.0 s, stream 96000 Hz");
-  expect(lines.find(line => line.includes("saved Android's audio dump"))).toBeDefined();
   expect(lines.at(-1)).toMatch(/^hires-recovery: recovered after \d+\.\d s: song 501 at 60\.0 s$/);
-  // The dump comes before the restart, and only the newest five are kept.
-  const kept = (await readdir(dumps())).sort();
-  expect(kept).toHaveLength(5);
-  expect(kept.filter(name => name.startsWith("audio_flinger-2000-"))).toHaveLength(4);
-  expect(await readFile(join(dumps(), kept.at(-1)!), "utf8")).toContain("Signal power history");
   await listen();
   expect(android.restarts).toBe(1);
 
@@ -940,7 +927,7 @@ test.skipIf(!supported)("a song whose stream changed rate is checked for silence
   expect(lines[0]).toBe("hires-recovery: heard only zeros after the stream changed rate: song 603 at 2.0 s, stream 44100 Hz");
   expect(lines).toContain("hires-recovery: restarting Apple Music after silence: song 603 at 2.0 s, stream 44100 Hz");
   // The note of the recovery goes away with the next playback command.
-  expect((await send("/state")).body.playback.error).toBe("Android played silence, so Peel restarted Apple Music. The song continues where it was.");
+  expect((await send("/state")).body.playback.error).toBe("Apple Music played silence, so Peel restarted it. The song continues where it was.");
   expect((await call("seek", 10)).status).toBe(200);
   expect((await send("/state")).body.playback.error).toBeUndefined();
 }, 20000);
@@ -967,17 +954,16 @@ test.skipIf(!supported)("the faster checks after a rate change end after ten che
   await poll(() => android.restarts === 1 && android.state === 3);
 }, 20000);
 
-test.skipIf(!supported)("a recovery waits for a slow seek and a slow dump no longer than a second, and a recovery that fails says so", async () => {
+test.skipIf(!supported)("a recovery waits for a slow seek, and a recovery that fails says so", async () => {
   const mark = hostLog().length;
-  // adb answers only after 3 seconds, with an error, and Apple Music takes 3.5 seconds to seek.
-  writeFileSync(join(temporary, "adb-fails"), "");
+  // Apple Music takes 3.5 seconds to seek.
   android.stall = 1;
   await play("701", "702");
   android.seekDelay = 3500;
   const stalled = Date.now();
   android.position = 30000;
   await poll(() => android.restarts === 1, 300);
-  // The stall counts after 0.3 seconds, and the dump gives up after 1.
+  // The stall counts after 0.3 seconds.
   expect(android.restartedAt - stalled).toBeLessThan(2500);
   await poll(() => android.state === 3 && android.position === 30000, 400);
   await poll(() => logSince(mark).some(line => line.includes("recovered after")), 100);
@@ -987,8 +973,6 @@ test.skipIf(!supported)("a recovery waits for a slow seek and a slow dump no lon
   expect((await send("/state")).body.playback.state).toBe("playing");
   const lines = logSince(mark);
   expect(lines).toContain("hires-recovery: restarting Apple Music after a stall: song 701 at 30.0 s, stream rate unknown");
-  expect(lines).toContain("hires-recovery: could not save Android's audio dump: adb did not answer within 1000 ms");
-  rmSync(join(temporary, "adb-fails"));
 
   // Apple Music does not take the queue after a restart: the music pauses, and the notice says so.
   android.seekDelay = 0;
@@ -1191,10 +1175,9 @@ test.skipIf(process.platform !== "linux")("a Peel that attaches while Android is
   } finally { unlinkSync(join(temporary, "idle-waits")); }
 }, 20000);
 
-test.skipIf(!supported)("without the controller's mixer rate, the state reports the rate of Android's stream in PipeWire as the rate it sends", async () => {
+test.skipIf(!supported)("the state reports the rate of Apple Music's stream in PipeWire as the output rate", async () => {
   expect((await call("play", ["501", "502"].map(id => song(id)), 0)).status).toBe(200);
-  // The controller switches the rate about a second after a song starts, so the host reads it later.
-  // The simulated pactl reports Android's stream at 96 kHz.
+  // The host reads the stream 1.5 seconds after a song starts. The simulated pactl reports it at 96 kHz.
   let state: any;
   for (const end = Date.now() + 8000; Date.now() < end; await Bun.sleep(250)) {
     state = (await send("/state")).body;
@@ -1204,6 +1187,41 @@ test.skipIf(!supported)("without the controller's mixer rate, the state reports 
   // The controller has not said which rate the song has, so the state names none.
   expect(state.playback.sampleRate).toBeUndefined();
 }, 20000);
+
+test.skipIf(!supported)("a new queue that Apple pauses by itself right after the play gets one more play", async () => {
+  android.state = 2;
+  android.undoPlay = true;
+  await play("541");
+  let state: any;
+  for (const end = Date.now() + 5000; Date.now() < end; await Bun.sleep(100)) {
+    state = (await send("/state")).body.playback;
+    if (android.state === 3) break;
+  }
+  expect(android.state).toBe(3);
+  expect(android.commands.filter(command => command === "play")).toHaveLength(2);
+});
+
+test.skipIf(!supported)("a newly started Apple Music gets autoplay off and the listener's volume before any other command", async () => {
+  expect((await call("volume", 0.3)).status).toBe(200);
+  await play("531");
+  try {
+    // Apple Music ends (a crash, or a restart) and the next connection reaches a new player,
+    // which starts at full volume with Apple's autoplay on.
+    writeFileSync(join(temporary, "key"), "second");
+    android.volume = 1;
+    android.commands.length = 0;
+    android.dropAfter.add("state");
+    await send("/state");
+    expect((await call("pause")).status).toBe(200);
+    const first = android.commands.findIndex(command => command === "autoplay false");
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(android.commands.slice(first, first + 2)).toEqual(["autoplay false", "volume 0.3"]);
+    expect(android.volume).toBe(0.3);
+  } finally {
+    rmSync(join(temporary, "key"), { force: true });
+    await call("volume", 1);
+  }
+});
 
 test.skipIf(!supported)("a rate read that finds no stream waits five seconds, and the next song still gets its rate", async () => {
   // At volume 0 the silence check stays off, so only the rate reads run pactl.
@@ -1258,7 +1276,15 @@ test.skipIf(!supported)("in normal playback each pactl run serves the quality ta
   expect(pactlRuns() - listed).toBe(pacatRuns() - recorded);
 }, 20000);
 
-test.skipIf(!supported)("with two of Android's streams listed, the quality tag and the silence watcher both take the newest", async () => {
+test.skipIf(!supported)("a device that PipeWire holds at 48 kHz shows as the output rate, so the tag says the song is resampled", async () => {
+  writeFileSync(join(temporary, "device-rate"), "48000");
+  try {
+    await play("541", "542");
+    expect(await reportedRate()).toBe(48000);
+  } finally { rmSync(join(temporary, "device-rate"), { force: true }); }
+}, 20000);
+
+test.skipIf(!supported)("with two of Apple Music's streams listed, the quality tag and the silence watcher both take the newest", async () => {
   await afterLastRestart();
   const mark = hostLog().length;
   await play("531", "532");
@@ -1273,50 +1299,33 @@ test.skipIf(!supported)("with two of Android's streams listed, the quality tag a
   expect(logSince(mark)[0]).toBe("hires-recovery: heard only zeros after the stream changed rate: song 532 at 2.0 s, stream 44100 Hz");
 }, 20000);
 
-test.skipIf(!supported)("the state reports the song's own rate from the controller, and Android's mixer rate beside it", async () => {
+test.skipIf(!supported)("the state reports the song's own rate from the controller, and its stream's rate beside it", async () => {
   await play("541", "542");
   const item = android.queue[android.selected]!.queueId;
-  // Android resamples a 44.1 kHz song to 192 kHz, as when the rate helper is missing.
-  android.songRate = 44100; android.mixerRate = 192000;
-  let playback = (await send("/state")).body.playback;
-  expect([playback.sampleRate, playback.outputRate]).toEqual([44100, 192000]);
-  // Once the mixer follows the song, both match.
-  android.mixerRate = 44100;
-  playback = (await send("/state")).body.playback;
+  android.songRate = 44100; streamRate(44100);
+  let playback: any;
+  for (const end = Date.now() + 4000; Date.now() < end; await Bun.sleep(100)) {
+    playback = (await send("/state")).body.playback;
+    if (playback.outputRate === 44100) break;
+  }
   expect([playback.sampleRate, playback.outputRate]).toEqual([44100, 44100]);
   // A rate the controller found for another entry, such as the song before, is not this song's.
   android.rateItem = item - 1;
   playback = (await send("/state")).body.playback;
   expect(playback.sampleRate).toBeUndefined();
   expect(playback.outputRate).toBe(44100);
-}, 20000);
-
-test.skipIf(!supported)("silence after a rate change first moves Android's tracks to the mixer's current buffer, and a song that sounds again is not restarted", async () => {
-  await afterLastRestart();
-  const mark = hostLog().length;
-  await play("551", "552");
-  android.position = 60000; await listen();
-  expect((await call("next")).status).toBe(200);
-  android.rebindHelps = true;
-  streamRate(44100); android.position = 2000; silence(1);
-  await poll(() => android.rebinds === 1 && android.silent === 0);
-  android.position = 5000; await listen();
-  expect(android.restarts).toBe(0);
-  expect(android.rebinds).toBe(1);
-  const lines = logSince(mark);
-  expect(lines[0]).toBe("hires-recovery: heard only zeros after the stream changed rate: song 552 at 2.0 s, stream 44100 Hz");
-  expect(lines[1]).toBe("hires-recovery: moved Android's tracks to the mixer's current buffer (3 sessions): song 552 at 2.0 s");
+  streamRate(96000);
 }, 20000);
 
 // Last: the host exits at the end.
-test.skipIf(!supported)("a Peel that attaches while the last one leaves keeps the host and Android", async () => {
+test.skipIf(!supported)("a Peel that attaches while the last one leaves keeps the host and Apple Music", async () => {
   const other = Bun.spawn(["sleep", "30"]);
   const stops = async () => (await calls()).filter(call => call === "session idle").length, earlier = await stops();
   try {
     await Promise.all([send("/release", {}), send("/retain", undefined, other.pid)]);
     expect(await Promise.race([host.exited, Bun.sleep(1000).then(() => "running")])).toBe("running");
     expect(await stops()).toBe(earlier);
-    // The last Peel leaves: the music pauses, Android stops, and the host exits.
+    // The last Peel leaves: the music pauses, Apple Music stops, and the host exits.
     android.state = 3;
     await send("/release", {}, other.pid);
     expect(await Promise.race([host.exited, Bun.sleep(3000).then(() => "running")])).toBe(0);

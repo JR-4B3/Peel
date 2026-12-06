@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Sat, 5 Dec 2026 13:41:08 +0100
+Subject: [PATCH 2/6] libnativehelper: send the blocked-thread signal at
+ SIGRTMAX - 2
+
+AsynchronousCloseMonitor interrupts threads blocked on a socket that
+another thread closes. It used __SIGRTMIN + 2 (signal 34). musl reserves
+that signal for its own use, so sigaction() failed with EINVAL, and the
+first socket closed under a blocked reader killed the process with an
+unhandled signal 34. Use SIGRTMAX - 2, as NativeThread.c and
+linux_close.cpp already do.
+
+Apply in the art_standalone tree with `git apply`.
+---
+ libnativehelper/AsynchronousCloseMonitor.cpp | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/libnativehelper/AsynchronousCloseMonitor.cpp b/libnativehelper/AsynchronousCloseMonitor.cpp
+index 0d25e482..7fa59ccd 100644
+--- a/libnativehelper/AsynchronousCloseMonitor.cpp
++++ b/libnativehelper/AsynchronousCloseMonitor.cpp
+@@ -44,7 +44,7 @@ static AsynchronousCloseMonitor* blockedThreadList = NULL;
+  * The specific signal chosen here is arbitrary, but bionic needs to know so that SIGRTMIN
+  * starts at a higher value.
+  */
+-static const int BLOCKED_THREAD_SIGNAL = __SIGRTMIN + 2;
++static int blocked_thread_signal() { return SIGRTMAX - 2; }
+ 
+ static void blockedThreadSignalHandler(int /*signal*/) {
+     // Do nothing. We only sent this signal for its side-effect of interrupting syscalls.
+@@ -58,7 +58,7 @@ void AsynchronousCloseMonitor::init() {
+     memset(&sa, 0, sizeof(sa));
+     sa.sa_handler = blockedThreadSignalHandler;
+     sa.sa_flags = 0;
+-    int rc = sigaction(BLOCKED_THREAD_SIGNAL, &sa, NULL);
++    int rc = sigaction(blocked_thread_signal(), &sa, NULL);
+     if (rc == -1) {
+         ALOGE("setting blocked thread signal handler failed: %s", strerror(errno));
+     }
+@@ -69,7 +69,7 @@ void AsynchronousCloseMonitor::signalBlockedThreads(int fd) {
+     for (AsynchronousCloseMonitor* it = blockedThreadList; it != NULL; it = it->mNext) {
+         if (it->mFd == fd) {
+             it->mSignaled = true;
+-            pthread_kill(it->mThread, BLOCKED_THREAD_SIGNAL);
++            pthread_kill(it->mThread, blocked_thread_signal());
+             // Keep going, because there may be more than one thread...
+         }
+     }

@@ -8,9 +8,9 @@ Peel started on 1 October 2026. Everything below is on `main` and in the nightly
 
 - The terminal app on Linux, macOS and Windows, playing through its own MusicKit engine.
 - Home, search, Favourite Songs, playlists, albums and artists, filters and sorting, the queue, lyrics and hearts.
-- Hi-Res Lossless on Linux through Apple Music's Android app in Waydroid, at each song's own sample rate, with nightly updates that test themselves and roll back.
+- Hi-Res Lossless on Linux through Apple Music's Android app under Android Translation Layer, without a container or root, at each song's own sample rate. Peel downloads a 41 MB runtime that CI builds from source.
 - Hi-res plays playlists of any length, also over about 500 songs, and restarts Apple Music when it plays only silence. Library songs whose catalog ID Apple no longer has play under their second ID, so a click plays the song chosen.
-- Android for hi-res boots in about 6 seconds instead of 37. When the last Peel closes it is frozen in standby for up to 24 hours, holding about 290 MB, so the next Peel plays its first song about 2 seconds after the click. After that it stops and holds no memory.
+- The hi-res player starts in about a second and plays the first song about 1.5 seconds later. It runs only while a Peel is open.
 - Devices: pairing, moving the music between computers, and control from any Peel, also away from home through Tailscale.
 - Release installs that update themselves from the nightly or stable channel. v0.1.0 is the first stable release, and nightlies are 0.1.1.
 - The mouse wheel over the player changes the volume, and Settings has a Text size row for Peel's Ghostty menu entry and Mac app.
@@ -32,7 +32,7 @@ These pull requests are open and not on `main` yet:
 - **The rest of the mocks.** The mocks also drew an Up next tab that shows what plays after the queued songs, a Recently added shelf (#88), a menu on every row (#83) and filter suggestions. #103 left them out on purpose, because they need new engine or Apple calls.
 - **Windows.** Install Peel on a Windows PC from scratch and play a song. Windows has been tested much less than Linux and macOS.
 - **Hi-res recovery after a night of updates.** Peel restarts Apple Music in Android when it stops streaming (#60) or plays only silence (#94), and continues the song where it was. Both issues are closed, and both recoveries work on a real computer. Confirm them after a night of updates, together with #101, which restarts a hi-res host left over from the day before.
-- **Less memory while listening.** Android's container holds about 1.6 GB while hi-res plays, and Apple Music takes 325 to 515 MB of that. Peel should stay light next to a browser on an ordinary computer ([#72](https://github.com/JR-4B3/Peel/issues/72)).
+- **Less memory while listening.** Android's container holds about 1.6 GB while hi-res plays, and Apple Music takes 325 to 515 MB of that. Peel should stay light next to a browser on an ordinary computer ([#72](https://github.com/JR-4B3/Peel/issues/72)). `exp/atl-hires` runs Apple Music under Android Translation Layer instead, at about 570 MB, without a container or root ([atl-experiment.md](atl-experiment.md)).
 - **Peel on phones.** An iPhone and iPad app in SwiftUI that plays Hi-Res Lossless itself through a USB DAC and joins the device network, then Android. [mobile/README.md](../mobile/README.md) has the design and the open questions.
 
 ## Open issues by size and importance

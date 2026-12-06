@@ -1,11 +1,11 @@
-// Hi-res playback: Apple Music's Android app in Peel's slimmed Waydroid (hires/) plays the music,
-// so Apple's ALAC reaches PipeWire unchanged, up to 24-bit/192 kHz. Peel controls it through a
-// small host process that speaks the playback engine's protocol, so the interface, remote control
-// and moving music between devices work as they do with the web engine.
+// Hi-res playback: Apple Music's Android app runs under Android Translation Layer (src/atl.ts,
+// atl/), so Apple's ALAC reaches PipeWire unchanged, up to 24-bit/192 kHz. Peel controls it
+// through a small host process that speaks the playback engine's protocol, so the interface,
+// remote control and moving music between devices work as they do with the web engine.
 //
-// The host reaches Apple Music through the controller that `peel-hires controller` starts inside
-// Android (hires/android/control/Control.java). Apple Music owns the queue. The host mirrors its
-// order to tell the songs Peel added from the rest of the collection, as the web engine does.
+// The host reaches Apple Music through PeelControl, the control socket ATL serves (atl/README.md).
+// Apple Music owns the queue. The host mirrors its order to tell the songs Peel added from the
+// rest of the collection, as the web engine does.
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
@@ -14,6 +14,8 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { AppleMusic } from "./apple";
+import { atlController, atlReady, atlRunning, atlStop } from "./atl";
+import { appDir, bunEnv, compiled } from "./app";
 import { compareBuilds, hiresBuild, type HostBuild } from "./build";
 import { cacheDir, configDir, readAppleSignIn, systemDir } from "./config";
 import { Engine, ownerRole, systemdSession } from "./engine";
@@ -25,35 +27,29 @@ export const hiresHome = process.env.PEEL_HIRES_HOME ?? join(systemDir("config")
 export const testRunsDir = join(hiresHome, "try");
 const hiresPort = Number(process.env.PEEL_HIRES_PORT ?? 10769);
 
-// Peel's own copy of peel-hires, so the controller always matches this version of Peel. The
-// pipeline counts as installed once its root helper is (hires/install.sh).
-const bundled = fileURLToPath(new URL("../hires/bin/peel-hires", import.meta.url));
+// Tests stand in for the player with PEEL_HIRES_COMMAND: a program that answers `controller` with
+// the control socket's address as JSON and stops the player on `session idle`.
 export function hiresCommand(): string[] | undefined {
-  if (process.env.PEEL_HIRES_COMMAND) return [process.env.PEEL_HIRES_COMMAND];
-  if (process.platform !== "linux" || !existsSync("/usr/local/libexec/peel-hires/peel-hires-root")) return undefined;
-  if (existsSync(bundled)) return ["bash", bundled];
-  const installed = Bun.which("peel-hires") ?? join(homedir(), ".local/bin/peel-hires");
-  return existsSync(installed) ? [installed] : undefined;
+  return process.env.PEEL_HIRES_COMMAND ? [process.env.PEEL_HIRES_COMMAND] : undefined;
 }
 
-// peel-hires keeps its state here. The host keeps Android's audio dumps from recoveries here too.
+// The player's logs and control key.
 export function hiresState() {
   return join(process.env.XDG_STATE_HOME || join(homedir(), ".local/state"), "peel-hires");
 }
 
-// Setup is complete once a release has passed the full tests: `peel-hires update` then records it
-// in its state folder. Until then the pipeline may be installed but cannot play yet.
+// Hi-res is set up once the runtime and Apple Music are installed and Apple Music is signed in
+// (peel --hires setup). A test's stand-in counts once its state folder records a setup.
 export function hiresSetUp() {
-  return existsSync(join(hiresState(), "seen"));
+  return hiresCommand() ? existsSync(join(hiresState(), "seen")) : atlReady();
 }
 
-// Hi-res plays wherever the hi-res pipeline is installed and set up, unless PEEL_PLAYER chooses
-// another player.
+// Hi-res plays wherever it is set up, unless PEEL_PLAYER chooses another player.
 export function hiresSelected() {
   const choice = process.env.PEEL_PLAYER;
   if (choice === "hires") return true;
   if (choice && choice !== "auto") return false;
-  return !!hiresCommand() && hiresSetUp();
+  return hiresSetUp();
 }
 
 // The web engine's client, pointed at the hi-res host.
@@ -87,8 +83,8 @@ export class SharedHost extends Error {
 // can run older code again, which is restarted too, up to this many times.
 const maxRestarts = 3;
 
-// Starts the host when it is not running and waits until Android and Apple Music answer. Android
-// runs only while a Peel uses it, so this usually boots it, which takes about 7 seconds.
+// Starts the host when it is not running and waits until Apple Music answers. Apple Music runs
+// only while a Peel uses it, so this usually starts it, which takes about 2 seconds.
 export async function ensureHires(engine: Engine, status: (text: string) => void = () => {}, signal?: AbortSignal, start: HiresStart = {}) {
   const mine = start.build ?? hostBuild(), remote = !!start.remote, running = start.testRunning ?? testRunning;
   const state = () => engine.state().catch(() => undefined);
@@ -99,7 +95,7 @@ export async function ensureHires(engine: Engine, status: (text: string) => void
   let current = await state();
   for (let restarts = 0; ;) {
     // A host started before Peel updated itself keeps running the old code, while the interface
-    // runs the new one. The new host uses the Android the old one ran.
+    // runs the new one.
     if (current && outdated(current, mine, remote, running)) {
       if (restarts >= maxRestarts) throw new Error(`Hi-res playback still runs code older than this Peel after ${maxRestarts} tries. A Peel window of an older version starts it again. Close that window or restart it into the update.`);
       // others counts the Peels besides this one. A host that does not say counts as used.
@@ -117,10 +113,10 @@ export async function ensureHires(engine: Engine, status: (text: string) => void
       // When another Peel replaces the host before this quit reaches it, the new host refuses the
       // old key. The watch then sees the new key and ends the wait.
       await engine.quit().catch(() => {});
-      // The old host pauses and stops Android before it exits, which can take a while. Its /state
-      // waits for Android meanwhile, so its port and key tell whether it still runs.
+      // The old host pauses and stops Apple Music before it exits. Its /state may wait for Apple
+      // Music meanwhile, so its port and key tell whether it still runs.
       for (const until = Date.now() + 3 * 60 * 1000; await running();) {
-        if (Date.now() >= until) throw new Error("The hi-res player from before the update did not stop. Run peel-hires status to see why.");
+        if (Date.now() >= until) throw new Error("The hi-res player from before the update did not stop. Run peel --hires status to see why.");
         await sleep(250, undefined, { signal });
       }
       // Another Peel may have started a host meanwhile.
@@ -133,17 +129,22 @@ export async function ensureHires(engine: Engine, status: (text: string) => void
       // When another Peel started a host meanwhile, this returns once that host answers.
       await (start.launch ?? launchHost)();
     }
-    const until = Date.now() + 3 * 60 * 1000;
+    // A host that reports progress, such as a runtime download after an update, gets another
+    // three minutes from each new report, up to twelve in all (the download gives up after ten).
+    const limit = Date.now() + 12 * 60 * 1000;
+    let until = Date.now() + 3 * 60 * 1000, said: string | undefined;
     // The host that answers may be one that another Peel started from older code, while this
     // Peel restarted or started the host. It is restarted as well.
     const older = () => !!current && outdated(current, mine, remote, running);
     while (!current?.ready && !older() && Date.now() < until) {
-      if (current?.playback?.error) status(current.playback.error);
+      const report = current?.playback?.error;
+      if (report && report !== said) { said = report; until = Math.min(limit, Date.now() + 3 * 60 * 1000); }
+      if (report) status(report);
       await sleep(250, undefined, { signal });
       current = live(await state());
     }
     if (older()) continue;
-    if (!current?.ready) throw new Error(current?.playback?.error ?? "Hi-res playback did not start. Run peel-hires status to see why.");
+    if (!current?.ready) throw new Error(current?.playback?.error ?? "Hi-res playback did not start. Run peel --hires status to see why.");
     return;
   }
 }
@@ -186,13 +187,13 @@ function testRunning(version: string) {
 let ownBuild: HostBuild | undefined;
 export function hostBuild(): HostBuild {
   if (!ownBuild) {
-    const { hash, version, time } = hiresBuild(fileURLToPath(new URL("..", import.meta.url)));
+    const { hash, version, time } = hiresBuild(appDir);
     ownBuild = { hash, version, time };
   }
   return ownBuild;
 }
 
-// A TCP connection reaches a running host even while its requests wait for Android.
+// A TCP connection reaches a running host even while its requests wait for Apple Music.
 async function listening(port: number) {
   try {
     const socket = await Promise.race([
@@ -223,16 +224,19 @@ const unitLoaded = async () => {
 };
 
 // peel --try starts the host from a test build's src/hires.ts instead of this one.
-export async function launchHost(code = fileURLToPath(import.meta.url)) {
-  // The host runs this file alone, without the interface's modules, in Bun's low-memory mode.
-  const args = [process.execPath, "--smol", code, "--hires-host"];
+export async function launchHost(code = compiled ? undefined : fileURLToPath(import.meta.url)) {
+  // The host runs this file alone, without the interface's modules, in Bun's low-memory mode. A
+  // compiled Peel runs it from its own binary (src/main.ts), with --smol through BUN_OPTIONS.
+  const args = code ? [process.execPath, "--smol", code, "--hires-host"] : [process.execPath, "--hires-host"];
   // The host uses the folders this Peel resolved, so it writes its key where this Peel reads it.
   // systemd's user manager has its own environment and would otherwise use its defaults.
-  const environment: Record<string, string> = { PEEL_OWNER: String(process.pid), ...ownerRole(), PEEL_HIRES_HOME: hiresHome, PEEL_CONFIG_DIR: configDir, PEEL_CACHE_DIR: cacheDir };
+  const environment: Record<string, string> = { PEEL_OWNER: String(process.pid), ...ownerRole(), PEEL_HIRES_HOME: hiresHome, PEEL_CONFIG_DIR: configDir, PEEL_CACHE_DIR: cacheDir,
+    // A compiled Peel that runs a source folder as Bun (src/app.ts) passes that on.
+    ...(code ? bunEnv() : { BUN_OPTIONS: "--smol" }) };
   if (systemdSession()) {
     const settings = Object.entries(environment).map(([name, value]) => `--setenv=${name}=${value}`);
-    // peel-hires reads the XDG folders for its own cache, state and settings.
-    for (const name of ["PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "PEEL_HIRES_PORT", "PEEL_HIRES_COMMAND", "APPLE_MUSIC_API_BASE"]) if (process.env[name]) settings.push(`--setenv=${name}=${process.env[name]}`);
+    // The player reads the XDG folders for its runtime, Apple Music and logs (src/atl.ts).
+    for (const name of ["PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "PEEL_HIRES_PORT", "PEEL_HIRES_COMMAND", "PEEL_ATL_RUNTIME", "PEEL_HIRES_SINK", "APPLE_MUSIC_API_BASE"]) if (process.env[name]) settings.push(`--setenv=${name}=${process.env[name]}`);
     // systemd-run fails while a unit of the same name exists. That is a host another Peel just
     // started, which answers on the port soon, or one that exited and that systemd has not
     // removed yet, which goes away within moments. A unit that stays without a host answering
@@ -265,9 +269,9 @@ const STOPPED = 1, PAUSED = 2, PLAYING = 3, BUFFERING = 6, CONNECTING = 8;
 const stopped = (state: { state?: number }) => state.state === PAUSED || state.state === STOPPED || state.state === 0;
 const repeats = ["none", "one", "all"] as const;
 
-// mixerRate is the rate Android mixes at. songRate is the rate of the audio track Apple Music
-// plays the entry rateItem on, which is that song's own rate.
-interface Control { state?: number; position?: number; item?: number; title?: string; artist?: string; album?: string; id?: string; duration?: number; error?: string; mixerRate?: number; songRate?: number; rateItem?: number }
+// songRate is the rate of the audio track Apple Music plays the entry rateItem on, which is that
+// song's own rate. ATL opens the output at that rate, so PipeWire receives it unchanged.
+interface Control { state?: number; position?: number; item?: number; title?: string; artist?: string; album?: string; id?: string; duration?: number; error?: string; songRate?: number; rateItem?: number }
 interface Entry { queueId: number; song: Media; added: boolean; unknown?: boolean }
 interface Listed { song: Media; added: boolean; at: number }
 // What a stall or silence recovery was started for: the entry and position the host saw, and the
@@ -284,13 +288,15 @@ const windowBefore = Math.floor(windowSize / 5), partSize = windowSize - windowB
 const batchOf = (id: number) => Math.floor(id / 2 ** 32);
 
 // A command that changes the queue or the playing song, sent when the connection closed or the
-// controller did not answer. Android may or may not have applied it, so it is not sent again: the
+// controller did not answer. Apple Music may or may not have applied it, so it is not sent again: the
 // caller reads Apple Music's state to see whether it took effect.
 export class Uncertain extends Error {}
-// Commands that set a value, or only read, have the same effect when Android receives them twice.
-const repeatable = new Set(["ping", "state", "queue", "volume", "repeat", "shuffle", "autoplay", "seek", "pause", "stop", "play", "skip", "restart", "rebind"]);
+// Commands that set a value, or only read, have the same effect when Apple Music receives them twice.
+const repeatable = new Set(["ping", "state", "queue", "volume", "repeat", "shuffle", "autoplay", "seek", "pause", "stop", "play", "skip", "restart"]);
+// Answers while Apple Music's player starts: no session yet, or a session that takes no commands.
+const startingUp = (value: any) => value?.error === "no-session" || value?.error === "starting";
 
-// One line-based connection to the controller in Android. Requests go one at a time.
+// One line-based connection to Apple Music's control socket. Requests go one at a time.
 class Controller {
   private socket?: Awaited<ReturnType<typeof Bun.connect>>;
   private waiting: ((line: string) => void)[] = [];
@@ -301,16 +307,30 @@ class Controller {
   private chain: Promise<unknown> = Promise.resolve();
   private access?: { host: string; port: number; key: string };
   error?: string;
+  // Commands every newly started Apple Music gets before any other, since it starts with its own
+  // defaults: after a restart, a crash or standby, it would play at full volume.
+  onStart?: () => string[];
+  private started = false;
 
-  // Starts Android and the controller through peel-hires when the controller does not answer.
+  // Starts Apple Music when its control socket does not answer.
   private async connect() {
     if (this.socket) return;
     const command = hiresCommand();
-    if (!command) throw new Error("peel-hires is not installed.");
-    const run = Bun.spawn([...command, "controller"], { stdout: "pipe", stderr: "pipe" });
-    const [output, failure, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
-    if (code !== 0) throw new Error(failure.trim().split("\n").pop()?.replace(/^peel-hires: /, "") || "peel-hires controller failed.");
-    this.access = JSON.parse(output.trim().split("\n").pop()!);
+    let access: { host: string; port: number; key: string };
+    if (command) {
+      const run = Bun.spawn([...command, "controller"], { stdout: "pipe", stderr: "pipe" });
+      const [output, failure, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
+      if (code !== 0) throw new Error(failure.trim().split("\n").pop() || "The hi-res player did not start.");
+      access = JSON.parse(output.trim().split("\n").pop()!);
+    } else {
+      // A start that downloads a new runtime says so, and Peel's interface shows it until Apple Music is ready.
+      let said: string | undefined;
+      try { access = await atlController(text => { this.error = said = text; }); }
+      finally { if (said !== undefined && this.error === said) this.error = undefined; }
+    }
+    // Each start of Apple Music has a new key.
+    if (access.key !== this.access?.key) this.started = true;
+    this.access = access;
     const generation = ++this.generation;
     const current = () => generation === this.generation;
     this.buffer = Buffer.alloc(0);
@@ -341,57 +361,57 @@ class Controller {
   // Sends one command and returns the controller's answer. A lost connection is made once more
   // for a command that is safe to repeat. Any other command throws Uncertain instead.
   request(command: string): Promise<any> {
-    const safe = repeatable.has(command.split(" ")[0]!);
-    const uncertain = () => new Uncertain(`Apple Music may not have received "${command.split(" ")[0]}".`);
-    // While Apple Music starts, waiting returns its no-session answer instead of throwing it.
-    const run = async (retry: boolean, waiting = false): Promise<any> => {
-      await this.connect();
-      const answer = await new Promise<string>((resolve, reject) => {
-        this.waiting.push(resolve);
-        this.socket!.write(`${this.access!.key} ${command}\n`);
-        setTimeout(() => reject(safe ? new Error("Apple Music did not answer.") : uncertain()), 10000).unref();
-      }).catch(error => { this.socket?.end(); this.drop(); throw error; });
-      const value = JSON.parse(answer);
-      if (value?.error === "closed" && !safe) throw uncertain();
-      if (value?.error === "closed" && retry) return run(false);
-      if (value?.error === "no-session" && waiting) return value;
-      if (value?.error === "no-session" && retry) {
-        // Apple Music's playback service is not running. A pause key starts it without playing.
-        // Its session usually shows within a second. The command did nothing without a session,
-        // so it is asked again until one answers, for up to 5 seconds.
-        Bun.spawnSync(["adb", "-s", `${this.access!.host}:5555`, "shell", "cmd", "media_session", "dispatch", "pause"], { stdout: "ignore", stderr: "ignore" });
-        for (const end = Date.now() + 5000; Date.now() < end;) {
-          await sleep(100);
-          const again = await run(false, true);
-          if (again?.error !== "no-session") return again;
-        }
-        return run(false);
-      }
-      if (value?.error) throw new Error(value.error === "no-session" ? "Apple Music's player is not running." : value.error);
-      return value;
-    };
-    const result = this.chain.catch(() => {}).then(() => run(true));
+    const result = this.chain.catch(() => {}).then(() => this.exchange(command, true));
     this.chain = result;
     return result;
   }
 
-  // Android's audio dump, read over adb as the no-session case above does. It gives up after
-  // within milliseconds, so a restart that waits for it is not held up.
-  async audioDump(within: number): Promise<string> {
-    if (!this.access) throw new Error("the controller's address is not known yet");
-    const run = Bun.spawn(["adb", "-s", `${this.access.host}:5555`, "shell", "dumpsys", "media.audio_flinger"], { stdout: "pipe", stderr: "pipe" });
+  private async exchange(command: string, retry: boolean, waiting = false): Promise<any> {
+    const safe = repeatable.has(command.split(" ")[0]!);
+    const uncertain = () => new Uncertain(`Apple Music may not have received "${command.split(" ")[0]}".`);
+    await this.connect();
+    if (this.started) {
+      this.started = false;
+      try { for (const first of this.onStart?.() ?? []) await this.exchange(first, true); }
+      catch (error) { this.started = true; throw error; }
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => { run.kill(); reject(new Error(`adb did not answer within ${within} ms`)); }, within); });
-    try {
-      const [output, failure, code] = await Promise.race([Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]), late]);
-      if (code !== 0) throw new Error(failure.trim().split("\n").pop() || `adb exited with code ${code}`);
-      return output;
-    } finally { clearTimeout(timer); }
+    const answer = await new Promise<string>((resolve, reject) => {
+      this.waiting.push(resolve);
+      this.socket!.write(`${this.access!.key} ${command}\n`);
+      timer = setTimeout(() => reject(safe ? new Error("Apple Music did not answer.") : uncertain()), 10000);
+      timer.unref();
+    }).catch(error => { this.socket?.end(); this.drop(); throw error; }).finally(() => clearTimeout(timer));
+    const value = JSON.parse(answer);
+    if (value?.error === "closed" && !safe) throw uncertain();
+    if (value?.error === "closed" && retry) return this.exchange(command, false);
+    // While Apple Music starts, waiting returns its no-session answer instead of throwing it.
+    if (startingUp(value) && waiting) return value;
+    if (startingUp(value) && retry) {
+      // Apple Music's player is starting, which takes about a second after the socket answers.
+      // The command did nothing meanwhile, so it is asked again until the player takes it, for
+      // up to 15 seconds.
+      for (const end = Date.now() + 15000; Date.now() < end;) {
+        await sleep(100);
+        const again = await this.exchange(command, false, true);
+        if (!startingUp(again)) return again;
+      }
+      return this.exchange(command, false);
+    }
+    if (value?.error) throw new Error(startingUp(value) ? "Apple Music's player is not running." : value.error);
+    return value;
+  }
+
+  // Starts Apple Music again. The host stops ATL itself, and the next request starts a new one:
+  // asked to quit, ATL would still answer for a moment, and the queue sent then would be lost.
+  // A stand-in controller restarts on its own command.
+  restart(): Promise<void> {
+    return hiresCommand() ? this.request("restart").then(() => {}) : this.exclusive(atlStop);
   }
 
   // Runs task between requests: after those sent before it, and before any sent while it runs.
-  // The task may stop Android, so the connection is dropped after it and the next request starts
-  // Android again.
+  // The task may stop Apple Music, so the connection is dropped after it and the next request
+  // starts it again.
   exclusive(task: () => Promise<void>): Promise<void> {
     const result = this.chain.catch(() => {}).then(task).finally(() => { this.socket?.end(); this.drop(); });
     this.chain = result;
@@ -425,6 +445,8 @@ export async function runHiresHost() {
   // version says this is the hi-res host. build says which code it runs (src/build.ts).
   const version = "hires", build = hostBuild();
   let volume = (() => { try { return JSON.parse(readFileSync(join(hiresHome, "volume.json"), "utf8")).volume ?? 1; } catch { return 1; } })();
+  // Peel plays only what was queued: Apple's autoplay would add similar songs at the end.
+  control.onStart = () => ["autoplay false", `volume ${muted ? 0 : volume}`];
   let repeat = 0, shuffle = false;
   // The whole queue in Apple Music's order, history included, and Peel's song for each entry.
   let order: number[] = [];
@@ -658,6 +680,7 @@ export async function runHiresHost() {
     // A changed queue Peel did not ask for, such as shuffle, shows within two seconds.
     if (resync && (current.item !== before.item || Date.now() - synced > 2000)) await sync();
     watchEnd(before, last, ids);
+    watchStart();
     watchStall();
     watchStreams();
     watchNote();
@@ -680,6 +703,19 @@ export async function runHiresHost() {
     if (at < 0 || at >= ids.indexOf(before.item!)) return;
     finished = { item: before.item!, at: current.item!, shown: { ...before, state: PAUSED, position: before.duration } };
     wanted = false;
+  }
+
+  // A play that reaches Apple while it still sets up a new queue can be undone: it starts the song,
+  // then pauses it once the queue is ready. So for 10 seconds after a new queue, a pause nobody
+  // asked for gets one more play.
+  let starting: { item: number; until: number } | undefined;
+  function watchStart() {
+    if (!starting) return;
+    if (Date.now() > starting.until || !wanted || current.item !== starting.item || current.state === PLAYING && (current.position ?? 0) > 0) { starting = undefined; return; }
+    if (busy || current.state !== PAUSED) return;
+    starting = undefined;
+    say(`Apple Music paused the new queue by itself, so it plays again: ${spot()}`);
+    void control.request("play").catch(() => {});
   }
 
   // The note of a recovery that worked ends with the entry it recovered: when another entry plays,
@@ -716,16 +752,13 @@ export async function runHiresHost() {
 
   // Apple Music can report playing, with its position advancing, while every sample it sends is
   // zero (#94). Restarting Apple Music brings the sound back. While a song plays, the host records
-  // half a second of Android's stream from PipeWire every few seconds. When every sample stays zero
+  // half a second of Apple Music's stream from PipeWire every few seconds. When every sample stays zero
   // for silenceLimit, the host restarts Apple Music and continues, as after a stall, and says so. A
   // second silence within silenceAgain only says so, since a song can also be silent on purpose,
   // and the host checks that song no more. It never checks at volume 0, with a muted stream, or in
-  // the last 3 seconds of a song. Android's own mixer underrun count is no sign: it climbs by about
-  // 40 a second in normal playback.
+  // the last 3 seconds of a song.
   //
-  // A silent song once followed a song at another rate: its track opened while the mixer still ran
-  // at the old rate, and the mixer switched in the same moment the song started. The controller now
-  // keeps such tracks playing through a switch, and this watcher stays as the backstop. So when the
+  // A song that follows one at another rate opens a new stream. So when the
   // stream's rate differs from the one read before, the song's first check comes at 1.5 seconds,
   // a check follows every second, and fastLimit of zeros counts. That ends once the song sounds,
   // or after fastChecks checks that heard no sound, for example with the stream muted on the
@@ -737,10 +770,9 @@ export async function runHiresHost() {
   const checkEvery = Math.min(5000, silenceLimit / 2);
   const fastLimit = Math.min(3000, silenceLimit), fastEvery = Math.min(1000, fastLimit / 2), fastChecks = 10;
   const silenceAgain = Number(process.env.PEEL_HIRES_SILENCE_AGAIN_MS) || 60000;
-  let silent: { item?: number; since: number } | undefined, listened = 0, silenced = 0, quiet: number | undefined, rebound: number | undefined;
+  let silent: { item?: number; since: number } | undefined, listened = 0, silenced = 0, quiet: number | undefined;
   // The stream's rate as last read and the entry it was read for, and the entry whose stream
-  // changed rate with the fast checks it has left. The quality tag uses it as the rate Android sends
-  // only when the controller does not report its mixer's rate.
+  // changed rate with the fast checks it has left. The quality tag shows it as the output rate.
   let heard: { item?: number; rate: number } | undefined, switched: { item?: number; left: number } | undefined;
   function noteRate(item: number | undefined, rate: number | undefined) {
     if (!rate) return;
@@ -749,6 +781,10 @@ export async function runHiresHost() {
   }
   const fastFor = (item: number | undefined) => !!switched && switched.item === item;
   const knownRate = () => heard && heard.item === current.item ? heard.rate : undefined;
+  // The rate of the device the stream plays on, as last read, for the quality tag only: a device
+  // that PipeWire holds at one rate would hide the stream's own rate changes from the watcher.
+  let device: { item?: number; rate: number } | undefined;
+  const deviceRate = () => device && device.item === current.item ? device.rate : undefined;
   const spot = () => `song ${current.id || "unknown"} at ${((current.position ?? 0) / 1000).toFixed(1)} s`;
   const where = (rate = knownRate()) => `${spot()}, stream ${rate ? `${rate} Hz` : "rate unknown"}`;
   // Whether the silence watcher listens to the playing entry now. When it doesn't, a silence that
@@ -783,12 +819,13 @@ export async function runHiresHost() {
       : now - asked.at >= rateEvery;
     if (!due) return;
     reading = true; asked = { item, at: now };
-    void readStreams(item).catch(error => say(`reading Android's streams failed: ${message(error)}`)).finally(() => { reading = false; });
+    void readStreams(item).catch(error => say(`reading Apple Music's streams failed: ${message(error)}`)).finally(() => { reading = false; });
   }
   async function readStreams(item: number | undefined) {
-    const list = await streams(), rate = mixerRate(list);
+    const list = await streams(), rate = streamRate(list), output = newest(list)?.deviceRate;
     if (current.item !== item) return;
     noteRate(item, rate);
+    device = output ? { item, rate: output } : undefined;
     if (listening() && !early(item)) await listen(item, list, rate);
   }
   // One silence check of the entry item, which records the streams of the listing readStreams made.
@@ -803,15 +840,6 @@ export async function runHiresHost() {
       return;
     }
     say(`heard only zeros${fast ? " after the stream changed rate" : ""}: ${where(rate)}`);
-    // A track that Android's mixer left on its old buffer when it changed rate stays silent until
-    // the track moves to the new one. The controller moves every track at once, which changes
-    // nothing for a song that is silent on purpose, so the first zeros after a rate change ask for
-    // it before any restart.
-    if (fast && rebound !== item) {
-      rebound = item;
-      void control.request("rebind").then(answer => say(`moved Android's tracks to the mixer's current buffer (${answer.sessions ?? 0} sessions): ${spot()}`))
-        .catch(error => say(`could not move Android's tracks to the mixer's current buffer: ${message(error)}`));
-    }
     const since = silent && silent.item === item ? silent.since : listened;
     silent = { item, since };
     if (listened - since < (fast ? fastLimit : silenceLimit)) return;
@@ -819,7 +847,7 @@ export async function runHiresHost() {
     if (listened - silenced < silenceAgain) {
       quiet = item;
       say(`silent again within ${Math.round(silenceAgain / 1000)} s of a restart, so Apple Music is not restarted again: ${where(rate)}`);
-      notice = "Android's audio is silent, also after a restart of Apple Music. Quit Peel and open it again to restart Android.";
+      notice = "Apple Music's audio is silent, also after a restart. Quit Peel and open it again.";
       return;
     }
     recovering = true;
@@ -827,32 +855,41 @@ export async function runHiresHost() {
     void call("recover", [false, "silence", cause]).catch(error => say(`the recovery after silence failed: ${message(error)}`)).finally(() => { recovering = false; });
   }
 
-  type Stream = { index: number; corked?: boolean; mute?: boolean; volume?: Record<string, { value?: number }>; sample_specification?: string; properties?: Record<string, string> };
-  // Android's playing streams in PipeWire, or undefined without PulseAudio's tools. Only
+  type Stream = { index: number; sink?: number; corked?: boolean; mute?: boolean; volume?: Record<string, { value?: number }>; sample_specification?: string; properties?: Record<string, string>; deviceRate?: number };
+  // Apple Music's playing streams in PipeWire (named Peel, src/atl.ts), or undefined without
+  // PulseAudio's tools. Only
   // readStreams runs it, so each pactl run serves the silence watcher and the rate it reads alike.
   async function streams(): Promise<Stream[] | undefined> {
     if (!Bun.which("pactl")) return undefined;
     const list = Bun.spawn(["pactl", "-f", "json", "list", "sink-inputs"], { stdout: "pipe", stderr: "ignore" });
     let all: Stream[];
     try { all = JSON.parse(await new Response(list.stdout).text()); } catch { return undefined; }
-    return all.filter(stream => stream.properties?.["application.name"] === "Waydroid" && !stream.corked);
+    const playing = all.filter(stream => stream.properties?.["application.name"] === "Peel" && !stream.corked);
+    // The rate of the device each stream plays on. PipeWire resamples a stream whose device runs
+    // at another rate, such as one its allowed rates hold at 48 kHz.
+    if (playing.length) {
+      const sinks = Bun.spawn(["pactl", "-f", "json", "list", "sinks"], { stdout: "pipe", stderr: "ignore" });
+      try {
+        const devices: { index: number; sample_specification?: string }[] = JSON.parse(await new Response(sinks.stdout).text());
+        for (const stream of playing) stream.deviceRate = rateOf(devices.find(device => device.index === stream.sink) ?? {});
+      } catch {}
+    }
+    return playing;
   }
-  const rateOf = (stream: Stream) => Number(/(\d+)Hz/.exec(stream.sample_specification ?? "")?.[1]) || undefined;
-  // The rate Android's mixer runs at, from a listing of streams(). This is the one place that
+  const rateOf = (stream: { sample_specification?: string }) => Number(/(\d+)Hz/.exec(stream.sample_specification ?? "")?.[1]) || undefined;
+  // The rate of the playing stream, from a listing of streams(). This is the one place that
   // decides which stream plays, for the silence watcher and the rate it reads alike. It takes the
-  // newest stream, the one with the highest index, since PipeWire counts its indexes up. Android
-  // has two streams open only for a moment: when the mixer changes rate, as during a song change,
-  // Android's driver opens a new stream at the new rate while the old one is still listed, and
-  // after a restart of Apple Music its new stream can likewise appear before the old one is gone.
-  // The newest stream is the one that plays on. The first listed stream, which the quality tag
-  // once read, is the oldest, so it showed the previous song's rate in that moment. This holds
-  // also on an output that runs only at 48 kHz.
-  function mixerRate(list: Stream[] | undefined): number | undefined {
-    if (!list?.length) return undefined;
-    return rateOf(list.reduce((newest, stream) => stream.index > newest.index ? stream : newest));
+  // newest stream, the one with the highest index, since PipeWire counts its indexes up. Two
+  // streams are open only for a moment: when a song at another rate starts, its new stream can
+  // appear while the old one is still listed, and likewise after a restart of Apple Music. The
+  // newest stream is the one that plays on.
+  const newest = (list: Stream[] | undefined) => list?.length ? list.reduce((newest, stream) => stream.index > newest.index ? stream : newest) : undefined;
+  function streamRate(list: Stream[] | undefined): number | undefined {
+    const stream = newest(list);
+    return stream && rateOf(stream);
   }
 
-  // Records half a second of each of Android's playing streams at its own rate, so the recording
+  // Records half a second of each of Apple Music's playing streams at its own rate, so the recording
   // doesn't change PipeWire's rate. Answers whether every sample was zero, or undefined when it
   // can't tell, for example without PulseAudio's tools or with a stream muted on the computer.
   async function allZero(list: Stream[] | undefined): Promise<boolean | undefined> {
@@ -870,22 +907,6 @@ export async function runHiresHost() {
       if (samples.some(sample => sample !== 0)) return false;
     }
     return true;
-  }
-
-  // Keeps Android's audio dump from just before a restart of Apple Music, the newest keptDumps of
-  // them. Its signal power history shows whether real samples reached the driver, so whether Apple
-  // Music or the driver lost the sound. It takes at most about a second, and a failure only says so.
-  const keptDumps = 5;
-  async function saveAudioDump() {
-    const folder = join(hiresState(), "audio-dumps"), file = join(folder, `audio_flinger-${new Date().toISOString().replace(/:/g, "-")}.txt`);
-    try {
-      const text = await control.audioDump(1000);
-      await mkdir(folder, { recursive: true, mode: 0o700 });
-      await writeFile(file, text, { mode: 0o600 });
-      const old = (await readdir(folder)).filter(name => name.startsWith("audio_flinger-")).sort().slice(0, -keptDumps);
-      await Promise.all(old.map(name => rm(join(folder, name), { force: true })));
-      say(`saved Android's audio dump to ${file}`);
-    } catch (error) { say(`could not save Android's audio dump: ${message(error)}`); }
   }
 
   // Apple Music applies commands a moment later. Waits until its state shows the change, for up
@@ -1036,6 +1057,7 @@ export async function runHiresHost() {
     // A new queue usually starts by itself, but not always after a pause.
     const running = (state: Control) => state.state === PLAYING || state.state === BUFFERING || state.state === CONNECTING;
     if (!running(current)) await step("play", running, "Apple Music did not start the song.");
+    starting = { item: current.item!, until: Date.now() + 10000 };
     const base = current.item! - start;
     order = playable.map((_, at) => base + at);
     playable.forEach((entry, at) => entries.set(base + at, { queueId: base + at, song: entry.song, added: marks.has(entry.at) }));
@@ -1233,12 +1255,12 @@ export async function runHiresHost() {
     if (playingSong()?.id === song.id && value !== undefined) rated = { id: song.id, value, checked: Date.now() };
   }
 
-  // The playing song's own rate, from the audio track Apple Music plays it on, and the rate
-  // Android mixes at, which the stream in PipeWire also runs at. The two differ when the
-  // controller could not switch the mixer, and then Android resamples the song.
+  // The playing song's own rate, from the audio track Apple Music plays it on, and the rate its
+  // device in PipeWire runs at (or its stream's, while the device's is unknown), read by the
+  // silence watcher.
   function rates(): Pick<Playback, "sampleRate" | "outputRate"> {
     const song = current.rateItem === current.item ? current.songRate : undefined;
-    const output = current.mixerRate ?? knownRate();
+    const output = deviceRate() ?? knownRate();
     return { ...song ? { sampleRate: song } : {}, ...output ? { outputRate: output } : {} };
   }
 
@@ -1499,18 +1521,17 @@ export async function runHiresHost() {
         notice = "Apple Music stopped streaming, also after a restart. Check the network, or try another song.";
         return;
       }
-      const cause = reason === "silence" ? "Android played silence" : "Apple Music stopped streaming";
+      const cause = reason === "silence" ? "Apple Music played silence" : "Apple Music stopped streaming";
       // Silence soon after this restart only says so, in listen.
       if (reason === "silence") silenced = Date.now();
       say(`restarting Apple Music after ${what}: ${where(rate)}`);
       // The note shows while Apple Music restarts, and stays with the song once it plays again.
-      const silenceNote = "Android played silence, so Peel restarted Apple Music. The song continues where it was.";
+      const silenceNote = "Apple Music played silence, so Peel restarted it. The song continues where it was.";
       note = reason === "silence" ? { text: silenceNote, position: 0, until: Infinity } : undefined;
       const began = Date.now(), saved = methods.exportPlayback!() as Saved;
       let stage = "restart";
       try {
-        await saveAudioDump();
-        await control.request("restart");
+        await control.restart();
         // Apple Music starts again with the next command, and its session can take a few seconds.
         // A queue sent before it is there is lost.
         stage = "wait for Apple Music";
@@ -1548,31 +1569,30 @@ export async function runHiresHost() {
   const playbackMethods = new Set(["pause", "stop", "resume", "toggle", "next", "previous", "seek", "play", "jump", "enqueue", "importPlayback", "recover"]);
 
   // Each Peel sends its process ID. Once every Peel that used the host has exited, the music
-  // pauses, Android stops and the host exits. Android holds about 1.6 GB while it runs, and the
-  // next Peel boots it again in about 7 seconds while the listener browses.
+  // pauses, Apple Music stops and the host exits. Apple Music holds about 600 MB while it runs,
+  // and the next Peel starts it again in about 2 seconds while the listener browses.
   // An SSH helper marks itself remote. When the last Peel on this computer closes while only Peels
   // controlling it over SSH remain, the music pauses, as it does when that Peel is the last one.
-  // Android keeps running for those remote Peels, which can read the state and start the music.
+  // Apple Music keeps running for those remote Peels, which can read the state and start the music.
   const owners = new Map<number, boolean>();
   const launcher = Number(process.env.PEEL_OWNER);
   if (Number.isInteger(launcher) && launcher > 0) owners.set(launcher, process.env.PEEL_OWNER_REMOTE === "1");
   // Removes owners, and pauses when the last Peel on this computer left and only remote Peels
-  // remain. With no owner left, quitUnowned pauses and stops Android instead.
+  // remain. With no owner left, quitUnowned pauses and stops Apple Music instead.
   const leave = (pids: number[]) => {
     let local = false;
     for (const pid of pids) if (owners.has(pid)) { local ||= !owners.get(pid); owners.delete(pid); }
     if (owners.size && local && ![...owners.values()].includes(false)) void call("pause").catch(() => {});
   };
   const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; } };
-  // `peel-hires session idle` leaves Android running while an update or a sign-in uses it. It runs
-  // between controller requests, so a Peel that attaches meanwhile waits and its first request
-  // starts Android again, instead of playing into an Android that is stopping. Idle first waits
-  // up to 8 seconds for Android's audio to close after the pause. A Peel that attaches sends it
-  // USR1, which ends that wait and leaves Android running, so the Peel doesn't wait for it.
+  // Stopping runs between controller requests, so a Peel that attaches meanwhile waits and its
+  // first request starts Apple Music again, instead of playing into one that is stopping. A
+  // test's stand-in player (PEEL_HIRES_COMMAND) stops on `session idle`, and a Peel that attaches
+  // sends it USR1, which ends its wait.
   let idle: ReturnType<typeof Bun.spawn> | undefined;
-  const stopAndroid = () => control.exclusive(async () => {
+  const stopPlayer = () => control.exclusive(async () => {
     const command = hiresCommand();
-    if (!command) return;
+    if (!command) { await atlStop(); return; }
     const run = Bun.spawn([...command, "session", "idle"], { stdout: "ignore", stderr: "ignore" });
     idle = run;
     const timer = setTimeout(() => run.kill(), 150000);
@@ -1580,24 +1600,30 @@ export async function runHiresHost() {
     clearTimeout(timer);
     idle = undefined;
   });
-  // A Peel that asks the host to quit while Peels still use it starts a newer host right after,
-  // which uses the same Android, so Android keeps running then.
+  // Apple Music runs as the host's child, so it stops with the host. A Peel that asks the host to
+  // quit while Peels still use it starts a newer host right after, which starts Apple Music again.
+  // Before Apple Music is ready, a stop must not wait behind its start, which can take minutes.
+  const stopStarting = async () => { if (hiresCommand()) await stopPlayer(); else await atlStop(); };
+  // The same once ready, when Apple Music crashed and its restart still runs: a pause would wait for it.
+  const notRunning = () => !ready || (!hiresCommand() && !atlRunning());
   const quit = async () => {
+    if (notRunning()) { await stopStarting(); process.exit(0); }
     await control.request("pause").catch(() => {});
-    if (!owners.size) await stopAndroid();
+    await stopPlayer();
     process.exit(0);
   };
   // A Peel that attaches while the last one leaves keeps the host: ownership is checked again
-  // before the pause, before Android stops, and once more before exiting. A Peel that attached
-  // while Android stopped starts it again through the controller.
+  // before the pause, before Apple Music stops, and once more before exiting. A Peel that attached
+  // while it stopped starts it again through the controller.
   let leaving = false;
   const quitUnowned = async () => {
     if (owners.size || leaving) return;
     leaving = true;
     try {
+      if (notRunning()) { await stopStarting(); process.exit(0); }
       await control.request("pause").catch(() => {});
       if (owners.size) return;
-      await stopAndroid();
+      await stopPlayer();
       if (!owners.size) process.exit(0);
     } finally { leaving = false; }
   };
@@ -1668,15 +1694,12 @@ export async function runHiresHost() {
   });
   await writeJson("key.json", { port: hiresPort, key });
 
-  // Android and the controller start in the background, so Peel's interface can say so.
+  // Apple Music starts in the background, so Peel's interface can say so.
   for (;;) {
     try {
       await control.request("ping");
-      // Peel plays only what was queued: Apple's autoplay would add similar songs at the end.
-      await control.request("autoplay false");
       await control.request("repeat 0");
       await control.request("shuffle 0");
-      await control.request(`volume ${volume}`);
       await read().catch(() => {});
       ready = true; control.error = undefined;
       break;

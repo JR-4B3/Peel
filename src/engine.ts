@@ -4,7 +4,7 @@ import { lstat, mkdir, readFile, rename, rm, stat, symlink, utimes, writeFile } 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { appDir } from "./app";
 import type { HostBuild } from "./build";
 import { cacheDir, systemDir } from "./config";
 import type { Media, Page, Playback, Player } from "./types";
@@ -13,7 +13,7 @@ import type { Media, Page, Playback, Player } from "./types";
 // port and a private key to key.json in this folder each time it starts. Windows keeps the
 // engine's browser profile in the local AppData folder, which does not roam between PCs.
 export const engineHome = process.env.PEEL_ENGINE_HOME ?? join(systemDir(process.platform === "win32" ? "cache" : "config"), "peel-engine");
-const engineDir = fileURLToPath(new URL("../engine/", import.meta.url));
+const engineDir = join(appDir, "engine");
 // A release install shares one Electron download between its versions, so an update does not
 // download it again. A source checkout keeps it in engine/.electron.
 const electronDir = process.env.PEEL_ELECTRON_DIR ?? join(engineDir, ".electron");
@@ -248,7 +248,7 @@ export function systemdSession() {
 // The same hash engine/main.js reports, from the engine's files on disk.
 export async function engineVersion() {
   const hasher = new Bun.CryptoHasher("sha256");
-  for (const name of ["engine.js", "main.js"]) hasher.update(await Bun.file(new URL(`../engine/${name}`, import.meta.url)).arrayBuffer());
+  for (const name of ["engine.js", "main.js"]) hasher.update(await Bun.file(join(engineDir, name)).arrayBuffer());
   return hasher.digest("hex");
 }
 
@@ -445,7 +445,7 @@ export async function ensureEngine(engine: Engine, status: (text: string) => voi
     if (failure) throw new Error(failure);
     current = await state();
   }
-  if (!current?.ready) throw new Error(`The playback engine did not become ready. Run bun run engine in ${fileURLToPath(new URL("..", import.meta.url))} to see why.`);
+  if (!current?.ready) throw new Error(`The playback engine did not become ready. Run bun run engine in ${appDir} to see why.`);
 }
 
 // Releases the engine when Peel closes. The engine quits, and the music stops, once no other

@@ -29,7 +29,7 @@ On Windows, run this in PowerShell:
 irm https://raw.githubusercontent.com/JR-4B3/Peel/main/install.ps1 | iex
 ```
 
-The installer sets up [Bun](https://bun.sh) if you don't have it, downloads the newest release and checks it against its published checksum. It adds the `peel` command and an entry in your application menu, Applications folder or Start menu. At the end it offers to sign you in to Apple Music, which downloads Peel's player (about 110 MB) and opens Apple's sign-in window. You sign in once. Peel updates itself after that.
+The installer downloads the newest release for your system and checks it against its published checksum. Peel is one program with its runtime built in, so you install nothing else. It adds the `peel` command and an entry in your application menu, Applications folder or Start menu. At the end it offers to sign you in to Apple Music, which downloads Peel's player (about 110 MB) and opens Apple's sign-in window. You sign in once. Peel updates itself after that.
 
 Each night's build has the newest features and can break. To install it instead of the stable release:
 
@@ -43,7 +43,7 @@ Peel runs in any terminal with a [Nerd Font](https://www.nerdfonts.com). [Ghostt
 
 | System | Notes |
 | --- | --- |
-| Linux | Any glibc distribution, such as Fedora, Ubuntu, Debian, Arch or openSUSE. Alpine (musl) isn't supported. On NixOS, use nix-ld. Bun's installer needs `unzip`. |
+| Linux | Any glibc distribution, such as Fedora, Ubuntu, Debian, Arch or openSUSE. Alpine (musl) isn't supported. On NixOS, use nix-ld. x86-64 and ARM64. |
 | macOS | The first start may ask whether your terminal may find devices on the local network. Allow it, or devices won't appear. |
 | Windows | Works, but a fresh install on a Windows PC hasn't been tested much yet. Please report anything that goes wrong. |
 
@@ -64,14 +64,31 @@ To run Peel from a git checkout instead, see [docs/development.md](docs/developm
 
 ## Hi-Res Lossless on Linux
 
-Apple's web player streams AAC at 256 kbps, and Apple decrypts Hi-Res Lossless only inside its own apps. On Linux, Peel runs Apple Music's Android app in a slimmed-down Android on an invisible display, and its audio reaches your sound card unchanged.
+Apple's web player streams AAC at 256 kbps, and Apple decrypts Hi-Res Lossless only inside its own apps. On Linux, Peel runs the playback part of Apple Music's Android app without Android, through [Android Translation Layer](https://gitlab.com/android_translation_layer/android_translation_layer), and its audio reaches PipeWire unchanged.
 
-- Each song plays at its own rate, from 44.1 to 192 kHz. Measured bit-exact at a USB audio interface at 96 and 192 kHz.
+- Each song plays at its own rate, from 44.1 to 192 kHz. `bun scripts/check-hires.ts` checks at 44.1, 48, 96 and 192 kHz that every sample stays on the song's bit-depth grid, which resampling, dither or a volume change would break. PipeWire allows only 48 kHz by default, so setup adds `~/.config/pipewire/pipewire.conf.d/50-peel-hires.conf` with the other rates when they are missing. `peel --hires status` lists the allowed rates.
 - Once it's set up, Peel uses it by itself. Search, the queue, lyrics and devices work the same.
-- Android runs only while Peel is open. Peel starts it as it opens, which takes about 7 seconds, so it is usually ready by the first song. After that a new queue starts in about 50 ms.
-- Android and Apple Music update themselves at night when nothing plays, and go back to the last working version if an update fails its tests.
+- The player runs only while Peel is open. It starts in about 2 seconds, and the first song plays about 2 seconds later. While a song plays it holds about 570 MB.
+- No container, no root and no Android image. Peel downloads a 43 MB runtime and Apple Music's APK, and checks Apple's signature on the APK before it runs it.
 
-It needs an x86_64 PC and sudo once. [hires/README.md](hires/README.md) has the steps.
+```sh
+peel --hires setup    # download the runtime and Apple Music, then sign in once in a window
+peel --hires update   # install a newer Apple Music, and the runtime this Peel pins
+peel --hires status   # show what is installed
+```
+
+It needs an x86_64 Linux PC with PipeWire. [atl/README.md](atl/README.md) describes the runtime and its patches.
+
+Peel's earlier hi-res ran Android in Waydroid. To remove it, stop its timers and delete its command, then switch Waydroid back to its own images and delete what its installer put in with sudo:
+
+```sh
+systemctl --user disable --now peel-hires-watchdog.timer peel-hires-update.timer
+rm -f ~/.config/systemd/user/peel-hires-* ~/.local/bin/peel-hires
+sudo /usr/local/libexec/peel-hires/peel-hires-root activate stock &&
+  sudo rm -r /usr/local/libexec/peel-hires /var/lib/peel-hires /etc/sudoers.d/peel-hires
+```
+
+If `activate stock` fails because the helper's `prune` deleted Waydroid's own images, nothing is removed. Download them again with `sudo waydroid init -f -s VANILLA`, which also points Waydroid back at them, then run the `rm` line. Remove Waydroid itself only if nothing else uses it.
 
 ## Devices
 
@@ -117,7 +134,7 @@ The last entry in the sidebar.
 | Updates | Stable or Nightly, and a row that checks now and restarts into a new version. |
 | Hearts in Favourite Songs | Show the heart on every row there, or hide it. |
 | Text size | Ghostty's font size when Peel opens from its menu entry or app, on Linux and macOS. A menu entry installed before 0.1.1 needs `peel --install-launcher` once. |
-| Memory | On Linux, how much memory Peel uses, Android included. |
+| Memory | On Linux, how much memory Peel uses, the hi-res player included. |
 | Devices | Pair a device, or forget the paired ones. |
 
 ## Good to know

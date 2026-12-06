@@ -1,0 +1,670 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JR-4B3 <rabe.fynn@zohomail.eu>
+Date: Sat, 5 Dec 2026 13:41:08 +0100
+Subject: [PATCH 1/6] wolfssljni: resume TLS sessions on a copy, never free a
+ session in use
+
+WolfSSLAuthStore keeps one WolfSSLImplementSSLSession per host and port.
+Resuming pointed that shared object at the new connection's WOLFSSL. When
+Apple Music downloads several covers or HLS segments from one host at once,
+one thread read through the session while another connection was
+mid-handshake on it, and the process crashed with SIGSEGV in native wolfSSL
+(wolfSSL_SSL_CTX_remove_session on the HLS loader thread).
+
+- Resume on a copy of the cached entry, and serialize cache lookups and
+  inserts.
+- The cache owns a duplicate of the native WOLFSSL_SESSION
+  (wolfSSL_SESSION_dup) instead of the pointer of a live connection, and
+  frees it on invalidate() or finalize().
+- WolfSSLSession counts native calls in flight. freeSSL() on another thread
+  waits until the last read, write or connect returns.
+
+Apply in the art_standalone tree with `git apply`.
+---
+ .../native/com_wolfssl_WolfSSLSession.c       |  58 ++++++
+ .../native/com_wolfssl_WolfSSLSession.h       |   9 +
+ .../src/java/com/wolfssl/WolfSSLSession.java  | 197 +++++++++++++-----
+ .../provider/jsse/WolfSSLAuthStore.java       |   9 +-
+ .../jsse/WolfSSLImplementSSLSession.java      |  75 ++++++-
+ .../wolfssl/provider/jsse/WolfSSLSocket.java  |  61 +++---
+ 6 files changed, 324 insertions(+), 85 deletions(-)
+
+diff --git a/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c b/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c
+index d2841901..f1af180c 100644
+--- a/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c
++++ b/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c
+@@ -1210,6 +1210,64 @@ JNIEXPORT jlong JNICALL Java_com_wolfssl_WolfSSLSession_getSession
+     return (jlong)(uintptr_t)wolfSSL_get_session(ssl);
+ }
+ 
++JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_setSessionDup
++  (JNIEnv* jenv, jobject jcl, jlong sslPtr, jlong sessionPtr)
++{
++    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
++    WOLFSSL_SESSION* src = (WOLFSSL_SESSION*)(uintptr_t)sessionPtr;
++    WOLFSSL_SESSION* dup;
++    int ret;
++    (void)jcl;
++
++    if (jenv == NULL || ssl == NULL) {
++        return SSL_FAILURE;
++    }
++    if (src == NULL) {
++        return wolfSSL_set_session(ssl, NULL);
++    }
++
++    dup = wolfSSL_SESSION_dup(src);
++    if (dup == NULL) {
++        return SSL_FAILURE;
++    }
++
++    ret = wolfSSL_set_session(ssl, dup);
++    wolfSSL_SESSION_free(dup);
++    return ret;
++}
++
++JNIEXPORT jlong JNICALL Java_com_wolfssl_WolfSSLSession_getSessionDup
++  (JNIEnv* jenv, jobject jcl, jlong sslPtr)
++{
++    WOLFSSL* ssl = (WOLFSSL*)(uintptr_t)sslPtr;
++    WOLFSSL_SESSION* ses;
++    (void)jenv;
++    (void)jcl;
++
++    if (ssl == NULL) {
++        return 0;
++    }
++
++    ses = wolfSSL_get_session(ssl);
++    if (ses == NULL) {
++        return 0;
++    }
++
++    return (jlong)(uintptr_t)wolfSSL_SESSION_dup(ses);
++}
++
++JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_freeSession
++  (JNIEnv* jenv, jclass jcl, jlong sessionPtr)
++{
++    WOLFSSL_SESSION* ses = (WOLFSSL_SESSION*)(uintptr_t)sessionPtr;
++    (void)jenv;
++    (void)jcl;
++
++    if (ses != NULL) {
++        wolfSSL_SESSION_free(ses);
++    }
++}
++
+ JNIEXPORT jbyteArray JNICALL Java_com_wolfssl_WolfSSLSession_getSessionID
+   (JNIEnv* jenv, jobject jcl, jlong sessionPtr)
+ {
+diff --git a/external/wolfssljni/native/com_wolfssl_WolfSSLSession.h b/external/wolfssljni/native/com_wolfssl_WolfSSLSession.h
+index e6659cba..3d38c123 100644
+--- a/external/wolfssljni/native/com_wolfssl_WolfSSLSession.h
++++ b/external/wolfssljni/native/com_wolfssl_WolfSSLSession.h
+@@ -151,6 +151,15 @@ JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_setSession
+ JNIEXPORT jlong JNICALL Java_com_wolfssl_WolfSSLSession_getSession
+   (JNIEnv *, jobject, jlong);
+ 
++JNIEXPORT jint JNICALL Java_com_wolfssl_WolfSSLSession_setSessionDup
++  (JNIEnv *, jobject, jlong, jlong);
++
++JNIEXPORT jlong JNICALL Java_com_wolfssl_WolfSSLSession_getSessionDup
++  (JNIEnv *, jobject, jlong);
++
++JNIEXPORT void JNICALL Java_com_wolfssl_WolfSSLSession_freeSession
++  (JNIEnv *, jclass, jlong);
++
+ /*
+  * Class:     com_wolfssl_WolfSSLSession
+  * Method:    getSessionID
+diff --git a/external/wolfssljni/src/java/com/wolfssl/WolfSSLSession.java b/external/wolfssljni/src/java/com/wolfssl/WolfSSLSession.java
+index a0d38a71..cae6da6d 100644
+--- a/external/wolfssljni/src/java/com/wolfssl/WolfSSLSession.java
++++ b/external/wolfssljni/src/java/com/wolfssl/WolfSSLSession.java
+@@ -71,7 +71,13 @@ public class WolfSSLSession {
+     private boolean sessionTicketsEnabled = true;
+ 
+     /* is this context active, or has it been freed? */
+-    private boolean active = false;
++    private volatile boolean active = false;
++
++    /* Guards native WOLFSSL lifetime so freeSSL() never frees while read/write/connect is in flight. */
++    private final Object lifeLock = new Object();
++    private int inFlight = 0;
++    private boolean closing = false;
++    private boolean freePending = false;
+ 
+     /* return values from naitve socketSelect(), should match
+      * ones in native/com_wolfssl_WolfSSLSession.c */
+@@ -103,6 +109,42 @@ public class WolfSSLSession {
+         return sslPtr;
+     }
+ 
++    private long acquireNative(boolean allowClosing) throws IllegalStateException {
++        synchronized (lifeLock) {
++            if (!active || freePending || (!allowClosing && closing)) {
++                throw new IllegalStateException("Object has been freed");
++            }
++            inFlight++;
++            return sslPtr;
++        }
++    }
++
++    private void releaseNative() {
++        long ptrToFree = 0;
++        synchronized (lifeLock) {
++            inFlight--;
++            if (inFlight == 0 && freePending && active) {
++                active = false;
++                ptrToFree = sslPtr;
++                sslPtr = 0;
++            }
++        }
++        if (ptrToFree != 0) {
++            freeSSL(ptrToFree);
++        }
++    }
++
++    /**
++     * Marks this session as closing so no new I/O calls can enter native wolfSSL.
++     * Returns true if no native calls are currently in flight (safe to saveSession/shutdownSSL).
++     */
++    public boolean beginClose() {
++        synchronized (lifeLock) {
++            closing = true;
++            return active && !freePending && inFlight == 0;
++        }
++    }
++
+     /* used from JNI code */
+     WolfSSLContext getAssociatedContextPtr() {
+         return ctx;
+@@ -203,6 +245,9 @@ public class WolfSSLSession {
+     private native int getError(long ssl, int ret);
+     private native int setSession(long ssl, long session);
+     private native long getSession(long ssl);
++    private native int setSessionDup(long ssl, long session);
++    private native long getSessionDup(long ssl);
++    private static native void freeSession(long session);
+     private native byte[] getSessionID(long session);
+     private native int setTimeout(long ssl, long t);
+     private native long getTimeout(long ssl);
+@@ -526,10 +571,12 @@ public class WolfSSLSession {
+ 
+         int ret = 0;
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
+-
+-        ret = connect(getSessionPtr(), 0);
++        long ptr = acquireNative(false);
++        try {
++            ret = connect(ptr, 0);
++        } finally {
++            releaseNative();
++        }
+ 
+         if (ret == WolfSSL.WOLFJNI_TIMEOUT) {
+             throw new SocketTimeoutException(
+@@ -582,10 +629,12 @@ public class WolfSSLSession {
+ 
+         int ret;
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
+-
+-        ret = connect(getSessionPtr(), timeout);
++        long ptr = acquireNative(false);
++        try {
++            ret = connect(ptr, timeout);
++        } finally {
++            releaseNative();
++        }
+ 
+         if (ret == WOLFJNI_TIMEOUT) {
+             throw new SocketTimeoutException("Socket connect timeout");
+@@ -627,10 +676,12 @@ public class WolfSSLSession {
+      */
+     public int write(byte[] data, int length) throws IllegalStateException {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
+-
+-        return write(getSessionPtr(), data, length, 0);
++        long ptr = acquireNative(false);
++        try {
++            return write(ptr, data, length, 0);
++        } finally {
++            releaseNative();
++        }
+     }
+ 
+     /**
+@@ -672,10 +723,12 @@ public class WolfSSLSession {
+ 
+         int ret;
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
+-
+-        ret = write(getSessionPtr(), data, length, timeout);
++        long ptr = acquireNative(false);
++        try {
++            ret = write(ptr, data, length, timeout);
++        } finally {
++            releaseNative();
++        }
+ 
+         if (ret == WOLFJNI_TIMEOUT) {
+             throw new SocketTimeoutException("Socket write timeout");
+@@ -720,10 +773,12 @@ public class WolfSSLSession {
+      */
+     public int read(byte[] data, int sz) throws IllegalStateException {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
+-
+-        return read(getSessionPtr(), data, sz, 0);
++        long ptr = acquireNative(false);
++        try {
++            return read(ptr, data, sz, 0);
++        } finally {
++            releaseNative();
++        }
+     }
+ 
+     /**
+@@ -767,10 +822,12 @@ public class WolfSSLSession {
+ 
+         int ret;
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
+-
+-        ret = read(getSessionPtr(), data, sz, timeout);
++        long ptr = acquireNative(false);
++        try {
++            ret = read(ptr, data, sz, timeout);
++        } finally {
++            releaseNative();
++        }
+ 
+         if (ret == WOLFJNI_TIMEOUT) {
+             throw new SocketTimeoutException("Socket read timeout");
+@@ -807,10 +864,12 @@ public class WolfSSLSession {
+      */
+     public int accept() throws IllegalStateException {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
+-
+-        return accept(getSessionPtr());
++        long ptr = acquireNative(false);
++        try {
++            return accept(ptr);
++        } finally {
++            releaseNative();
++        }
+     }
+ 
+     /**
+@@ -821,17 +880,25 @@ public class WolfSSLSession {
+      * @see    WolfSSLContext#newContext(long)
+      * @see    WolfSSLContext#free()
+      */
+-    public synchronized void freeSSL()
++    public void freeSSL()
+         throws IllegalStateException, WolfSSLJNIException {
+ 
+-        if (this.active == false)
+-            return;
+-
+-        /* free native resources */
+-        freeSSL(getSessionPtr());
+-
+-        /* free Java resources */
+-        this.active = false;
++        long ptrToFree = 0;
++        synchronized (lifeLock) {
++            closing = true;
++            freePending = true;
++            if (!active) {
++                return;
++            }
++            if (inFlight == 0) {
++                active = false;
++                ptrToFree = sslPtr;
++                sslPtr = 0;
++            }
++        }
++        if (ptrToFree != 0) {
++            freeSSL(ptrToFree);
++        }
+     }
+ 
+     /**
+@@ -865,10 +932,12 @@ public class WolfSSLSession {
+      */
+     public int shutdownSSL() throws IllegalStateException {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
+-
+-        return shutdownSSL(getSessionPtr(), 0);
++        long ptr = acquireNative(true);
++        try {
++            return shutdownSSL(ptr, 0);
++        } finally {
++            releaseNative();
++        }
+     }
+ 
+     /**
+@@ -907,10 +976,12 @@ public class WolfSSLSession {
+ 
+         int ret;
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
+-
+-        ret = shutdownSSL(getSessionPtr(), timeout);
++        long ptr = acquireNative(true);
++        try {
++            ret = shutdownSSL(ptr, timeout);
++        } finally {
++            releaseNative();
++        }
+ 
+         if (ret == WOLFJNI_TIMEOUT) {
+             throw new SocketTimeoutException("Socket read timeout");
+@@ -939,10 +1010,12 @@ public class WolfSSLSession {
+      */
+     public int getError(int ret) throws IllegalStateException {
+ 
+-        if (this.active == false)
+-            throw new IllegalStateException("Object has been freed");
+-
+-        return getError(getSessionPtr(), ret);
++        long ptr = acquireNative(false);
++        try {
++            return getError(ptr, ret);
++        } finally {
++            releaseNative();
++        }
+     }
+ 
+     /**
+@@ -1003,6 +1076,30 @@ public class WolfSSLSession {
+         return getSession(getSessionPtr());
+     }
+ 
++    public int setSessionDup(long session) throws IllegalStateException {
++
++        if (this.active == false)
++            throw new IllegalStateException("Object has been freed");
++
++        return setSessionDup(getSessionPtr(), session);
++    }
++
++    public long getSessionDup() throws IllegalStateException {
++
++        long ptr = acquireNative(true);
++        try {
++            return getSessionDup(ptr);
++        } finally {
++            releaseNative();
++        }
++    }
++
++    public static void freeNativeSession(long session) {
++        if (session != 0) {
++            freeSession(session);
++        }
++    }
++
+     /**
+      * Returns the session ID.
+      *
+diff --git a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java
+index 57538b8c..554cd80e 100644
+--- a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java
++++ b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLAuthStore.java
+@@ -281,7 +281,7 @@ public class WolfSSLAuthStore {
+      * @param clientMode if is client side then true
+      * @return a new or reused SSLSession on success, null on failure
+      */
+-    protected WolfSSLImplementSSLSession getSession(WolfSSLSession ssl,
++    protected synchronized WolfSSLImplementSSLSession getSession(WolfSSLSession ssl,
+         int port, String host, boolean clientMode) {
+ 
+         WolfSSLImplementSSLSession ses;
+@@ -315,7 +315,10 @@ public class WolfSSLAuthStore {
+         else {
+             WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+                     "session found in cache, trying to resume");
+-            ses.resume(ssl);
++            /* resume on a copy, other connections may still use the entry */
++            WolfSSLImplementSSLSession cached = ses;
++            ses = new WolfSSLImplementSSLSession(cached);
++            ses.resumeFrom(cached, ssl);
+         }
+         return ses;
+     }
+@@ -340,7 +343,7 @@ public class WolfSSLAuthStore {
+      * @param session the session to add to stored session map
+      * @return SSL_SUCCESS on success
+      */
+-    protected int addSession(WolfSSLImplementSSLSession session) {
++    protected synchronized int addSession(WolfSSLImplementSSLSession session) {
+         String toHash;
+         int    hashCode = 0;
+ 
+diff --git a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java
+index 08cd9b40..f626041a 100644
+--- a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java
++++ b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLImplementSSLSession.java
+@@ -125,6 +125,34 @@ public class WolfSSLImplementSSLSession implements SSLSession {
+         accessed = new Date();
+     }
+ 
++    /**
++     * Copy a cached session for a new connection.
++     *
++     * The cache keeps one session object per host and port. Resuming used to
++     * point that shared object at the new connection's WOLFSSL, so a thread
++     * still reading its own session (peer certificates, cipher suite) read the
++     * other connection's WOLFSSL while that one was mid-handshake, and both
++     * threads wrote the same peer certificate.
++     *
++     * @param orig cached session to copy
++     */
++    protected WolfSSLImplementSSLSession(WolfSSLImplementSSLSession orig) {
++        synchronized (orig) {
++            this.port = orig.port;
++            this.host = orig.host;
++            this.authStore = orig.authStore;
++            this.ctx = orig.ctx;
++            this.valid = orig.valid;
++            this.side = orig.side;
++            this.fromTable = orig.fromTable;
++            this.creation = orig.creation;
++            if (orig.pseudoSessionID != null)
++                this.pseudoSessionID = orig.pseudoSessionID.clone();
++        }
++        this.binding = new HashMap<String, Object>();
++        this.accessed = new Date();
++    }
++
+     /**
+      * Get session ID for this session
+      *
+@@ -190,8 +218,12 @@ public class WolfSSLImplementSSLSession implements SSLSession {
+     /**
+      * Invalidate this session
+      */
+-    public void invalidate() {
++    public synchronized void invalidate() {
+         this.valid = false;
++        if (this.sesPtr != 0) {
++            WolfSSLSession.freeNativeSession(this.sesPtr);
++            this.sesPtr = 0;
++        }
+     }
+ 
+     /**
+@@ -532,16 +564,51 @@ public class WolfSSLImplementSSLSession implements SSLSession {
+      */
+     protected synchronized void resume(WolfSSLSession in) {
+         ssl = in;
+-        ssl.setSession(this.sesPtr);
++        if (this.sesPtr != 0) {
++            ssl.setSessionDup(this.sesPtr);
++        }
+     }
+ 
++    protected void resumeFrom(WolfSSLImplementSSLSession cached, WolfSSLSession in) {
++        synchronized (cached) {
++            synchronized (this) {
++                this.ssl = in;
++                if (cached.sesPtr != 0) {
++                    in.setSessionDup(cached.sesPtr);
++                }
++            }
++        }
++    }
+ 
+     /**
+-     * Should be called on shutdown to save the session pointer
++     * Should be called on shutdown to save an owned copy of the session pointer
+      */
+     protected synchronized void setResume() {
+         if (ssl != null) {
+-            this.sesPtr = ssl.getSession();
++            long next = 0;
++            try {
++                next = ssl.getSessionDup();
++            } catch (IllegalStateException e) {
++                next = 0;
++            }
++            if (this.sesPtr != 0) {
++                WolfSSLSession.freeNativeSession(this.sesPtr);
++            }
++            this.sesPtr = next;
++        }
++    }
++
++    @Override
++    protected void finalize() throws Throwable {
++        try {
++            synchronized (this) {
++                if (this.sesPtr != 0) {
++                    WolfSSLSession.freeNativeSession(this.sesPtr);
++                    this.sesPtr = 0;
++                }
++            }
++        } finally {
++            super.finalize();
+         }
+     }
+ 
+diff --git a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLSocket.java b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLSocket.java
+index 8b4671e5..cf59ed4f 100644
+--- a/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLSocket.java
++++ b/external/wolfssljni/src/java/com/wolfssl/provider/jsse/WolfSSLSocket.java
+@@ -1470,6 +1470,7 @@ public class WolfSSLSocket extends SSLSocket {
+             if (beforeObjectInit == false) {
+                 /* Check if underlying Socket is still open before closing,
+                  * in case application calls SSLSocket.close() multiple times */
++                WolfSSLSession sslToClose = null;
+                 synchronized (handshakeLock) {
+                     if (this.connectionClosed == true ||
+                         (this.socket != null && this.socket.isClosed()) ||
+@@ -1478,9 +1479,14 @@ public class WolfSSLSocket extends SSLSocket {
+                             "Socket already closed, skipping TLS shutdown");
+                         return;
+                     }
++                    this.connectionClosed = true;
++                    sslToClose = this.ssl;
++                    this.ssl = null;
+                 }
+ 
+-                if (ssl != null) {
++                boolean canShutdownGracefully = (sslToClose != null) && sslToClose.beginClose();
++
++                if (canShutdownGracefully) {
+                     WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+                             "shutting down SSL/TLS connection");
+ 
+@@ -1493,9 +1499,9 @@ public class WolfSSLSocket extends SSLSocket {
+                                          "thread got ioLock (shutdown)");
+ 
+                         if (this.socket != null) {
+-                            ret = ssl.shutdownSSL(this.socket.getSoTimeout());
++                            ret = sslToClose.shutdownSSL(this.socket.getSoTimeout());
+                         } else {
+-                            ret = ssl.shutdownSSL(super.getSoTimeout());
++                            ret = sslToClose.shutdownSSL(super.getSoTimeout());
+                         }
+                         WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+                                 "ssl.shutdownSSL() ret = " + ret);
+@@ -1504,35 +1510,34 @@ public class WolfSSLSocket extends SSLSocket {
+                                          "thread exiting ioLock (shutdown)");
+                     }
+ 
+-                    synchronized (handshakeLock) {
+-                        this.connectionClosed = true;
+-
+-                        /* Connection is closed, free native WOLFSSL session
+-                         * to release native memory earlier than garbage
+-                         * collector might with finalize(). */
+-                        this.ssl.freeSSL();
+-                        this.ssl = null;
+-                    }
++                    sslToClose.freeSSL();
+                 }
+-            }
+ 
+-            if (this.autoClose) {
+-                if (this.socket != null) {
+-                    this.socket.close();
+-                    WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+-                            "socket (external) closed: " + this.socket);
++                if (this.autoClose) {
++                    if (this.socket != null) {
++                        this.socket.close();
++                        WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
++                                "socket (external) closed: " + this.socket);
++                    } else {
++                        super.close();
++                        WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
++                                "socket (super) closed: " + super.toString());
++                    }
+                 } else {
+-                    super.close();
+-                    WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+-                            "socket (super) closed: " + super.toString());
++                    if (this.socket != null) {
++                        WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
++                                "socket (external) not closed, autoClose set to false");
++                    } else {
++                        WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
++                                "socket (super) not closed, autoClose set to false");
++                    }
+                 }
+-            } else {
+-                if (this.socket != null) {
+-                    WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+-                            "socket (external) not closed, autoClose set to false");
+-                } else {
+-                    WolfSSLDebug.log(getClass(), WolfSSLDebug.INFO,
+-                            "socket (super) not closed, autoClose set to false");
++
++                if (sslToClose != null && !canShutdownGracefully) {
++                    /* An I/O thread was inside wolfSSL_read/write; closing the underlying
++                     * socket above wakes it up, and freeSSL() defers wolfSSL_free until
++                     * that thread exits native code. */
++                    sslToClose.freeSSL();
+                 }
+             }
+ 
