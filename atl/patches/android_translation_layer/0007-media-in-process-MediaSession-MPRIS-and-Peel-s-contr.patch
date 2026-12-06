@@ -42,14 +42,14 @@ Subject: [PATCH 7/7] media: in-process MediaSession, MPRIS and Peel's control
  .../android/media/RemoteControlClient.java    |   7 +
  .../android/media/browse/MediaBrowser.java    | 291 +++++++++++++
  .../media/session/MediaController.java        | 257 ++++++++++-
- .../android/media/session/MediaSession.java   | 400 +++++++++++++++---
- .../android/media/session/PeelControl.java    | 258 +++++++++++
+ .../android/media/session/MediaSession.java   | 401 +++++++++++++++---
+ .../android/media/session/PeelControl.java    | 260 ++++++++++++
  .../android/media/session/PeelPlayback.java   |  32 ++
  .../android/media/session/PlaybackState.java  | 293 +++++++++++--
  .../service/media/MediaBrowserService.java    | 100 ++++-
  src/api-impl/meson.build                      |   3 +
  src/main-executable/main.c                    |   3 +-
- 16 files changed, 2331 insertions(+), 149 deletions(-)
+ 16 files changed, 2334 insertions(+), 149 deletions(-)
  create mode 100644 src/api-impl/android/media/PlaybackParams.java
  create mode 100644 src/api-impl/android/media/RemoteControlClient.java
  create mode 100644 src/api-impl/android/media/browse/MediaBrowser.java
@@ -1659,7 +1659,7 @@ index 457462d6..46be0a69 100644
  	}
  }
 diff --git a/src/api-impl/android/media/session/MediaSession.java b/src/api-impl/android/media/session/MediaSession.java
-index d1ad72e2..f483697b 100644
+index d1ad72e2..5c9024c0 100644
 --- a/src/api-impl/android/media/session/MediaSession.java
 +++ b/src/api-impl/android/media/session/MediaSession.java
 @@ -12,16 +12,93 @@ import android.media.MediaMetadata;
@@ -1758,7 +1758,7 @@ index d1ad72e2..f483697b 100644
  		long id;
  		MediaDescription description;
  
-@@ -29,114 +106,339 @@ public class MediaSession {
+@@ -29,114 +106,340 @@ public class MediaSession {
  			this.description = description;
  			this.id = id;
  		}
@@ -1903,12 +1903,13 @@ index d1ad72e2..f483697b 100644
 +	}
 +
 +	public void setPlaybackState(final PlaybackState state) {
-+		playbackState = state;
-+		// When the playing entry changed, for PeelControl's songRate.
++		// When the playing entry changed, for PeelControl's songRate. Set before the state, so a
++		// reader that sees the new entry also sees when it started.
 +		if (state != null && state.getActiveQueueItemId() != activeItem) {
-+			activeItem = state.getActiveQueueItemId();
 +			activeSince = android.os.SystemClock.elapsedRealtime();
++			activeItem = state.getActiveQueueItemId();
 +		}
++		playbackState = state;
 +		updateMpris();
 +		notifyControllers(new ControllerCall() {
 +			@Override
@@ -2147,10 +2148,10 @@ index d1ad72e2..f483697b 100644
  }
 diff --git a/src/api-impl/android/media/session/PeelControl.java b/src/api-impl/android/media/session/PeelControl.java
 new file mode 100644
-index 00000000..9fe1768b
+index 00000000..0a8110c6
 --- /dev/null
 +++ b/src/api-impl/android/media/session/PeelControl.java
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,260 @@
 +package android.media.session;
 +
 +import android.media.AudioTrack;
@@ -2385,12 +2386,14 @@ index 00000000..9fe1768b
 +			json.append(json.length() > 1 ? "," : "").append("\"duration\":").append(meta.getLong(MediaMetadata.METADATA_KEY_DURATION));
 +		}
 +		// The newest open track plays the song at its own rate. It belongs to the playing entry
-+		// when it opened around or after that entry started, or when no new track opened for a
-+		// while, as when the next song has the same format and plays on the same track.
++		// when it opened around or after that entry started, or when the entry has played a while
++		// without a new track, as when the next song has the same format and plays on the same
++		// track. An entry that still buffers may yet open a track at another rate.
 +		if (state != null) {
 +			long item = state.getActiveQueueItemId(), since = MediaSession.current != null ? MediaSession.current.activeSince : 0;
 +			int rate = AudioTrack.openRate;
-+			if (rate > 0 && (AudioTrack.openedAt >= since - 500 || SystemClock.elapsedRealtime() - since > 2500))
++			boolean playedOn = state.getState() == PlaybackState.STATE_PLAYING && SystemClock.elapsedRealtime() - since > 2500;
++			if (rate > 0 && (AudioTrack.openedAt >= since - 500 || playedOn))
 +				json.append(json.length() > 1 ? "," : "").append("\"songRate\":").append(rate).append(",\"rateItem\":").append(item);
 +		}
 +		return json.append("}").toString();

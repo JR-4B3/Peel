@@ -21,7 +21,7 @@ NAME=peel-hires-runtime-x86_64
 
 echo https://dl-cdn.alpinelinux.org/alpine/edge/testing >> /etc/apk/repositories
 apk add --no-cache \
-	android-translation-layer weston weston-backend-headless weston-shell-kiosk pipewire-alsa java-cacerts font-dejavu \
+	android-translation-layer weston weston-backend-headless weston-shell-kiosk pipewire-alsa java-cacerts \
 	build-base git meson samurai python3 zip zstd tar bash binutils patch maven \
 	openjdk8-jdk openjdk17-jdk \
 	bsd-compat-headers elfutils-dev expat-dev icu-dev libandroidfw-dev libbsd-dev libcap-dev libpng-dev libselinux-dev \

@@ -3,6 +3,8 @@
 /tests export-ignore
 /docs export-ignore
 /mobile export-ignore
+# The hi-res runtime's build and patches; Peel downloads the built runtime.
+/atl export-ignore
 .gitattributes export-ignore
 /install.sh export-ignore
 /install.ps1 export-ignore

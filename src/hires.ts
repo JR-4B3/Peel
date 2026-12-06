@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { AppleMusic } from "./apple";
-import { atlController, atlReady, atlStop } from "./atl";
+import { atlController, atlReady, atlRunning, atlStop } from "./atl";
 import { compareBuilds, hiresBuild, type HostBuild } from "./build";
 import { cacheDir, configDir, readAppleSignIn, systemDir } from "./config";
 import { Engine, ownerRole, systemdSession } from "./engine";
@@ -128,12 +128,17 @@ export async function ensureHires(engine: Engine, status: (text: string) => void
       // When another Peel started a host meanwhile, this returns once that host answers.
       await (start.launch ?? launchHost)();
     }
-    const until = Date.now() + 3 * 60 * 1000;
+    // A host that reports progress, such as a runtime download after an update, gets another
+    // three minutes from each new report, up to twelve in all (the download gives up after ten).
+    const limit = Date.now() + 12 * 60 * 1000;
+    let until = Date.now() + 3 * 60 * 1000, said: string | undefined;
     // The host that answers may be one that another Peel started from older code, while this
     // Peel restarted or started the host. It is restarted as well.
     const older = () => !!current && outdated(current, mine, remote, running);
     while (!current?.ready && !older() && Date.now() < until) {
-      if (current?.playback?.error) status(current.playback.error);
+      const report = current?.playback?.error;
+      if (report && report !== said) { said = report; until = Math.min(limit, Date.now() + 3 * 60 * 1000); }
+      if (report) status(report);
       await sleep(250, undefined, { signal });
       current = live(await state());
     }
@@ -313,7 +318,12 @@ class Controller {
       const [output, failure, code] = await Promise.all([new Response(run.stdout).text(), new Response(run.stderr).text(), run.exited]);
       if (code !== 0) throw new Error(failure.trim().split("\n").pop() || "The hi-res player did not start.");
       access = JSON.parse(output.trim().split("\n").pop()!);
-    } else access = await atlController();
+    } else {
+      // A start that downloads a new runtime says so, and Peel's interface shows it until Apple Music is ready.
+      let said: string | undefined;
+      try { access = await atlController(text => { this.error = said = text; }); }
+      finally { if (said !== undefined && this.error === said) this.error = undefined; }
+    }
     // Each start of Apple Music has a new key.
     if (access.key !== this.access?.key) this.started = true;
     this.access = access;
@@ -361,11 +371,13 @@ class Controller {
       try { for (const first of this.onStart?.() ?? []) await this.exchange(first, true); }
       catch (error) { this.started = true; throw error; }
     }
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const answer = await new Promise<string>((resolve, reject) => {
       this.waiting.push(resolve);
       this.socket!.write(`${this.access!.key} ${command}\n`);
-      setTimeout(() => reject(safe ? new Error("Apple Music did not answer.") : uncertain()), 10000).unref();
-    }).catch(error => { this.socket?.end(); this.drop(); throw error; });
+      timer = setTimeout(() => reject(safe ? new Error("Apple Music did not answer.") : uncertain()), 10000);
+      timer.unref();
+    }).catch(error => { this.socket?.end(); this.drop(); throw error; }).finally(() => clearTimeout(timer));
     const value = JSON.parse(answer);
     if (value?.error === "closed" && !safe) throw uncertain();
     if (value?.error === "closed" && retry) return this.exchange(command, false);
@@ -1571,8 +1583,10 @@ export async function runHiresHost() {
   // quit while Peels still use it starts a newer host right after, which starts Apple Music again.
   // Before Apple Music is ready, a stop must not wait behind its start, which can take minutes.
   const stopStarting = async () => { if (hiresCommand()) await stopPlayer(); else await atlStop(); };
+  // The same once ready, when Apple Music crashed and its restart still runs: a pause would wait for it.
+  const notRunning = () => !ready || (!hiresCommand() && !atlRunning());
   const quit = async () => {
-    if (!ready) { await stopStarting(); process.exit(0); }
+    if (notRunning()) { await stopStarting(); process.exit(0); }
     await control.request("pause").catch(() => {});
     await stopPlayer();
     process.exit(0);
@@ -1585,7 +1599,7 @@ export async function runHiresHost() {
     if (owners.size || leaving) return;
     leaving = true;
     try {
-      if (!ready) { await stopStarting(); process.exit(0); }
+      if (notRunning()) { await stopStarting(); process.exit(0); }
       await control.request("pause").catch(() => {});
       if (owners.size) return;
       await stopPlayer();

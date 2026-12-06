@@ -50,6 +50,9 @@ export function signedIn() {
 }
 // The runtime and Apple Music's native libraries are built for x86_64.
 export const atlSupported = () => process.platform === "linux" && process.arch === "x64";
+function requireSupported() {
+  if (!atlSupported()) throw new Error("Hi-res playback runs on Linux on x86_64 computers.");
+}
 export const atlReady = () => atlSupported() && runtimeInstalled() && appleInstalled() && signedIn();
 
 // ---- Settings Apple Music must have for bit-perfect hi-res ------------------------------------
@@ -124,9 +127,10 @@ async function ask(access: Access, command: string, timeout = 2000): Promise<any
 
 // Returns the address of a running player, starting Weston and ATL when none runs. The first
 // start after an update compiles the app, which takes up to a minute; later starts take a second.
-export function atlController(): Promise<Access> {
-  if (running && alive(running.atl) && alive(running.weston)) return Promise.resolve(running.access);
-  return starting ??= start().finally(() => { starting = undefined; });
+// say hears what a long start does, such as downloading a new runtime after a Peel update.
+export function atlController(say: (text: string) => void = () => {}): Promise<Access> {
+  if (atlRunning()) return Promise.resolve(running!.access);
+  return starting ??= start(say).finally(() => { starting = undefined; });
 }
 
 // Every Weston and ATL this process started that still runs, also while they start.
@@ -148,6 +152,8 @@ function playerPids(): number[] {
 function killLeftovers() {
   for (const pid of playerPids()) signal(pid, "SIGKILL");
 }
+// Whether this process's player runs and answers, as opposed to starting or stopped.
+export const atlRunning = () => !!running && alive(running.atl) && alive(running.weston);
 // A player that another process, the host of an open Peel, started.
 export const playerElsewhere = () => !running && playerPids().length > 0;
 function refuseWhilePlaying() {
@@ -159,11 +165,13 @@ function descendants(pid: number): number[] {
   let tasks: string[] = [];
   try { tasks = readdirSync(`/proc/${pid}/task`); } catch { return []; }
   return tasks.flatMap(task => {
-    try { return readFileSync(`/proc/${pid}/task/${task}/children`, "utf8").split(" ").filter(Boolean).map(Number); } catch { return []; }
+    // Only positive IDs: process.kill(0) would signal this process's own group.
+    try { return readFileSync(`/proc/${pid}/task/${task}/children`, "utf8").trim().split(/\s+/).map(Number).filter(child => Number.isInteger(child) && child > 0); } catch { return []; }
   }).flatMap(child => [child, ...descendants(child)]);
 }
 function signal(proc: ChildProcess | number, name: NodeJS.Signals) {
-  const pid = typeof proc === "number" ? proc : proc.pid!;
+  const pid = typeof proc === "number" ? proc : proc.pid;
+  if (!pid || pid <= 0) return;
   for (const each of [...descendants(pid), pid]) { try { process.kill(each, name); } catch {} }
 }
 // Weston's sockets, which a killed Weston leaves behind.
@@ -190,7 +198,7 @@ function child(kind: "weston" | "atl", command: string, args: string[], options:
   return proc;
 }
 
-async function start(): Promise<Access> {
+async function start(say: (text: string) => void): Promise<Access> {
   await atlStop();
   const stop = stops;
   const interrupted = () => { if (stops !== stop) throw new Error("The hi-res player was stopped while it started."); };
@@ -199,7 +207,7 @@ async function start(): Promise<Access> {
   const dirs = atlDirs(), files = apks();
   if (!runtimeInstalled()) throw new Error("The hi-res runtime is not installed. Run: peel --hires setup");
   // A Peel update can bring a new runtime.
-  if (RUNTIME.sha256 && !runtimeCurrent()) await installRuntime(() => {}, true);
+  if (RUNTIME.sha256 && !runtimeCurrent()) await installRuntime(say, true);
   interrupted();
   if (!files) throw new Error("Apple Music is not installed for hi-res. Run: peel --hires setup");
   if (!signedIn()) throw new Error("Apple Music is not signed in. Run: peel --hires signin");
@@ -283,6 +291,7 @@ async function untar(tar: Uint8Array, dest: string) {
   for (let at = 0; at + 512 <= data.length;) {
     if (data.subarray(at, at + 512).every(byte => byte === 0)) break;
     const size = parseInt(text(at + 124, 12).trim() || "0", 8), mode = parseInt(text(at + 100, 8).trim() || "644", 8), type = text(at + 156, 1) || "0";
+    if (!Number.isInteger(size) || size < 0 || at + 512 + size > data.length) throw new Error("The hi-res runtime archive is damaged.");
     const prefix = text(at + 345, 155), body = data.subarray(at + 512, at + 512 + size);
     let name = longName ?? (prefix ? `${prefix}/${text(at, 100)}` : text(at, 100));
     longName = undefined;
@@ -303,6 +312,7 @@ async function untar(tar: Uint8Array, dest: string) {
 // Downloads the pinned runtime when the installed one is missing or another, checks its SHA-256
 // and swaps it in. A host starting the player calls it too, so a Peel update brings its runtime.
 export async function installRuntime(say: (text: string) => void = console.log, fromHost = false) {
+  requireSupported();
   if (runtimeCurrent()) return false;
   // The host replaces it only while its own player is stopped; anyone else waits for Peel to close.
   if (!fromHost) refuseWhilePlaying();
@@ -310,20 +320,29 @@ export async function installRuntime(say: (text: string) => void = console.log, 
   const dirs = atlDirs(), url = process.env.PEEL_ATL_RUNTIME_URL || `https://github.com/${process.env.PEEL_REPOSITORY ?? "JR-4B3/Peel"}/releases/download/${RUNTIME.tag}/${RUNTIME_NAME}.tar.zst`;
   say("Downloading the hi-res runtime (about 40 MB)...");
   const response = await fetch(url, { signal: AbortSignal.timeout(600_000) });
-  if (!response.ok) throw new Error(`Downloading the hi-res runtime failed: HTTP ${response.status}`);
-  const archive = new Uint8Array(await response.arrayBuffer());
-  const sum = new Bun.CryptoHasher("sha256").update(archive).digest("hex");
+  if (!response.ok || !response.body) throw new Error(`Downloading the hi-res runtime failed: HTTP ${response.status}`);
+  // Read in chunks, so a slow download reports how far it got.
+  const total = Number(response.headers.get("content-length")) || 0, chunks: Uint8Array[] = [], hasher = new Bun.CryptoHasher("sha256");
+  let received = 0, shown = 0;
+  for await (const chunk of response.body) {
+    chunks.push(chunk); hasher.update(chunk); received += chunk.length;
+    const percent = total ? Math.floor(received * 10 / total) * 10 : 0;
+    if (percent > shown && percent < 100) { shown = percent; say(`Downloading the hi-res runtime: ${percent}%`); }
+  }
+  const sum = hasher.digest("hex");
   if (sum !== runtimeSha()) throw new Error("The downloaded hi-res runtime does not match its pinned SHA-256.");
-  const fresh = `${dirs.runtime}.new`, old = `${dirs.runtime}.old`;
-  await rm(fresh, { recursive: true, force: true });
-  await mkdir(fresh, { recursive: true, mode: 0o700 });
-  await untar(Bun.zstdDecompressSync(archive), fresh);
-  if (!existsSync(join(fresh, "bin", "android-translation-layer"))) throw new Error("The downloaded hi-res runtime is incomplete.");
-  await writeFile(join(fresh, ".peel-runtime"), sum);
-  await rm(old, { recursive: true, force: true });
-  if (existsSync(dirs.runtime)) await rename(dirs.runtime, old);
-  await rename(fresh, dirs.runtime);
-  await rm(old, { recursive: true, force: true });
+  // Each process unpacks into folders of its own, so two at once do not mix their files.
+  const fresh = `${dirs.runtime}.${process.pid}.new`, old = `${dirs.runtime}.${process.pid}.old`;
+  try {
+    await rm(fresh, { recursive: true, force: true });
+    await mkdir(fresh, { recursive: true, mode: 0o700 });
+    const archive = Buffer.concat(chunks); chunks.length = 0;
+    await untar(Bun.zstdDecompressSync(archive), fresh);
+    if (!existsSync(join(fresh, "bin", "android-translation-layer"))) throw new Error("The downloaded hi-res runtime is incomplete.");
+    await writeFile(join(fresh, ".peel-runtime"), sum);
+    if (existsSync(dirs.runtime)) await rename(dirs.runtime, old);
+    try { await rename(fresh, dirs.runtime); } catch (error) { if (existsSync(old)) await rename(old, dirs.runtime); throw error; }
+  } finally { await Promise.all([fresh, old].map(dir => rm(dir, { recursive: true, force: true }))); }
   say("Hi-res runtime installed.");
   return true;
 }
@@ -366,6 +385,8 @@ async function unzip(file: string, dest: string, take: (name: string) => boolean
   const names: string[] = [];
   for (const { name, method, size, length, local } of entries) {
     if (!take(name) || name.includes("/") || name.startsWith(".")) continue;
+    // An APK is far below 512 MB; a larger size claimed before the signature check is damage.
+    if (names.includes(name) || length > 512 << 20) throw damaged();
     if (local + 30 > zip.length || zip.readUInt32LE(local) !== 0x04034b50) throw damaged();
     const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28), data = zip.subarray(start, start + size);
     if (data.length !== size) throw damaged();
@@ -383,6 +404,7 @@ async function unzip(file: string, dest: string, take: (name: string) => boolean
 // Downloads the newest Apple Music, checks Apple's signature on every APK and swaps it in. Peel's
 // host starts the new version the next time it starts the player.
 export async function updateApple(say: (text: string) => void = console.log, force = false) {
+  requireSupported();
   const dirs = atlDirs(), bin = await apkeep(say);
   // apkeep has no timeouts of its own, and a stalled download would hang the update.
   const list = Bun.spawnSync([bin, "-l", "-a", APPLE, "-d", "apk-pure", "-o", "arch=x86_64"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
@@ -443,7 +465,7 @@ export async function signIn(say: (text: string) => void = console.log) {
     { cwd: dirs.apk, env, stdio: ["ignore", out, out] });
   closeSync(out);
   const stop = () => { signal(app, "SIGKILL"); process.exit(130); };
-  process.once("SIGINT", stop).once("SIGTERM", stop);
+  process.once("SIGINT", stop).once("SIGTERM", stop).once("SIGHUP", stop);
   try {
     for (const until = Date.now() + 15 * 60000; ; await sleep(2000)) {
       if (!again && signedIn()) { await sleep(3000); say("Signed in."); return; }
@@ -453,11 +475,11 @@ export async function signIn(say: (text: string) => void = console.log) {
       }
       if (!again && Date.now() > until) throw new Error("Not signed in after 15 minutes.");
     }
-  } finally { process.off("SIGINT", stop).off("SIGTERM", stop); signal(app, "SIGKILL"); }
+  } finally { process.off("SIGINT", stop).off("SIGTERM", stop).off("SIGHUP", stop); signal(app, "SIGKILL"); }
 }
 
 export async function atlSetup(say: (text: string) => void = console.log) {
-  if (!atlSupported()) throw new Error("Hi-res playback runs on Linux on x86_64 computers.");
+  requireSupported();
   await installRuntime(say);
   await updateApple(say);
   if (!signedIn()) await signIn(say);

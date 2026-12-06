@@ -1,10 +1,10 @@
 // The parts of the hi-res player (src/atl.ts) that need no runtime: Apple Music's settings, the
 // sign-in check, and the guard against a second player beside a running one.
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applySettings, atlController, atlDirs, atlStatus, installRuntime, atlReady, playerElsewhere, signedIn } from "../src/atl";
+import { applySettings, atlController, atlDirs, atlStatus, atlSupported, installRuntime, atlReady, playerElsewhere, signedIn } from "../src/atl";
 
 const home = mkdtempSync(join(tmpdir(), "peel-atl-"));
 // Bun runs every test file in one process, so the folders go back afterwards.
@@ -79,7 +79,7 @@ test("starting the player without a runtime says how to set it up", async () => 
   await expect(atlController()).rejects.toThrow("peel --hires setup");
 });
 
-test.skipIf(!Bun.which("tar"))("the runtime downloads, must match its SHA-256, and unpacks with long paths and executable commands", async () => {
+test.skipIf(!Bun.which("tar") || !atlSupported())("the runtime downloads, must match its SHA-256, and unpacks with long paths and executable commands", async () => {
   // An archive laid out as atl/tools/build-runtime.sh packs it, made with GNU tar.
   const source = join(home, "source", "peel-hires-runtime-x86_64"), deep = join(source, "usr", "lib", "java", "dex", "android_translation_layer", "natives", "a-rather-long-folder-name");
   mkdirSync(join(source, "bin"), { recursive: true }); mkdirSync(deep, { recursive: true });
@@ -97,7 +97,12 @@ test.skipIf(!Bun.which("tar"))("the runtime downloads, must match its SHA-256, a
     await expect(installRuntime(() => {})).rejects.toThrow("pinned SHA-256");
     expect(existsSync(atlDirs().runtime)).toBe(false);
     process.env.PEEL_ATL_RUNTIME_SHA256 = new Bun.CryptoHasher("sha256").update(archive).digest("hex");
-    expect(await installRuntime(() => {})).toBe(true);
+    const said: string[] = [];
+    expect(await installRuntime(text => said.push(text))).toBe(true);
+    expect(said[0]).toStartWith("Downloading the hi-res runtime");
+    expect(said.at(-1)).toBe("Hi-res runtime installed.");
+    // Nothing of the unpacking stays beside the runtime.
+    expect(readdirSync(join(atlDirs().runtime, "..")).filter(name => name.startsWith("runtime."))).toEqual([]);
     const runtime = atlDirs().runtime;
     expect(statSync(join(runtime, "bin", "android-translation-layer")).mode & 0o111).not.toBe(0);
     expect(readFileSync(join(runtime, "usr", "lib", "java", "dex", "android_translation_layer", "natives", "a-rather-long-folder-name", "libtranslation_layer_main_with_a_long_name.so"), "utf8")).toBe("library");
