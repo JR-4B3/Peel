@@ -164,6 +164,8 @@ jobs:
           $output = cmd /c "`"$root\bin\peel.cmd`" --version 2>&1"
           if ($LASTEXITCODE -ne 1) { throw "peel.cmd exited with $LASTEXITCODE for a missing version." }
           if ("$output" -notmatch 'Peel is missing from') { throw "Unexpected output: $output" }
+          # The step's result is the last command's exit code, here the launcher's expected 1.
+          exit 0
 
   # Peels from before the binaries install the source archive with Bun. The next update finds the
   # binary of the same version, puts it beside the source, and replaces the old launcher, after

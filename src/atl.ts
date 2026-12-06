@@ -9,7 +9,7 @@
 // runtime runs beside ATL.
 import { FFIType, dlopen } from "bun:ffi";
 import { spawn, type ChildProcess } from "node:child_process";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { chmod, cp, mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -168,14 +168,14 @@ let displays = 0;
 const pidFile = () => join(atlDirs().data, "player.json");
 type Owner = { pid: number; start?: string };
 // With owner, only the processes of that Peel's player: a player another Peel started since does
-// not count as left over.
+// not count as left over. Each process counts while its start time matches, so a process ID used
+// again by another program does not.
 function playerPids(owner?: Owner): number[] {
   try {
-    const record: { owner?: Owner; pids: number[] } = JSON.parse(readFileSync(pidFile(), "utf8"));
+    const record: { owner?: Owner; processes: { pid: number; start?: string }[] } = JSON.parse(readFileSync(pidFile(), "utf8"));
     if (owner && (record.owner?.pid !== owner.pid || record.owner?.start !== owner.start)) return [];
-    const pids = Array.isArray(record.pids) ? record.pids.filter(pid => Number.isInteger(pid) && pid > 0) : [];
-    const runtime = (() => { try { return realpathSync(atlDirs().runtime); } catch { return atlDirs().runtime; } })();
-    return pids.filter(pid => { try { const line = readFileSync(`/proc/${pid}/cmdline`, "utf8"); return line.includes(runtime) || line.includes(atlDirs().runtime); } catch { return false; } });
+    return (Array.isArray(record.processes) ? record.processes : [])
+      .filter(each => Number.isInteger(each?.pid) && each.pid > 0 && !!each.start && processStart(each.pid) === each.start).map(each => each.pid);
   } catch { return []; }
 }
 function killLeftovers(owner?: Owner) {
@@ -369,7 +369,8 @@ async function launch(say: (text: string) => void): Promise<Access> {
     ...files.files.map(name => join(dirs.apk, name))], { cwd: dirs.apk, env }, "atl.log");
   const current: Running = { weston, atl, access, display };
   // Before the player counts as running: a failed write stops it again (start calls atlStop).
-  writeFileSync(pidFile(), JSON.stringify({ owner: { pid: process.pid, start: processStart(process.pid) }, pids: [atl.pid, weston.pid] }), { mode: 0o600 });
+  writeFileSync(pidFile(), JSON.stringify({ owner: { pid: process.pid, start: processStart(process.pid) },
+    processes: [atl, weston].map(proc => ({ pid: proc.pid, start: proc.pid ? processStart(proc.pid) : undefined })) }), { mode: 0o600 });
   running = current;
   // ATL and Weston live and end together.
   atl.once("exit", () => { if (alive(weston)) signal(weston, "SIGTERM"); if (running === current) running = undefined; });
@@ -650,6 +651,7 @@ async function openSignIn(say: (text: string) => void) {
   closeSync(out);
   // A runtime whose program cannot run: the wait below then reports that Apple Music closed.
   app.once("error", error => { failedToStart.add(app); try { appendFileSync(log("signin.log"), `\nCould not start Apple Music: ${error.message}\n`); } catch {} });
+  const opened = Date.now();
   const stop = () => { signal(app, "SIGKILL"); process.exit(130); };
   process.once("SIGINT", stop).once("SIGTERM", stop).once("SIGHUP", stop);
   try {
@@ -657,6 +659,8 @@ async function openSignIn(say: (text: string) => void) {
       if (failedToStart.has(app)) throw new Error(`Apple Music's window could not open. See ${log("signin.log")}`);
       if (!again && signedIn()) { await sleep(3000); say("Signed in."); return; }
       if (!alive(app)) {
+        // An Apple Music that failed within seconds never showed its window, whatever it signed in before.
+        if (app.exitCode && Date.now() - opened < 15000) throw new Error(`Apple Music's window could not open. See ${log("signin.log")}`);
         if (again && signedIn()) { say("Signed in."); return; }
         throw new Error("Apple Music closed before the sign-in finished. Run peel --hires signin again.");
       }

@@ -85,6 +85,15 @@ async function run(args: string[], cwd?: string, env: Record<string, string> = {
 const validVersion = (version: unknown): version is string =>
   typeof version === "string" && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version);
 
+// Whether the launcher can start the version in dir: a binary that can run, or the source with Bun.
+function startable(dir: string) {
+  try {
+    const binary = join(dir, binaryName), file = statSync(binary);
+    if (file.isFile() && file.size > 0) { if (process.platform !== "win32") accessSync(binary, constants.X_OK); return true; }
+  } catch {}
+  return existsSync(join(dir, "src", "index.ts")) && (!execIsPeel || !!externalBun());
+}
+
 // One install or update at a time per root: two would replace and restore the same folders and
 // launcher. The operating system holds the lock (src/file-lock.ts), so it ends with its process.
 // Within a process, a second call waits too.
@@ -343,7 +352,7 @@ export async function installCommand(args: string[]) {
     // An installer that downloaded its archive before another one finished keeps the newer Peel of
     // the same channel that one installed, and only renews the launcher for it.
     const installed = (await readFile(join(root, "current"), "utf8").catch(() => "")).trim(), folder = join(root, "versions", installed);
-    const newer = validVersion(installed) ? await currentBuild(folder) : undefined;
+    const newer = validVersion(installed) && startable(folder) ? await currentBuild(folder) : undefined;
     if (newer && newer.channel === release.channel && compareBuilds({ version: newer.version, time: newer.time ?? newer.date }, { version: release.version, time: release.time ?? release.date }) > 0) {
       console.log(`Peel ${newer.version}, newer than ${release.version}, is installed already.`);
       if (await installLauncher(folder, root)) throw new Error("The peel command could not be installed.");

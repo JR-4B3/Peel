@@ -1,7 +1,7 @@
 // The parts of the hi-res player (src/atl.ts) that need no runtime: Apple Music's settings, the
 // sign-in check, and the guard against a second player beside a running one.
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appleInstalled, applySettings, atlController, atlDirs, atlStatus, atlSupported, installRuntime, atlReady, playerElsewhere, signIn, signedIn } from "../src/atl";
@@ -16,6 +16,8 @@ afterAll(() => {
 process.env.XDG_DATA_HOME = join(home, "data");
 process.env.XDG_STATE_HOME = join(home, "state");
 process.env.PEEL_ATL_RUNTIME = join(home, "runtime");
+// A process's start time, field 22 of /proc/<pid>/stat, as Peel records it.
+const started = (pid: number) => readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").pop()!.split(" ")[19];
 const prefs = () => join(atlDirs().app, "com.apple.android.music.apk_", "shared_prefs");
 beforeEach(() => { rmSync(join(home, "data"), { recursive: true, force: true }); rmSync(join(home, "state"), { recursive: true, force: true }); });
 
@@ -76,14 +78,13 @@ test("Apple Music counts as signed in once it records an active subscription", a
 // The player's processes are found through /proc, so only on Linux.
 test.skipIf(process.platform !== "linux")("a player that another process started counts until it ends, and a reused process ID does not", async () => {
   mkdirSync(atlDirs().data, { recursive: true });
-  // A process whose command line names the runtime, as the player's do, and one that does not.
-  const player = Bun.spawn(["sh", "-c", "sleep 30; :", join(home, "runtime", "bin", "android-translation-layer")]);
-  const other = Bun.spawn(["sleep", "30"]);
+  const player = Bun.spawn(["sleep", "30"]), other = Bun.spawn(["sleep", "30"]);
   try {
     expect(playerElsewhere()).toBe(false);
-    writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify({ owner: { pid: 1 }, pids: [other.pid] }));
+    // A process whose start time is not the recorded one is another program that got the ID.
+    writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify({ owner: { pid: 1 }, processes: [{ pid: other.pid, start: "1" }] }));
     expect(playerElsewhere()).toBe(false);
-    writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify({ owner: { pid: 1 }, pids: [player.pid, other.pid] }));
+    writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify({ owner: { pid: 1 }, processes: [{ pid: player.pid, start: started(player.pid) }, { pid: other.pid, start: "1" }] }));
     expect(playerElsewhere()).toBe(true);
     // peel --hires status shows it.
     expect(atlStatus().running).toBe(player.pid);
@@ -101,7 +102,7 @@ test.skipIf(process.platform !== "linux")("no player starts while another proces
   const { flock } = dlopen("libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } }).symbols;
   const lock = join(atlDirs().data, "app.lock");
   // A process that holds the lock as ATL does, through the file it got from the Peel that started it.
-  // The player's command line names the runtime, which Peel checks before it stops a process.
+  // Peel tells the player's processes apart by their start times before it stops one.
   const holder = (kind: string, pid: number, command: string[]) => {
     const fd = openSync(lock, "a");
     expect(flock(fd, 6)).toBe(0);
@@ -121,14 +122,15 @@ test.skipIf(process.platform !== "linux")("no player starts while another proces
     await expect(atlController()).rejects.toThrow("Apple Music is not installed");
   } finally { window.kill(); }
   // A player whose host crashed is stopped, and the new host takes the lock.
-  const player = holder("player", 999999999, [process.execPath, "-e", "await Bun.sleep(30000)", join(home, "runtime", "bin", "android-translation-layer")]);
+  // Its command line names another runtime, as after PEEL_ATL_RUNTIME changed: the recorded start time identifies it.
+  const player = holder("player", 999999999, [process.execPath, "-e", "await Bun.sleep(30000)", "/elsewhere/bin/android-translation-layer"]);
   // A player another Peel started since is not the crashed one's, and stays.
-  writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify({ owner: { pid: 4242, start: "1" }, pids: [player.pid] }));
+  writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify({ owner: { pid: 4242, start: "1" }, processes: [{ pid: player.pid, start: started(player.pid) }] }));
   try {
     await expect(atlController()).rejects.toThrow("Hi-res plays in an open Peel");
     expect(await Promise.race([player.exited, Bun.sleep(200).then(() => "running")])).toBe("running");
     // The crashed Peel's own player is stopped, and the new host takes the lock.
-    writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify({ owner: { pid: 999999999, start: "1" }, pids: [player.pid] }));
+    writeFileSync(join(atlDirs().data, "player.json"), JSON.stringify({ owner: { pid: 999999999, start: "1" }, processes: [{ pid: player.pid, start: started(player.pid) }] }));
     await expect(atlController()).rejects.toThrow("Apple Music is not installed");
     expect(await player.exited).not.toBe(0);
   } finally { player.kill(); rmSync(join(home, "runtime"), { recursive: true, force: true }); }
@@ -207,7 +209,13 @@ test.skipIf(process.platform !== "linux")("signing in again with an Apple Music 
   writeFileSync(join(prefs(), "com.apple.android.music.playback_preferences.xml"), `<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <int name="subscription_status" value="1" />\n</map>\n`);
   const display = process.env.WAYLAND_DISPLAY;
   process.env.WAYLAND_DISPLAY = "peel-test-none";
-  try { await expect(signIn(() => {})).rejects.toThrow("could not open"); }
+  try {
+    await expect(signIn(() => {})).rejects.toThrow("could not open");
+    // One that starts but fails at once, before any window, too.
+    writeFileSync(join(home, "runtime", "bin", "android-translation-layer"), "#!/bin/sh\necho 'Could not open display' >&2\nexit 1\n");
+    chmodSync(join(home, "runtime", "bin", "android-translation-layer"), 0o755);
+    await expect(signIn(() => {})).rejects.toThrow("could not open");
+  }
   finally {
     if (display === undefined) delete process.env.WAYLAND_DISPLAY; else process.env.WAYLAND_DISPLAY = display;
     rmSync(join(home, "runtime"), { recursive: true, force: true });
