@@ -332,7 +332,7 @@ export async function atlStop() {
 
 // The runtime, built from atl/ by .github/workflows/hires-runtime.yml and published as a release
 // asset. Peel trusts only the archive with this SHA-256, so a new runtime comes with a new Peel.
-const RUNTIME = { tag: "hires-runtime-2", sha256: "02a005657f93f2791bc8bf205d47f627efa219342e4383a60a0c5012945c6990" };
+const RUNTIME = { tag: "hires-runtime-3", sha256: "4a98ee5b0b15cc1b53d4b492b4c003dc04b5fe895fa45953346724d39e59290b" };
 const RUNTIME_NAME = "peel-hires-runtime-x86_64";
 // The SHA-256 of the archive a runtime folder was unpacked from.
 const runtimeMark = () => join(atlDirs().runtime, ".peel-runtime");
