@@ -5,10 +5,10 @@ name: Installer
 
 on:
   pull_request:
-    paths: [install.sh, install.ps1, src/update.ts, src/config.ts, src/build.ts, scripts/install-local.*, scripts/package.ts, .github/workflows/installer.yml]
+    paths: [install.sh, install.ps1, src/update.ts, src/config.ts, src/build.ts, src/app.ts, src/main.ts, scripts/install-local.*, scripts/package.ts, .github/workflows/installer.yml]
   push:
     branches: [main]
-    paths: [install.sh, install.ps1, src/update.ts, src/config.ts, src/build.ts, scripts/install-local.*, scripts/package.ts, .github/workflows/installer.yml]
+    paths: [install.sh, install.ps1, src/update.ts, src/config.ts, src/build.ts, src/app.ts, src/main.ts, scripts/install-local.*, scripts/package.ts, .github/workflows/installer.yml]
   schedule:
     - cron: "41 3 * * 1"
   workflow_dispatch:
@@ -73,32 +73,75 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
   # The jobs above install published releases, whose updater and launcher scripts may be older than
-  # this branch. This one packages the branch itself and installs that archive the way the
-  # installers do, so a broken updater or launcher fails here before it is released.
-  branch:
-    name: branch (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  # this branch. These package the branch itself the way the release workflows do, on Linux for every
+  # system, and install each system's binary the way the installers do, so a broken binary, updater
+  # or launcher fails here before it is released.
+  package:
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
       - run: bun scripts/package.ts --channel nightly --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+  branch:
+    name: branch (${{ matrix.os }})
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: linux-x64 }
+          - { os: ubuntu-24.04-arm, target: linux-arm64 }
+          - { os: macos-latest, target: darwin-arm64 }
+          - { os: windows-latest, target: windows-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      # No Bun on these runners: the binary has it built in.
       - if: runner.os != 'Windows'
         run: |
-          mkdir unpacked && tar -xzf dist/peel.tar.gz -C unpacked
-          bun unpacked/src/update.ts install --channel nightly --archive dist/peel.tar.gz --sums dist/SHASUMS256.txt
+          ! command -v bun
+          mkdir unpacked && tar -xzf dist/peel-${{ matrix.target }}.tar.gz -C unpacked
+          unpacked/peel --install-release --channel nightly --archive dist/peel-${{ matrix.target }}.tar.gz --sums dist/SHASUMS256.txt
           ~/.local/bin/peel --version | grep -F "$(git rev-parse --short=7 HEAD)"
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory unpacked | Out-Null
-          & "$env:SystemRoot\System32\tar.exe" -xzf dist/peel.tar.gz -C unpacked
-          bun unpacked/src/update.ts install --channel nightly --archive dist/peel.tar.gz --sums dist/SHASUMS256.txt
+          & "$env:SystemRoot\System32\tar.exe" -xzf dist/peel-${{ matrix.target }}.tar.gz -C unpacked
+          unpacked\peel.exe --install-release --channel nightly --archive dist/peel-${{ matrix.target }}.tar.gz --sums dist/SHASUMS256.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $version = & "$env:LOCALAPPDATA\Peel\bin\peel.cmd" --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ($version -notmatch (git rev-parse --short=7 HEAD)) { throw "Installed $version, not this branch." }
+
+  # Peels from before the binaries install the source archive with Bun, then update to the binary.
+  source:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - run: |
+          mkdir unpacked && tar -xzf dist/peel.tar.gz -C unpacked
+          bun unpacked/src/update.ts install --channel nightly --archive dist/peel.tar.gz --sums dist/SHASUMS256.txt
+          ~/.local/bin/peel --version | grep -F "$(git rev-parse --short=7 HEAD)"

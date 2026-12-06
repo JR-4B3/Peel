@@ -5,12 +5,15 @@ peel_bun=$(command -v bun || true)
 if [[ -z "$peel_bun" && -x "$HOME/.bun/bin/bun" ]]; then
   peel_bun="$HOME/.bun/bin/bun"
 fi
-if [[ -z "$peel_bun" ]]; then
-  echo 'Install Bun before installing Peel.' >&2
-  exit 1
+# A release holds the compiled peel binary, with Bun built in. A source folder runs on Bun.
+if [[ ! -x "$peel_project_dir/peel" ]]; then
+  if [[ -z "$peel_bun" ]]; then
+    echo 'Install Bun before installing Peel from a source folder.' >&2
+    exit 1
+  fi
+  cd "$peel_project_dir"
+  "$peel_bun" install --frozen-lockfile
 fi
-cd "$peel_project_dir"
-"$peel_bun" install --frozen-lockfile
 # A release install (bun src/update.ts install) sets PEEL_RELEASE_ROOT. Its launcher starts whichever
 # version $PEEL_RELEASE_ROOT/current names, so updates need no new launcher. The icons are copied
 # there, because old versions are removed after an update.
@@ -27,17 +30,25 @@ if [[ -e "$peel_launcher" ]] && ! head -3 "$peel_launcher" | grep -q '^# Peel la
   echo 'An existing ~/.local/bin/peel belongs to another program. Leaving it in place.' >&2
   exit 1
 fi
+# "Peel launcher 2" tells src/update.ts that this launcher starts compiled versions.
 {
-  printf '#!/usr/bin/env bash\n# Peel launcher\n'
+  printf '#!/usr/bin/env bash\n# Peel launcher 2\n'
   if [[ -n "$peel_release_root" ]]; then
     printf 'root=%q\n' "$peel_release_root"
-    printf 'cd "$root/versions/$(cat "$root/current")" || exit 1\n'
+    printf 'dir="$root/versions/$(cat "$root/current")"\n'
     # Every version shares one engine download.
     printf 'export PEEL_ELECTRON_DIR="$root/electron"\n'
+    printf 'if [[ -x "$dir/peel" ]]; then exec "$dir/peel" "$@"; fi\n'
+    # A version from before Peel was compiled runs on Bun.
+    printf 'cd "$dir" || exit 1\n'
   else
     printf 'cd %q\n' "$peel_project_dir"
   fi
-  printf 'exec %q src/index.ts "$@"\n' "$peel_bun"
+  if [[ -n "$peel_bun" ]]; then
+    printf 'exec %q src/index.ts "$@"\n' "$peel_bun"
+  else
+    printf 'echo "This version of Peel runs on Bun, which is not installed." >&2; exit 1\n'
+  fi
 } > "$peel_launcher"
 chmod 755 "$peel_launcher"
 if [[ "$(uname -s)" == Darwin ]]; then

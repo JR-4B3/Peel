@@ -52,7 +52,8 @@ export async function publish(exec: Command, work: string, platform: string, sum
     if (result.code) throw new Error(`${args.join(" ")} failed. ${result.error.trim()}`);
   };
   if ((await exec(["gh", "release", "view", tag, "-R", repository])).code) {
-    await run(["gh", "release", "create", tag, "-R", repository, "--title", `Playback engine ${electronVersion}`,
+    // Not GitHub's latest release: install.sh downloads Peel from releases/latest.
+    await run(["gh", "release", "create", tag, "-R", repository, "--latest=false", "--title", `Playback engine ${electronVersion}`,
       "--notes", `castlabs' Electron ${electronVersion}, signed for Widevine through castlabs EVS. Peel downloads it on Windows and macOS.`]);
   }
   await withReleaseLock(exec, work, tag, async () => {

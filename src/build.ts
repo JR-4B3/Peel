@@ -15,7 +15,7 @@ import { dirname, join, relative, resolve } from "node:path";
 export interface HostBuild { hash: string; version: string; time: string }
 
 // The host's code in dir: src/hires.ts and the modules it imports, including the player it starts
-// (src/atl.ts).
+// (src/atl.ts). A compiled release's version.json names the hash of the code it was built from.
 export function hiresBuild(folder: string): HostBuild & { files: string[] } {
   const dir = resolve(folder), hasher = new Bun.CryptoHasher("sha256"), files = [join(dir, "src", "hires.ts")];
   for (let at = 0; at < files.length; at++) {
@@ -29,11 +29,13 @@ export function hiresBuild(folder: string): HostBuild & { files: string[] } {
     }
   }
   const read = (name: string) => { try { return JSON.parse(readFileSync(join(dir, name), "utf8")); } catch { return undefined; } };
-  const release = read("version.json") as { version?: string; time?: string; date?: string } | undefined;
+  const release = read("version.json") as { version?: string; time?: string; date?: string; hires?: string } | undefined;
   const order = release?.version
     ? { version: release.version, time: release.time ?? release.date ?? "" }
     : { version: String(read("package.json")?.version ?? "0.0.0"), time: sourceTime(dir, files) };
-  return { hash: hasher.digest("hex"), ...order, files };
+  // A compiled release has no source files; scripts/package.ts records their hash in version.json.
+  const hash = !files.length && release?.hires ? release.hires : hasher.digest("hex");
+  return { hash, ...order, files };
 }
 
 // The time of the code in a source folder, in the format scripts/package.ts records. In a git

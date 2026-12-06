@@ -16,14 +16,13 @@ import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, utimes, writeFile 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { appDir, bunCommand, commandEnv, peelCommand } from "./app";
 import { hiresBuild } from "./build";
 import { readPreferences } from "./config";
 import { ensureHires, Hires, hiresHome, hiresSelected, launchHost, SharedHost, testRunsDir } from "./hires";
 import { endTestRun, recordTestRun, testLabel, testRuns } from "./try-runs";
 import { defaultRoot, installRoot, repository } from "./update";
 
-const appDir = fileURLToPath(new URL("..", import.meta.url));
 const api = `https://api.github.com/repos/${repository}`;
 const keep = 3;
 
@@ -75,8 +74,8 @@ export async function resolveTarget(target?: string, get: <T>(path: string) => P
   return { label, sha, title, time: new Date(commit.commit.committer.date).toISOString() };
 }
 
-async function run(args: string[], cwd?: string) {
-  const child = Bun.spawn(args, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+async function run(args: string[], cwd?: string, env: Record<string, string> = {}) {
+  const child = Bun.spawn(args, { cwd, env: commandEnv(env), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [output, error, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   if (code) throw new Error(`${args[0]} ${args[1] ?? ""} failed: ${(error || output).trim().split("\n").at(-1)}`);
 }
@@ -106,7 +105,8 @@ export async function installTry(target: TryTarget, root: string, status: (text:
       const tar = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
       await run([tar, "-xzf", file, "-C", partial, "--strip-components=1"]);
       status(`Installing ${target.label}...`);
-      await run([process.execPath, "install", "--frozen-lockfile", "--production"], partial);
+      const install = bunCommand("install", "--frozen-lockfile", "--production");
+      await run(install.cmd, partial, install.env);
       const build = { channel: "try", commit: target.sha, date: target.time.slice(0, 10), time: target.time };
       await writeFile(join(partial, "version.json"), JSON.stringify(build, null, 2) + "\n");
       await rename(partial, dir).catch(error => { if (!existsSync(join(dir, "version.json"))) throw error; });
@@ -229,7 +229,8 @@ export async function runTry(args: string[]) {
     // The terminal's title names the test build, also for a branch from before Peel showed it.
     const label = testLabel(version);
     if (label && process.stdout.isTTY) process.stdout.write(`\x1b]2;Peel ${label}\x07`);
-    const child = Bun.spawn([process.execPath, "src/index.ts", ...rest], { cwd: dir, stdio: ["inherit", "inherit", "inherit"] });
+    const { cmd, cwd, env } = peelCommand(dir, rest);
+    const child = Bun.spawn(cmd, { cwd, env: commandEnv(env), stdio: ["inherit", "inherit", "inherit"] });
     // The test build counts as running while it or peel --try runs.
     await recordTestRun(testRunsDir, { dir, version, pids: [process.pid, child.pid] });
     code = await child.exited;

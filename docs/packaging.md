@@ -1,6 +1,6 @@
 # Packaging plan: one installer, no containers
 
-Status: agreed direction (2026-12-04). Steps 2 and 3 are done: CI builds the runtime (`atl/tools/build-runtime.sh`, `.github/workflows/hires-runtime.yml`), the `hires-runtime-1` prerelease holds it, and Peel downloads it. This is the plan to follow when Peel's hi-res
+Status: agreed direction (2026-12-04). Steps 1 to 3 are done: releases hold one compiled Peel per system (`scripts/package.ts`), CI builds the runtime (`atl/tools/build-runtime.sh`, `.github/workflows/hires-runtime.yml`), a `hires-runtime-<n>` prerelease holds it, and Peel downloads it. This is the plan to follow when Peel's hi-res
 backend moves from Waydroid to ATL. Users must never set up a container.
 
 ## Benchmark: opencode
@@ -16,7 +16,13 @@ Make packaging decisions the way opencode does, since it also uses Bun and OpenT
 
 1. **Peel as one binary.** In `release.yml`, build `bun build --compile` for each target and upload
    the binaries with SHA-256 sums. `install.sh` and `install.ps1` download the binary and stop
-   installing Bun. Today `scripts/package.ts` ships the TypeScript source plus a launcher that needs Bun.
+   installing Bun. Done (2026-12-06): `scripts/package.ts` cross-compiles `src/main.ts` for
+   linux-x64, linux-arm64, darwin-x64, darwin-arm64 and windows-x64 into `peel-<system>-<cpu>.tar.gz`,
+   each holding the binary, `engine/`, `assets/`, `version.json` and the launcher scripts. The binary
+   also runs the hi-res host (`peel --hires-host`). Releases still carry `peel.tar.gz`, the source
+   with a Bun launcher, so installs from before the binary update themselves: their next update
+   takes the binary and rewrites the launcher to start it. `install.sh` and `install.ps1` fall back
+   to Bun for a release without binaries.
 2. **ATL as a separate release asset that Peel downloads itself**, `peel-hires-runtime-x86_64.tar.zst`
    under a `hires-runtime-<n>` prerelease, which Peel's updater ignores:
    - CI builds it inside an Alpine edge container with `atl/tools/build-runtime.sh`, with `atl/patches/` applied.

@@ -1,0 +1,33 @@
+// Where Peel's files are and how to start Peel. A release is one compiled peel binary (bun build
+// --compile) with its code inside, in a folder that holds the rest: engine/, scripts/, assets/ and
+// version.json. A source folder runs src/index.ts on Bun.
+//
+// This file must not import Peel's other modules, since the hi-res host imports it.
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// Bun serves a compiled binary's own code from /$bunfs/ (B:/~BUN/ on Windows).
+export const compiled = /^file:\/\/\/(\$bunfs|[A-Za-z]:\/~BUN)\//.test(import.meta.url);
+export const appDir = compiled ? dirname(process.execPath) : fileURLToPath(new URL("..", import.meta.url));
+export const binaryName = process.platform === "win32" ? "peel.exe" : "peel";
+
+// The command that starts the Peel in dir with args, run from dir: its binary, or Bun with its
+// src/index.ts. A compiled Peel runs as Bun itself with BUN_BE_BUN, for a source folder such as a
+// test build or a release from before Peel was compiled.
+export function peelCommand(dir: string, args: string[]): { cmd: string[]; cwd: string; env: Record<string, string> } {
+  const binary = join(dir, binaryName);
+  if (existsSync(binary)) return { cmd: [binary, ...args], cwd: dir, env: {} };
+  return { cmd: [process.execPath, "src/index.ts", ...args], cwd: dir, env: compiled ? { BUN_BE_BUN: "1" } : {} };
+}
+
+// The command that runs Bun's own command line, such as bun install, from this Peel.
+export const bunCommand = (...args: string[]): { cmd: string[]; env: Record<string, string> } => ({ cmd: [process.execPath, ...args], env: compiled ? { BUN_BE_BUN: "1" } : {} });
+
+// The environment for a command from peelCommand or bunCommand. BUN_BE_BUN, which a Peel started as
+// Bun inherits, would make a compiled Peel act as Bun, so only a command that asks for it gets it.
+export function commandEnv(extra: Record<string, string>): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...process.env, ...extra };
+  if (!extra.BUN_BE_BUN) delete env.BUN_BE_BUN;
+  return env;
+}

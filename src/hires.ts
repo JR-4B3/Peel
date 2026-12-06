@@ -15,6 +15,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { AppleMusic } from "./apple";
 import { atlController, atlReady, atlRunning, atlStop } from "./atl";
+import { appDir, compiled } from "./app";
 import { compareBuilds, hiresBuild, type HostBuild } from "./build";
 import { cacheDir, configDir, readAppleSignIn, systemDir } from "./config";
 import { Engine, ownerRole, systemdSession } from "./engine";
@@ -186,7 +187,7 @@ function testRunning(version: string) {
 let ownBuild: HostBuild | undefined;
 export function hostBuild(): HostBuild {
   if (!ownBuild) {
-    const { hash, version, time } = hiresBuild(fileURLToPath(new URL("..", import.meta.url)));
+    const { hash, version, time } = hiresBuild(appDir);
     ownBuild = { hash, version, time };
   }
   return ownBuild;
@@ -223,12 +224,15 @@ const unitLoaded = async () => {
 };
 
 // peel --try starts the host from a test build's src/hires.ts instead of this one.
-export async function launchHost(code = fileURLToPath(import.meta.url)) {
-  // The host runs this file alone, without the interface's modules, in Bun's low-memory mode.
-  const args = [process.execPath, "--smol", code, "--hires-host"];
+export async function launchHost(code = compiled ? undefined : fileURLToPath(import.meta.url)) {
+  // The host runs this file alone, without the interface's modules, in Bun's low-memory mode. A
+  // compiled Peel runs it from its own binary (src/main.ts), with --smol through BUN_OPTIONS.
+  const args = code ? [process.execPath, "--smol", code, "--hires-host"] : [process.execPath, "--hires-host"];
   // The host uses the folders this Peel resolved, so it writes its key where this Peel reads it.
   // systemd's user manager has its own environment and would otherwise use its defaults.
-  const environment: Record<string, string> = { PEEL_OWNER: String(process.pid), ...ownerRole(), PEEL_HIRES_HOME: hiresHome, PEEL_CONFIG_DIR: configDir, PEEL_CACHE_DIR: cacheDir };
+  const environment: Record<string, string> = { PEEL_OWNER: String(process.pid), ...ownerRole(), PEEL_HIRES_HOME: hiresHome, PEEL_CONFIG_DIR: configDir, PEEL_CACHE_DIR: cacheDir,
+    // A compiled Peel that runs a source folder as Bun (src/app.ts) passes that on.
+    ...(code ? (compiled || process.env.BUN_BE_BUN ? { BUN_BE_BUN: "1" } : {}) : { BUN_OPTIONS: "--smol" }) };
   if (systemdSession()) {
     const settings = Object.entries(environment).map(([name, value]) => `--setenv=${name}=${value}`);
     // The player reads the XDG folders for its runtime, Apple Music and logs (src/atl.ts).

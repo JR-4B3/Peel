@@ -4,15 +4,19 @@ $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 
 $bunCommand = Get-Command bun -ErrorAction SilentlyContinue
+$bun = $null
 if ($bunCommand) { $bun = $bunCommand.Source }
 elseif (Test-Path "$env:USERPROFILE\.bun\bin\bun.exe") { $bun = "$env:USERPROFILE\.bun\bin\bun.exe" }
-else { Write-Host 'Install Bun before installing Peel.'; exit 1 }
 
-Push-Location $project
-try {
-  & $bun install --frozen-lockfile
-  if ($LASTEXITCODE) { exit $LASTEXITCODE }
-} finally { Pop-Location }
+# A release holds the compiled peel.exe, with Bun built in. A source folder runs on Bun.
+if (-not (Test-Path (Join-Path $project 'peel.exe'))) {
+  if (-not $bun) { Write-Host 'Install Bun before installing Peel from a source folder.'; exit 1 }
+  Push-Location $project
+  try {
+    & $bun install --frozen-lockfile
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+  } finally { Pop-Location }
+}
 
 # A release install (bun src/update.ts install) sets PEEL_RELEASE_ROOT. Its launcher starts whichever
 # version current names, so updates need no new launcher. The icon is copied there, because old
@@ -41,12 +45,16 @@ if ($releaseRoot) {
     ('set /p PEEL_VERSION=<"{0}\current"' -f $root),
     ('cd /d "{0}\versions\%PEEL_VERSION%"' -f $root),
     # Every version shares one engine download.
-    ('set "PEEL_ELECTRON_DIR={0}\electron"' -f $root)
+    ('set "PEEL_ELECTRON_DIR={0}\electron"' -f $root),
+    'if exist peel.exe goto peel'
   )
 } else {
   $start = @(('cd /d "{0}"' -f $project.Replace('%', '%%')))
 }
-$lines = @('@echo off', 'rem Peel launcher', 'setlocal', 'chcp 65001 >nul') + $start + @(('"{0}" src\index.ts %*' -f $bun.Replace('%', '%%')))
+# A version from before Peel was compiled runs on Bun.
+$run = if ($bun) { '"{0}" src\index.ts %*' -f $bun.Replace('%', '%%') } else { 'echo This version of Peel runs on Bun, which is not installed. & exit /b 1' }
+# "Peel launcher 2" tells src/update.ts that this launcher starts compiled versions.
+$lines = @('@echo off', 'rem Peel launcher 2', 'setlocal', 'chcp 65001 >nul') + $start + @($run, 'exit /b', ':peel', 'peel.exe %*')
 [System.IO.File]::WriteAllText($launcher, ($lines -join "`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding $false))
 
 # New terminals find peel once its folder is on the user's PATH.

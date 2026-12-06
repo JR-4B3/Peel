@@ -10,7 +10,8 @@ import { Model } from "./model";
 import { PeelUI } from "./ui";
 import { memoryUse } from "./memory";
 import { testLabel } from "./try-runs";
-import { checkForUpdate, currentBuild, installLauncher, readyVersion, restartCommand, type Ready } from "./update";
+import { checkForUpdate, currentBuild, installCommand, installLauncher, readyVersion, restartCommand, type Ready } from "./update";
+import { commandEnv } from "./app";
 
 // Peel plays through its own engine. Where hi-res is set up (peel --hires setup), Apple Music's
 // Android app plays in hi-res unless PEEL_PLAYER=web.
@@ -31,6 +32,8 @@ try {
     else { console.log("peel --hires setup|signin|update|status"); process.exitCode = 2; }
   } else if (process.argv.includes("--try")) {
     process.exitCode = await (await import("./try")).runTry(process.argv.slice(2));
+  } else if (process.argv[2] === "--install-release") {
+    process.exitCode = await installCommand(process.argv.slice(3));
   } else if (process.argv.includes("--install-launcher")) {
     process.exitCode = await installLauncher();
   } else if (process.argv.includes("--version")) {
@@ -156,8 +159,8 @@ try {
       if (release) await player.release().catch(() => {});
       // OpenTUI restores the terminal right after its destroy event, so the new Peel starts after that.
       await new Promise(resolve => setTimeout(resolve, 0));
-      const { cmd, cwd } = restartCommand(version);
-      const child = Bun.spawn(cmd, { cwd, stdio: ["inherit", "inherit", "inherit"], env: process.env });
+      const { cmd, cwd, env } = restartCommand(version);
+      const child = Bun.spawn(cmd, { cwd, stdio: ["inherit", "inherit", "inherit"], env: commandEnv(env) });
       // A signal meant for this Peel reaches the new one, which owns the terminal now.
       for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => child.kill(signal));
       process.exit(await child.exited);

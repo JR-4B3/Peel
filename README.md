@@ -29,7 +29,7 @@ On Windows, run this in PowerShell:
 irm https://raw.githubusercontent.com/JR-4B3/Peel/main/install.ps1 | iex
 ```
 
-The installer sets up [Bun](https://bun.sh) if you don't have it, downloads the newest release and checks it against its published checksum. It adds the `peel` command and an entry in your application menu, Applications folder or Start menu. At the end it offers to sign you in to Apple Music, which downloads Peel's player (about 110 MB) and opens Apple's sign-in window. You sign in once. Peel updates itself after that.
+The installer downloads the newest release for your system and checks it against its published checksum. Peel is one program with its runtime built in, so you install nothing else. It adds the `peel` command and an entry in your application menu, Applications folder or Start menu. At the end it offers to sign you in to Apple Music, which downloads Peel's player (about 110 MB) and opens Apple's sign-in window. You sign in once. Peel updates itself after that.
 
 Each night's build has the newest features and can break. To install it instead of the stable release:
 
@@ -43,7 +43,7 @@ Peel runs in any terminal with a [Nerd Font](https://www.nerdfonts.com). [Ghostt
 
 | System | Notes |
 | --- | --- |
-| Linux | Any glibc distribution, such as Fedora, Ubuntu, Debian, Arch or openSUSE. Alpine (musl) isn't supported. On NixOS, use nix-ld. Bun's installer needs `unzip`. |
+| Linux | Any glibc distribution, such as Fedora, Ubuntu, Debian, Arch or openSUSE. Alpine (musl) isn't supported. On NixOS, use nix-ld. x86-64 and ARM64. |
 | macOS | The first start may ask whether your terminal may find devices on the local network. Allow it, or devices won't appear. |
 | Windows | Works, but a fresh install on a Windows PC hasn't been tested much yet. Please report anything that goes wrong. |
 

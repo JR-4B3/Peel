@@ -2,9 +2,10 @@
 # Installs Peel on Linux and macOS:
 #   curl -fsSL https://raw.githubusercontent.com/JR-4B3/Peel/main/install.sh | sh
 #   curl -fsSL https://raw.githubusercontent.com/JR-4B3/Peel/main/install.sh | sh -s -- --nightly
-# It installs Bun if it is missing, downloads the newest release on the channel, checks it against
-# the release's checksum, and installs that archive with the release's own installer
-# (src/update.ts install). Releases are built the same way with or without this script.
+# It downloads this computer's Peel binary from the newest release on the channel, checks it against
+# the release's checksum, and installs it with the release's own installer (peel --install-release).
+# Peel has Bun built in. Releases from before that hold only the source; for those it installs Bun
+# first and runs src/update.ts install. Releases are built the same way with or without this script.
 #
 # Everything runs inside main, which is called on the last line. With curl | sh, a download cut off
 # part way never reaches that line, so the shell runs nothing.
@@ -31,6 +32,35 @@ main() {
     command -v "$tool" >/dev/null 2>&1 || { echo "Peel's installer needs $tool. Install it and run the installer again." >&2; exit 1; }
   done
 
+  case $(uname -s) in Linux) system=linux ;; Darwin) system=darwin ;; *) system= ;; esac
+  case $(uname -m) in x86_64 | amd64) cpu=x64 ;; aarch64 | arm64) cpu=arm64 ;; *) cpu= ;; esac
+  if [ -n "$system" ] && [ -n "$cpu" ]; then
+    case $channel in
+      # GitHub's latest release is the newest stable Peel: the engine's and the runtime's releases are not.
+      stable) base="https://github.com/$repository/releases/latest/download" ;;
+      nightly) base="https://github.com/$repository/releases/download/nightly" ;;
+    esac
+    name="peel-$system-$cpu.tar.gz"
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT INT TERM
+    if curl -fsSL -o "$work/SHASUMS256.txt" "$base/SHASUMS256.txt" && grep -q " $name\$" "$work/SHASUMS256.txt"; then
+      curl -fsSL -o "$work/$name" "$base/$name" || { echo "Could not download Peel from GitHub." >&2; exit 1; }
+      expected=$(grep " $name\$" "$work/SHASUMS256.txt" | cut -d' ' -f1)
+      if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$work/$name" | cut -d' ' -f1); else actual=$(shasum -a 256 "$work/$name" | cut -d' ' -f1); fi
+      [ "$actual" = "$expected" ] || { echo "The download did not match its published checksum." >&2; exit 1; }
+      mkdir "$work/peel"
+      tar -xzf "$work/$name" -C "$work/peel"
+      "$work/peel/peel" --install-release --channel "$channel" --archive "$work/$name" --sums "$work/SHASUMS256.txt"
+      finish
+      return
+    fi
+    rm -rf "$work"
+  fi
+  install_with_bun
+}
+
+# For a release from before Peel was compiled, which runs on Bun.
+install_with_bun() {
   bun=$(command -v bun 2>/dev/null || true)
   bun_home=${BUN_INSTALL:-$HOME/.bun}
   if [ -z "$bun" ] && [ -x "$bun_home/bin/bun" ]; then bun="$bun_home/bin/bun"; fi
@@ -78,7 +108,10 @@ await Bun.write(`${work}/SHASUMS256.txt`, sumsText);
   tar -xzf "$work/peel.tar.gz" -C "$work/peel"
   # Releases from before --archive ignore it and download the newest release again.
   "$bun" "$work/peel/src/update.ts" install --channel "$channel" --archive "$work/peel.tar.gz" --sums "$work/SHASUMS256.txt"
+  finish
+}
 
+finish() {
   launcher="$HOME/.local/bin/peel"
   case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;

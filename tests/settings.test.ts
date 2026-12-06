@@ -120,8 +120,11 @@ test("a started engine gets the saved quality", async () => {
 // A stand-in for GitHub's releases API, serving one release per channel from real archives.
 async function releases() {
   const dir = await mkdtemp(join(tmpdir(), "peel-releases-")); cleanup.push(() => rm(dir, { recursive: true, force: true }));
-  const builds: Record<string, { archive: Uint8Array<ArrayBuffer>; version: string; sum?: string }> = {};
-  async function build(channel: string, version: string, engine = "engine", host = "host") {
+  const builds: Record<string, { archive: Uint8Array<ArrayBuffer>; binary?: Uint8Array<ArrayBuffer>; version: string; sum?: string }> = {};
+  const name = (await import("../src/update")).binaryArchive();
+  // binary adds this computer's compiled archive: a peel file, the engine and a version.json that
+  // records the host's hash, as scripts/package.ts writes them.
+  async function build(channel: string, version: string, engine = "engine", host = "host", binary = false) {
     const source = join(dir, `src-${version}`);
     await mkdir(join(source, "src"), { recursive: true });
     await mkdir(join(source, "engine"), { recursive: true });
@@ -136,11 +139,20 @@ async function releases() {
     const archive = join(dir, `${version}.tar.gz`);
     if (Bun.spawnSync(["tar", "-czf", archive, "-C", source, "."]).exitCode) throw new Error("tar failed");
     builds[channel] = { archive: new Uint8Array(await Bun.file(archive).arrayBuffer()), version };
+    if (!binary) return;
+    const compiled = join(dir, `bin-${version}`);
+    await mkdir(join(compiled, "engine"), { recursive: true });
+    for (const name of ["engine.js", "main.js"]) await writeFile(join(compiled, "engine", name), `// ${engine} ${name}\n`);
+    await writeFile(join(compiled, "peel"), "#!/bin/sh\necho compiled\n", { mode: 0o755 });
+    await writeFile(join(compiled, "version.json"), JSON.stringify({ version, channel, commit: "abcdef1234", date: "2026-11-06", hires: `hash of ${host}` }));
+    const file = join(dir, `${version}-binary.tar.gz`);
+    if (Bun.spawnSync(["tar", "-czf", file, "-C", compiled, "."]).exitCode) throw new Error("tar failed");
+    builds[channel]!.binary = new Uint8Array(await Bun.file(file).arrayBuffer());
   }
   const server: ReturnType<typeof Bun.serve> = Bun.serve({ port: 0, fetch(request): Response {
     const url = new URL(request.url), [, , channel, file] = url.pathname.split("/");
     const base: string = `http://127.0.0.1:${server.port}/files`;
-    const assets = (name: string) => ["peel.tar.gz", "SHASUMS256.txt", "version.json"].map(asset => ({ name: asset, browser_download_url: `${base}/${name}/${asset}` }));
+    const assets = (channel: string) => ["peel.tar.gz", "SHASUMS256.txt", "version.json", ...builds[channel]?.binary ? [name] : []].map(asset => ({ name: asset, browser_download_url: `${base}/${channel}/${asset}` }));
     // As on GitHub, the engine's release is the "latest" one and has no Peel files.
     const engine = { tag_name: "engine-v44.5.1+wvcus", prerelease: false, assets: [{ name: "SHASUMS256.txt", browser_download_url: `${base}/engine/SHASUMS256.txt` }] };
     if (url.pathname === "/releases/latest") return Response.json(engine);
@@ -153,8 +165,10 @@ async function releases() {
     const release = builds[channel ?? ""];
     if (!release) return new Response("", { status: 404 });
     if (file === "peel.tar.gz") return new Response(release.archive);
+    if (file === name && release.binary) return new Response(release.binary);
     if (file === "version.json") return Response.json({ version: release.version, channel, commit: "abcdef1234", date: "2026-11-06" });
-    return new Response(`${release.sum ?? new Bun.CryptoHasher("sha256").update(release.archive).digest("hex")}  peel.tar.gz\n`);
+    const sum = (bytes: Uint8Array) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+    return new Response(`${release.sum ?? sum(release.archive)}  peel.tar.gz\n${release.binary ? `${release.sum ?? sum(release.binary)}  ${name}\n` : ""}`);
   } });
   cleanup.push(() => server.stop(true));
   process.env.PEEL_RELEASES_API = `http://127.0.0.1:${server.port}/releases`;
@@ -181,6 +195,22 @@ test("a release installs beside the running one and becomes current, and a damag
   builds.nightly!.sum = undefined;
   await update.installRelease(await update.latestRelease("nightly"), root);
   expect(await readFile(join(root, "current"), "utf8")).toBe("0.3.0-nightly.20261106.abcdef1");
+});
+
+test.skipIf(process.platform === "win32")("a release with this computer's binary installs it without Bun, and a restart starts the binary", async () => {
+  const { dir, build, update } = await releases();
+  await build("stable", "0.2.0"); await build("nightly", "0.3.0-nightly.test", "engine", "new host", true);
+  const root = join(dir, "install"), running = join(root, "versions", "0.2.0");
+  await update.installRelease(await update.latestRelease("stable"), root);
+  const nightly = await update.latestRelease("nightly");
+  expect(nightly.binary).toBe(true);
+  await update.installRelease(nightly, root);
+  const folder = join(root, "versions", "0.3.0-nightly.test");
+  expect(existsSync(join(folder, "peel"))).toBe(true);
+  expect(existsSync(join(folder, "node_modules"))).toBe(false);
+  // The source release's window restarts into the binary, and the host's code counts as changed.
+  expect(update.restartCommand("0.3.0-nightly.test", running, ["--debug"])).toEqual({ cmd: [join(folder, "peel"), "--debug"], cwd: folder, env: {} });
+  expect((await update.readyVersion(running)).newHires).toBe(true);
 });
 
 test("a channel without a release says so", async () => {
