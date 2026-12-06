@@ -439,8 +439,10 @@ export async function ensureEngine(engine: Engine, status: (text: string) => voi
   }
   // A first sign-in can take a few minutes.
   const until = Date.now() + 5 * 60 * 1000;
+  let asked = false;
   while (!current?.ready && Date.now() < until) {
-    if (current?.signIn) status("Sign in to Apple Music in the window that opened.");
+    // Once: the loop checks four times a second, and a terminal would fill with the same line.
+    if (current?.signIn && !asked) { asked = true; status("Sign in to Apple Music in the window that opened."); }
     await sleep(250, undefined, { signal });
     if (failure) throw new Error(failure);
     current = await state();

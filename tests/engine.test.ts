@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Engine, engineVersion } from "../src/engine";
+import { Engine, engineVersion, ensureEngine } from "../src/engine";
 import { stopped, type Media } from "../src/types";
 
 const cleanup: (() => unknown)[] = [];
@@ -382,4 +382,14 @@ test("playCollectionTrack keeps the selected song's index when non-song items ar
   const album: Media = { id: "l.1", type: "library-albums", name: "Album", artist: "Artist", album: "Album", duration: 0 };
   await engine.playCollectionTrack({ id: "p.1", type: "library-playlists" }, [album, song("i.1"), song("i.2")], 2);
   expect(calls).toEqual([{ path: "/call", body: { method: "play", args: [[song("i.1"), song("i.2")], 1] } }]);
+});
+
+test("while the engine waits for sign-in, the sign-in prompt is printed once", async () => {
+  const version = await engineVersion();
+  let checks = 0;
+  const engine = { state: async () => ++checks < 6 ? { version, ready: false, signIn: true } : { version, ready: true, signIn: false } } as unknown as Engine;
+  const said: string[] = [];
+  await ensureEngine(engine, text => said.push(text));
+  expect(checks).toBe(6);
+  expect(said).toEqual(["Sign in to Apple Music in the window that opened."]);
 });
