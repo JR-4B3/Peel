@@ -7,8 +7,8 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Bun serves a compiled binary's own code from /$bunfs/ (B:/~BUN/ on Windows).
-export const compiled = /^file:\/\/\/(\$bunfs|[A-Za-z]:\/~BUN)\//.test(import.meta.url);
+// Bun serves a compiled binary's own code from /$bunfs/, and from B:\~BUN\ on Windows.
+export const compiled = /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(fileURLToPath(import.meta.url));
 export const appDir = compiled ? dirname(process.execPath) : fileURLToPath(new URL("..", import.meta.url));
 export const binaryName = process.platform === "win32" ? "peel.exe" : "peel";
 
