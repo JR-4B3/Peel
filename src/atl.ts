@@ -171,8 +171,10 @@ const busy: Record<LockKind, string> = {
   update: "Peel is updating Apple Music for hi-res. Try again once that finished.",
 };
 let flock: ((fd: number, operation: number) => number) | undefined;
-// LOCK_EX | LOCK_NB: take the lock if it is free, without waiting.
+// LOCK_EX | LOCK_NB: take the lock if it is free, without waiting. ATL runs only on Linux, so
+// elsewhere there is nothing to lock.
 function tryLock(fd: number) {
+  if (process.platform !== "linux") return true;
   flock ??= dlopen("libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } }).symbols.flock as (fd: number, operation: number) => number;
   return flock(fd, 6) === 0;
 }
@@ -263,6 +265,7 @@ function child(kind: "weston" | "atl", command: string, args: string[], options:
 let playerLocked = false;
 async function start(say: (text: string) => void): Promise<Access> {
   await atlStop();
+  if (!runtimeInstalled()) throw new Error("The hi-res runtime is not installed. Run: peel --hires setup");
   await lockApp("player");
   playerLocked = true;
   try { return await launch(say); } catch (error) {
