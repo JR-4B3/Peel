@@ -233,7 +233,7 @@ export async function installCommand(args: string[]) {
   const channel: Channel = option("--channel") === "nightly" ? "nightly" : "stable";
   const root = option("--root") ?? defaultRoot();
   const archive = option("--archive"), sums = option("--sums"), build = await currentBuild();
-  if ((archive || sums) && !(archive && sums && build)) throw new Error("--archive and --sums go together, run from the archive's unpacked copy.");
+  if ((archive || sums) && !(archive && sums && build)) throw new Error(`--archive and --sums go together, run from the archive's unpacked copy${build ? "" : `, which has version.json (looked in ${appDir})`}.`);
   const name = archive ? basename(archive) : "";
   const release: Release = archive && sums && build
     ? { ...build, archive: pathToFileURL(resolve(archive)).href, name, sums: pathToFileURL(resolve(sums)).href, binary: name !== "peel.tar.gz" }

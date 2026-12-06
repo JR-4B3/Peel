@@ -57,7 +57,8 @@ test("Apple Music counts as signed in once it records an active subscription", a
   expect(atlReady()).toBe(false);
 });
 
-test("a player that another process started counts until it ends, and a reused process ID does not", async () => {
+// The player's processes are found through /proc, so only on Linux.
+test.skipIf(process.platform !== "linux")("a player that another process started counts until it ends, and a reused process ID does not", async () => {
   mkdirSync(atlDirs().state, { recursive: true });
   // A process whose command line names the runtime, as the player's do, and one that does not.
   const player = Bun.spawn(["sh", "-c", "sleep 30", join(home, "runtime", "bin", "android-translation-layer")]);
