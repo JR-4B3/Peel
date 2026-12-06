@@ -32,7 +32,7 @@ This folder holds the patches and tools that run Apple Music under [Android Tran
 podman run --rm -v "$PWD:/peel:ro" -v "$PWD/out:/out" alpine:edge sh /peel/atl/tools/build-runtime.sh /out
 ```
 
-It installs Alpine's `android-translation-layer` package for the libraries it loads, then builds `bionic_translation`, `art_standalone` (JDK 8) and ATL (JDK 17, `-Ddownload_tool_deps=true`) at the commits the script pins, each with its patches from `patches/`. `tools/bundle.py` copies the result into one folder (see Runtime below), and the script packs it as `peel-hires-runtime-x86_64.tar.zst` with its SHA-256, the three projects' licences and a list of the Alpine packages in it.
+It installs Alpine's `android-translation-layer` package for the libraries it loads, then builds `bionic_translation`, `art_standalone` (JDK 8) and ATL (JDK 17, `-Ddownload_tool_deps=true`) at the commits the script pins, each with its patches from `patches/`. `tools/bundle.py` copies the result into one folder (see Runtime below), and the script packs it as `peel-hires-runtime-x86_64.tar.zst` with its SHA-256, the three projects' licences and a list of the Alpine packages in it. It takes about 15 minutes on four cores.
 
 `.github/workflows/hires-runtime.yml` runs the script for every change to `atl/`. A pushed tag such as `hires-runtime-2` publishes the archive as a prerelease. Peel uses a new runtime once `RUNTIME` in `src/atl.ts` names that tag and the archive's SHA-256.
 

@@ -7,7 +7,7 @@
 # usage, in a fresh alpine:edge x86_64 container, with Peel's folder mounted:
 #     sh atl/tools/build-runtime.sh OUT
 # for example: podman run --rm -v "$PWD:/peel:ro" -v "$PWD/out:/out" alpine:edge sh /peel/atl/tools/build-runtime.sh /out
-set -eu
+set -eu -o pipefail
 # One command per line: set -e does not stop at a failure inside an && list.
 
 BIONIC=6253dec7f24a57a94039a088cb436d880e92e3be
@@ -22,7 +22,7 @@ NAME=peel-hires-runtime-x86_64
 echo https://dl-cdn.alpinelinux.org/alpine/edge/testing >> /etc/apk/repositories
 apk add --no-cache \
 	android-translation-layer weston weston-backend-headless weston-shell-kiosk pipewire-alsa java-cacerts font-dejavu \
-	build-base git meson samurai python3 zip zstd bash binutils patch maven \
+	build-base git meson samurai python3 zip zstd tar bash binutils patch maven \
 	openjdk8-jdk openjdk17-jdk \
 	bsd-compat-headers elfutils-dev expat-dev icu-dev libandroidfw-dev libbsd-dev libcap-dev libpng-dev libselinux-dev \
 	libunwind-dev lz4-dev openssl-dev valgrind-dev wolfssl-jni-dev xz-dev zlib-dev libopensles-standalone-dev \
@@ -57,12 +57,13 @@ rm -rf "${OUT:?}/$NAME"
 python3 "$PEEL/atl/tools/bundle.py" "$OUT/$NAME"
 licences="$OUT/$NAME/usr/share/licenses/peel-hires-runtime"
 mkdir -p "$licences"
-cp "$WORK/android_translation_layer/COPYING" "$licences/android_translation_layer.COPYING" 2>/dev/null || cp "$WORK/android_translation_layer/LICENSE" "$licences/android_translation_layer.LICENSE"
+cp "$WORK/android_translation_layer/LICENSE.txt" "$licences/android_translation_layer.LICENSE.txt"
 for f in $(cd "$WORK/art_standalone" && find . -maxdepth 3 \( -name NOTICE -o -name LICENSE -o -name 'MODULE_LICENSE_*' \) | sort); do
 	mkdir -p "$licences/art_standalone/$(dirname "$f")"
 	cp "$WORK/art_standalone/$f" "$licences/art_standalone/$f"
 done
-cp "$WORK/bionic_translation/LICENSE"* "$licences/" 2>/dev/null || true
+# bionic_translation has no licence file: its sources carry MIT, Apache-2.0 and BSD headers, and NOTE names their origin.
+cp "$WORK/bionic_translation/NOTE" "$licences/bionic_translation.NOTE"
 {
 	echo "bionic_translation $BIONIC, art_standalone $ART, android_translation_layer $ATL, with Peel's atl/patches."
 	echo "Every other file comes from these Alpine edge packages (sources: https://gitlab.alpinelinux.org/alpine/aports):"
