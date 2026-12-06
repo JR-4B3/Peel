@@ -96,3 +96,14 @@ test.skipIf(!openssl)("a changed byte, another signer, a forged signature or a m
   failure(join(dir, "jar-only.apk"), "no APK signing block");
   failure(apk("empty-block.apk", () => []), "no v2 or v3 signature");
 });
+
+test.skipIf(!openssl)("a signer whose public key is not valid DER fails as an APK error", () => {
+  const path = apk("bad-key.apk", (parts, offset) => {
+    const { value } = signerBlock("v2", apple, parts, offset);
+    // The public key is the signer's last field; garbage of the same length takes its place.
+    const broken = Buffer.from(value), keyLength = new X509Certificate(apple.der).publicKey.export({ type: "spki", format: "der" }).length;
+    broken.fill(0x41, broken.length - keyLength);
+    return [{ id: 0x7109871a, value: broken }];
+  });
+  failure(path, "malformed");
+});

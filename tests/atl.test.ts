@@ -1,14 +1,14 @@
 // The parts of the hi-res player (src/atl.ts) that need no runtime: Apple Music's settings, the
 // sign-in check, and the guard against a second player beside a running one.
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applySettings, atlController, atlDirs, atlStatus, atlReady, playerElsewhere, signedIn } from "../src/atl";
+import { applySettings, atlController, atlDirs, atlStatus, installRuntime, atlReady, playerElsewhere, signedIn } from "../src/atl";
 
 const home = mkdtempSync(join(tmpdir(), "peel-atl-"));
 // Bun runs every test file in one process, so the folders go back afterwards.
-const saved = ["XDG_DATA_HOME", "XDG_STATE_HOME", "PEEL_ATL_RUNTIME"].map(name => [name, process.env[name]] as const);
+const saved = ["XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "PEEL_ATL_RUNTIME", "PEEL_ATL_RUNTIME_URL", "PEEL_ATL_RUNTIME_SHA256"].map(name => [name, process.env[name]] as const);
 afterAll(() => {
   for (const [name, value] of saved) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
   rmSync(home, { recursive: true, force: true });
@@ -77,4 +77,35 @@ test("a player that another process started counts until it ends, and a reused p
 
 test("starting the player without a runtime says how to set it up", async () => {
   await expect(atlController()).rejects.toThrow("peel --hires setup");
+});
+
+test.skipIf(!Bun.which("tar"))("the runtime downloads, must match its SHA-256, and unpacks with long paths and executable commands", async () => {
+  // An archive laid out as atl/tools/build-runtime.sh packs it, made with GNU tar.
+  const source = join(home, "source", "peel-hires-runtime-x86_64"), deep = join(source, "usr", "lib", "java", "dex", "android_translation_layer", "natives", "a-rather-long-folder-name");
+  mkdirSync(join(source, "bin"), { recursive: true }); mkdirSync(deep, { recursive: true });
+  writeFileSync(join(source, "bin", "android-translation-layer"), "#!/bin/sh\n", { mode: 0o755 });
+  writeFileSync(join(deep, "libtranslation_layer_main_with_a_long_name.so"), "library");
+  const tar = Bun.spawnSync(["tar", "-C", join(home, "source"), "-cf", "-", "peel-hires-runtime-x86_64"]).stdout;
+  const archive = Bun.zstdCompressSync(tar);
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(new Uint8Array(archive)) });
+  try {
+    delete process.env.PEEL_ATL_RUNTIME;
+    process.env.XDG_CACHE_HOME = join(home, "cache");
+    process.env.PEEL_ATL_RUNTIME_URL = server.url.toString();
+    // Another SHA-256: nothing is installed.
+    process.env.PEEL_ATL_RUNTIME_SHA256 = "0".repeat(64);
+    await expect(installRuntime(() => {})).rejects.toThrow("pinned SHA-256");
+    expect(existsSync(atlDirs().runtime)).toBe(false);
+    process.env.PEEL_ATL_RUNTIME_SHA256 = new Bun.CryptoHasher("sha256").update(archive).digest("hex");
+    expect(await installRuntime(() => {})).toBe(true);
+    const runtime = atlDirs().runtime;
+    expect(statSync(join(runtime, "bin", "android-translation-layer")).mode & 0o111).not.toBe(0);
+    expect(readFileSync(join(runtime, "usr", "lib", "java", "dex", "android_translation_layer", "natives", "a-rather-long-folder-name", "libtranslation_layer_main_with_a_long_name.so"), "utf8")).toBe("library");
+    // The same runtime again is not downloaded.
+    expect(await installRuntime(() => {})).toBe(false);
+  } finally {
+    server.stop(true);
+    process.env.PEEL_ATL_RUNTIME = join(home, "runtime");
+    delete process.env.PEEL_ATL_RUNTIME_URL; delete process.env.PEEL_ATL_RUNTIME_SHA256;
+  }
 });

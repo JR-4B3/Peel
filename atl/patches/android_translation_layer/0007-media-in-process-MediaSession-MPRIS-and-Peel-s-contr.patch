@@ -44,12 +44,12 @@ Subject: [PATCH 7/7] media: in-process MediaSession, MPRIS and Peel's control
  .../media/session/MediaController.java        | 257 ++++++++++-
  .../android/media/session/MediaSession.java   | 400 +++++++++++++++---
  .../android/media/session/PeelControl.java    | 258 +++++++++++
- .../android/media/session/PeelPlayback.java   |  29 ++
+ .../android/media/session/PeelPlayback.java   |  32 ++
  .../android/media/session/PlaybackState.java  | 293 +++++++++++--
  .../service/media/MediaBrowserService.java    | 100 ++++-
  src/api-impl/meson.build                      |   3 +
  src/main-executable/main.c                    |   3 +-
- 16 files changed, 2328 insertions(+), 149 deletions(-)
+ 16 files changed, 2331 insertions(+), 149 deletions(-)
  create mode 100644 src/api-impl/android/media/PlaybackParams.java
  create mode 100644 src/api-impl/android/media/RemoteControlClient.java
  create mode 100644 src/api-impl/android/media/browse/MediaBrowser.java
@@ -2411,10 +2411,10 @@ index 00000000..9fe1768b
 +}
 diff --git a/src/api-impl/android/media/session/PeelPlayback.java b/src/api-impl/android/media/session/PeelPlayback.java
 new file mode 100644
-index 00000000..fde3fd04
+index 00000000..2cba5cd2
 --- /dev/null
 +++ b/src/api-impl/android/media/session/PeelPlayback.java
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,32 @@
 +package android.media.session;
 +
 +import android.app.Instrumentation;
@@ -2432,6 +2432,9 @@ index 00000000..fde3fd04
 +
 +	@Override
 +	public void onCreate(Bundle arguments) {
++		/* Android reports unclosed files only for debuggable apps under StrictMode. Apple's HLS
++		 * downloader leaves its segment files to the finalizer, which logged a stack trace each. */
++		dalvik.system.CloseGuard.setEnabled(false);
 +		PeelControl.start();
 +		Context context = ATLLoadedApp.getPrimaryApplication().getApplication();
 +		String service = System.getenv("PEEL_PLAYBACK_SERVICE");

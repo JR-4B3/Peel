@@ -38,8 +38,8 @@ Subject: [PATCH 6/7] AudioTrack: bit-perfect high-resolution PCM
  .../android_media_AudioTrack.h                |  52 ++-
  src/api-impl/android/media/AudioFormat.java   |  22 ++
  src/api-impl/android/media/AudioManager.java  |   2 +-
- src/api-impl/android/media/AudioTrack.java    | 280 +++++++++++++--
- 7 files changed, 605 insertions(+), 140 deletions(-)
+ src/api-impl/android/media/AudioTrack.java    | 284 +++++++++++++--
+ 7 files changed, 609 insertions(+), 140 deletions(-)
 
 diff --git a/src/api-impl-jni/audio/android_media_AudioTrack.c b/src/api-impl-jni/audio/android_media_AudioTrack.c
 index 78d094f1..22b9fc5d 100644
@@ -730,7 +730,7 @@ index 14693853..43d3a5e6 100644
  
  	public AudioDeviceInfo[] getDevices(int mode) {
 diff --git a/src/api-impl/android/media/AudioTrack.java b/src/api-impl/android/media/AudioTrack.java
-index c7d79464..d1dd09cc 100644
+index c7d79464..51434a22 100644
 --- a/src/api-impl/android/media/AudioTrack.java
 +++ b/src/api-impl/android/media/AudioTrack.java
 @@ -12,6 +12,11 @@ public class AudioTrack {
@@ -832,7 +832,7 @@ index c7d79464..d1dd09cc 100644
  		return 0; // SUCCESS
  	}
  
-@@ -74,24 +122,106 @@ public class AudioTrack {
+@@ -74,24 +122,110 @@ public class AudioTrack {
  		return this.frames;
  	}
  
@@ -900,10 +900,14 @@ index c7d79464..d1dd09cc 100644
 +		}
  	}
  
-+	/* In streaming mode the samples already written still play, as on Android. */
++	/* In streaming mode the samples already written still play, as on Android. A paused track
++	 * would never play them, so it drops them and its position starts again at 0. */
  	public void stop() {
 -		System.out.println("STUB: AudioTrack.stop()\n");
++		boolean paused = playbackState == PLAYSTATE_PAUSED;
  		playbackState = PLAYSTATE_STOPPED;
++		if (paused)
++			flush();
  	}
  
 +	/* Drops what was written but not played. Android ignores it while playing. */
@@ -945,7 +949,7 @@ index c7d79464..d1dd09cc 100644
  	}
  
  	public int getState() {
-@@ -99,6 +229,10 @@ public class AudioTrack {
+@@ -99,6 +233,10 @@ public class AudioTrack {
  	}
  
  	public int write(byte[] audioData, int offsetInBytes, int sizeInBytes) {
@@ -956,7 +960,7 @@ index c7d79464..d1dd09cc 100644
  		/* sanity check the parameters before calling native_write */
  		if ((audioData == null)
  		    || (offsetInBytes < 0) || (sizeInBytes < 0)
-@@ -107,17 +241,47 @@ public class AudioTrack {
+@@ -107,17 +245,47 @@ public class AudioTrack {
  			return ERROR_BAD_VALUE;
  		}
  
@@ -1011,7 +1015,7 @@ index c7d79464..d1dd09cc 100644
  		return ret;
  	}
  
-@@ -129,15 +293,57 @@ public class AudioTrack {
+@@ -129,15 +297,57 @@ public class AudioTrack {
  		    || (offsetInShorts + sizeInShorts > audioData.length)) {
  			return ERROR_BAD_VALUE;
  		}
@@ -1072,7 +1076,7 @@ index c7d79464..d1dd09cc 100644
  	public int getAudioSessionId() {
  		return sessionId;
  	}
-@@ -147,8 +353,7 @@ public class AudioTrack {
+@@ -147,8 +357,7 @@ public class AudioTrack {
  	}
  
  	public int setStereoVolume(float leftVolume, float rightVolume) {
@@ -1082,7 +1086,7 @@ index c7d79464..d1dd09cc 100644
  	}
  
  	public int getPlayState() {
-@@ -156,17 +361,32 @@ public class AudioTrack {
+@@ -156,17 +365,32 @@ public class AudioTrack {
  	}
  
  	public void pause() {
@@ -1119,7 +1123,7 @@ index c7d79464..d1dd09cc 100644
  		return 0;
  	}
  
-@@ -177,9 +397,13 @@ public class AudioTrack {
+@@ -177,9 +401,13 @@ public class AudioTrack {
  	private native int native_getPlaybackHeadPosition();
  	public native void native_play();
  	public native void native_pause();

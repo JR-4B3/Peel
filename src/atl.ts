@@ -198,6 +198,9 @@ async function start(): Promise<Access> {
   stopWithSignals();
   const dirs = atlDirs(), files = apks();
   if (!runtimeInstalled()) throw new Error("The hi-res runtime is not installed. Run: peel --hires setup");
+  // A Peel update can bring a new runtime.
+  if (RUNTIME.sha256 && !runtimeCurrent()) await installRuntime(() => {}, true);
+  interrupted();
   if (!files) throw new Error("Apple Music is not installed for hi-res. Run: peel --hires setup");
   if (!signedIn()) throw new Error("Apple Music is not signed in. Run: peel --hires signin");
   await Promise.all([dirs.state, dirs.cache, dirs.app].map(dir => mkdir(dir, { recursive: true, mode: 0o700 })));
@@ -260,13 +263,78 @@ export async function atlStop() {
 
 // ---- Setup: runtime, Apple Music, sign-in ------------------------------------------------------
 
+// The runtime, built from atl/ by .github/workflows/hires-runtime.yml and published as a release
+// asset. Peel trusts only the archive with this SHA-256, so a new runtime comes with a new Peel.
+const RUNTIME = { tag: "hires-runtime-1", sha256: "" };
+const RUNTIME_NAME = "peel-hires-runtime-x86_64";
+// The SHA-256 of the archive a runtime folder was unpacked from.
+const runtimeMark = () => join(atlDirs().runtime, ".peel-runtime");
+// A runtime from PEEL_ATL_RUNTIME, as a developer builds it, is always the one to use.
+// PEEL_ATL_RUNTIME_URL and PEEL_ATL_RUNTIME_SHA256 name another archive, for tests and trials.
+const runtimeSha = () => process.env.PEEL_ATL_RUNTIME_SHA256 || RUNTIME.sha256;
+const runtimeCurrent = () => !!process.env.PEEL_ATL_RUNTIME || (() => { try { return readFileSync(runtimeMark(), "utf8").trim() === runtimeSha(); } catch { return false; } })();
+
+// The files of a tar archive (ustar, with GNU or pax long names), without its top folder, written
+// into dest. Only folders and plain files: the runtime has no links.
+async function untar(tar: Uint8Array, dest: string) {
+  const data = Buffer.from(tar.buffer, tar.byteOffset, tar.byteLength);
+  const text = (at: number, length: number) => data.toString("utf8", at, at + length).replace(/\0.*$/s, "");
+  let longName: string | undefined;
+  for (let at = 0; at + 512 <= data.length;) {
+    if (data.subarray(at, at + 512).every(byte => byte === 0)) break;
+    const size = parseInt(text(at + 124, 12).trim() || "0", 8), mode = parseInt(text(at + 100, 8).trim() || "644", 8), type = text(at + 156, 1) || "0";
+    const prefix = text(at + 345, 155), body = data.subarray(at + 512, at + 512 + size);
+    let name = longName ?? (prefix ? `${prefix}/${text(at, 100)}` : text(at, 100));
+    longName = undefined;
+    at += 512 + Math.ceil(size / 512) * 512;
+    if (type === "L") { longName = body.toString("utf8").replace(/\0.*$/s, ""); continue; }
+    if (type === "x") { longName = /(?:^|\n)\d+ path=([^\n]*)\n/.exec(body.toString("utf8"))?.[1]; continue; }
+    if (type === "g") continue;
+    name = name.split("/").slice(1).join("/").replace(/\/$/, "");
+    if (!name) continue;
+    if (name.startsWith("/") || name.split("/").includes("..")) throw new Error(`The hi-res runtime holds an unsafe path: ${name}`);
+    const path = join(dest, name);
+    if (type === "5") await mkdir(path, { recursive: true });
+    else if (type === "0") { await mkdir(join(path, ".."), { recursive: true }); await writeFile(path, body, { mode: mode & 0o755 }); }
+    else throw new Error(`The hi-res runtime holds an entry of type ${type}: ${name}`);
+  }
+}
+
+// Downloads the pinned runtime when the installed one is missing or another, checks its SHA-256
+// and swaps it in. A host starting the player calls it too, so a Peel update brings its runtime.
+export async function installRuntime(say: (text: string) => void = console.log, fromHost = false) {
+  if (runtimeCurrent()) return false;
+  // The host replaces it only while its own player is stopped; anyone else waits for Peel to close.
+  if (!fromHost) refuseWhilePlaying();
+  if (!runtimeSha()) throw new Error("This Peel has no hi-res runtime to download yet. Build one with atl/tools/build-runtime.sh and set PEEL_ATL_RUNTIME.");
+  const dirs = atlDirs(), url = process.env.PEEL_ATL_RUNTIME_URL || `https://github.com/${process.env.PEEL_REPOSITORY ?? "JR-4B3/Peel"}/releases/download/${RUNTIME.tag}/${RUNTIME_NAME}.tar.zst`;
+  say("Downloading the hi-res runtime (about 40 MB)...");
+  const response = await fetch(url, { signal: AbortSignal.timeout(600_000) });
+  if (!response.ok) throw new Error(`Downloading the hi-res runtime failed: HTTP ${response.status}`);
+  const archive = new Uint8Array(await response.arrayBuffer());
+  const sum = new Bun.CryptoHasher("sha256").update(archive).digest("hex");
+  if (sum !== runtimeSha()) throw new Error("The downloaded hi-res runtime does not match its pinned SHA-256.");
+  const fresh = `${dirs.runtime}.new`, old = `${dirs.runtime}.old`;
+  await rm(fresh, { recursive: true, force: true });
+  await mkdir(fresh, { recursive: true, mode: 0o700 });
+  await untar(Bun.zstdDecompressSync(archive), fresh);
+  if (!existsSync(join(fresh, "bin", "android-translation-layer"))) throw new Error("The downloaded hi-res runtime is incomplete.");
+  await writeFile(join(fresh, ".peel-runtime"), sum);
+  await rm(old, { recursive: true, force: true });
+  if (existsSync(dirs.runtime)) await rename(dirs.runtime, old);
+  await rename(fresh, dirs.runtime);
+  await rm(old, { recursive: true, force: true });
+  say("Hi-res runtime installed.");
+  return true;
+}
+
 async function apkeep(say: (text: string) => void) {
   const dirs = atlDirs(), bin = join(dirs.downloads, "apkeep");
   const valid = async (path: string) => existsSync(path) && new Bun.CryptoHasher("sha256").update(await Bun.file(path).arrayBuffer()).digest("hex") === APKEEP_SHA256;
   if (!await valid(bin)) {
     say(`Downloading apkeep ${APKEEP_VERSION}...`);
     await mkdir(dirs.downloads, { recursive: true, mode: 0o700 });
-    const response = await fetch(`https://github.com/EFForg/apkeep/releases/download/${APKEEP_VERSION}/apkeep-x86_64-unknown-linux-gnu`);
+    const response = await fetch(`https://github.com/EFForg/apkeep/releases/download/${APKEEP_VERSION}/apkeep-x86_64-unknown-linux-gnu`, { signal: AbortSignal.timeout(300_000) });
     if (!response.ok) throw new Error(`Downloading apkeep failed: HTTP ${response.status}`);
     await Bun.write(`${bin}.part`, response);
     if (!await valid(`${bin}.part`)) { await rm(`${bin}.part`, { force: true }); throw new Error("apkeep does not match its pinned SHA-256."); }
@@ -280,19 +348,33 @@ async function apkeep(say: (text: string) => void) {
 // deflated entries only, which is what XAPKs hold.
 async function unzip(file: string, dest: string, take: (name: string) => boolean) {
   const zip = Buffer.from(await Bun.file(file).arrayBuffer());
+  const damaged = () => new Error("The Apple Music download is damaged.");
   let eocd = zip.length - 22;
-  while (eocd >= 0 && zip.readUInt32LE(eocd) !== 0x06054b50) eocd--;
+  // The end record's own comment length must reach the file's end, so a match inside the comment does not count.
+  while (eocd >= 0 && !(zip.readUInt32LE(eocd) === 0x06054b50 && eocd + 22 + zip.readUInt16LE(eocd + 20) === zip.length)) eocd--;
   if (eocd < 0) throw new Error("The Apple Music download is not a ZIP file.");
-  const count = zip.readUInt16LE(eocd + 10), names: string[] = [];
-  for (let at = zip.readUInt32LE(eocd + 16), n = 0; n < count; n++) {
-    const method = zip.readUInt16LE(at + 10), size = zip.readUInt32LE(at + 20), nameLength = zip.readUInt16LE(at + 28);
-    const extra = zip.readUInt16LE(at + 30), comment = zip.readUInt16LE(at + 32), local = zip.readUInt32LE(at + 42);
-    const name = zip.toString("utf8", at + 46, at + 46 + nameLength);
-    at += 46 + nameLength + extra + comment;
+  const entries: { name: string; method: number; size: number; length: number; local: number }[] = [];
+  try {
+    for (let at = zip.readUInt32LE(eocd + 16), n = zip.readUInt16LE(eocd + 10); n > 0; n--) {
+      if (zip.readUInt32LE(at) !== 0x02014b50) throw damaged();
+      const nameLength = zip.readUInt16LE(at + 28);
+      entries.push({ method: zip.readUInt16LE(at + 10), size: zip.readUInt32LE(at + 20), length: zip.readUInt32LE(at + 24),
+        local: zip.readUInt32LE(at + 42), name: zip.toString("utf8", at + 46, at + 46 + nameLength) });
+      at += 46 + nameLength + zip.readUInt16LE(at + 30) + zip.readUInt16LE(at + 32);
+    }
+  } catch (error) { throw error instanceof RangeError ? damaged() : error; }
+  const names: string[] = [];
+  for (const { name, method, size, length, local } of entries) {
     if (!take(name) || name.includes("/") || name.startsWith(".")) continue;
+    if (local + 30 > zip.length || zip.readUInt32LE(local) !== 0x04034b50) throw damaged();
     const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28), data = zip.subarray(start, start + size);
+    if (data.length !== size) throw damaged();
     if (method !== 0 && method !== 8) throw new Error(`${name} uses an unsupported compression.`);
-    await writeFile(join(dest, name), method === 8 ? inflateRawSync(data) : data, { mode: 0o600 });
+    // The recorded size bounds the inflated data, so a damaged entry cannot fill the memory.
+    let content = data;
+    if (method === 8) try { content = inflateRawSync(data, { maxOutputLength: Math.max(length, 1) }); } catch { throw damaged(); }
+    if (content.length !== length) throw damaged();
+    await writeFile(join(dest, name), content, { mode: 0o600 });
     names.push(name);
   }
   return names;
@@ -302,7 +384,8 @@ async function unzip(file: string, dest: string, take: (name: string) => boolean
 // host starts the new version the next time it starts the player.
 export async function updateApple(say: (text: string) => void = console.log, force = false) {
   const dirs = atlDirs(), bin = await apkeep(say);
-  const list = Bun.spawnSync([bin, "-l", "-a", APPLE, "-d", "apk-pure", "-o", "arch=x86_64"], { stdout: "pipe", stderr: "pipe" });
+  // apkeep has no timeouts of its own, and a stalled download would hang the update.
+  const list = Bun.spawnSync([bin, "-l", "-a", APPLE, "-d", "apk-pure", "-o", "arch=x86_64"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
   const want = list.stdout.toString().trim().split("\n").pop()?.split(",").map(part => part.replace(/^[ |]*/, "").trim()).filter(Boolean).pop();
   if (!want || !/^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/.test(want)) throw new Error("Could not read the newest Apple Music version.");
   if (apks()?.version === want && !force) { say(`Apple Music ${want} is current.`); return false; }
@@ -311,9 +394,9 @@ export async function updateApple(say: (text: string) => void = console.log, for
   await mkdir(dirs.downloads, { recursive: true, mode: 0o700 });
   const work = await mkdtemp(join(dirs.downloads, "apple-"));
   try {
-    const got = Bun.spawnSync([bin, "-a", `${APPLE}@${want}`, "-d", "apk-pure", "-o", "acknowledge_dangers=true,arch=x86_64", work], { stdout: "ignore", stderr: "pipe" });
+    const got = Bun.spawnSync([bin, "-a", `${APPLE}@${want}`, "-d", "apk-pure", "-o", "acknowledge_dangers=true,arch=x86_64", work], { stdout: "ignore", stderr: "pipe", timeout: 1_800_000 });
     const xapk = (await readdir(work)).find(name => name.endsWith(".xapk"));
-    if (got.exitCode !== 0 || !xapk) throw new Error(`The Apple Music download failed: ${got.stderr.toString().trim().split("\n").pop() ?? ""}`);
+    if (got.exitCode !== 0 || !xapk) throw new Error(`The Apple Music download failed: ${got.signalCode ? "it took longer than 30 minutes" : got.stderr.toString().trim().split("\n").pop() ?? ""}`);
     const unpacked = join(work, "apks");
     await mkdir(unpacked);
     const names = await unzip(join(work, xapk), unpacked, name => name === `${APPLE}.apk` || /^config\.(x86_64|[a-z]*dpi)\.apk$/.test(name));
@@ -375,7 +458,7 @@ export async function signIn(say: (text: string) => void = console.log) {
 
 export async function atlSetup(say: (text: string) => void = console.log) {
   if (!atlSupported()) throw new Error("Hi-res playback runs on Linux on x86_64 computers.");
-  if (!runtimeInstalled()) throw new Error(`The hi-res runtime is missing in ${atlDirs().runtime}. Build it with atl/tools/bundle.py, or set PEEL_ATL_RUNTIME.`);
+  await installRuntime(say);
   await updateApple(say);
   if (!signedIn()) await signIn(say);
   await applySettings();
@@ -385,7 +468,7 @@ export async function atlSetup(say: (text: string) => void = console.log) {
 export function atlStatus() {
   const dirs = atlDirs();
   return {
-    runtime: runtimeInstalled() ? dirs.runtime : "missing", apple: apks()?.version ?? "missing", signedIn: signedIn(),
+    runtime: runtimeInstalled() ? `${dirs.runtime}${runtimeCurrent() ? "" : " (outdated)"}` : "missing", apple: apks()?.version ?? "missing", signedIn: signedIn(),
     running: running && alive(running.atl) ? running.atl.pid : playerPids()[0], logs: dirs.state,
   };
 }

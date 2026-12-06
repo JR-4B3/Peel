@@ -73,7 +73,7 @@ Apple's web player streams AAC at 256 kbps, and Apple decrypts Hi-Res Lossless o
 
 ```sh
 peel --hires setup    # download the runtime and Apple Music, then sign in once in a window
-peel --hires update   # install a newer Apple Music
+peel --hires update   # install a newer Apple Music, and the runtime this Peel pins
 peel --hires status   # show what is installed
 ```
 

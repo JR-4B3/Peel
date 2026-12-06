@@ -63,72 +63,79 @@ const fingerprint = (der: Buffer) => createHash("sha256").update(der).digest("he
 export function verifyApk(path: string, certificate: string) {
   const fd = openSync(path, "r");
   try {
-    const size = fstatSync(fd).size;
-    const tailLength = Math.min(size, 65535 + 22), tail = read(fd, size - tailLength, tailLength);
-    let eocdAt = -1;
-    for (let at = tail.length - 22; at >= 0; at--) {
-      if (tail.readUInt32LE(at) === 0x06054b50 && at + 22 + tail.readUInt16LE(at + 20) === tail.length) { eocdAt = at; break; }
-    }
-    if (eocdAt < 0) throw new ApkError("not a ZIP file");
-    const eocd = Buffer.from(tail.subarray(eocdAt));
-    const cdSize = eocd.readUInt32LE(12), cdOffset = eocd.readUInt32LE(16);
-    if (cdOffset + cdSize !== size - tailLength + eocdAt) throw new ApkError("the central directory is not where the end record says");
-    if (cdOffset < 32) throw new ApkError("no APK signing block");
-    const footer = read(fd, cdOffset - 24, 24);
-    if (footer.subarray(8).toString("latin1") !== MAGIC) throw new ApkError("no APK signing block (JAR-only signatures are not accepted)");
-    const blockSize = Number(footer.readBigUInt64LE(0)), blockStart = cdOffset - blockSize - 8;
-    if (blockSize < 24 || blockStart < 0) throw new ApkError("the signing block has an invalid size");
-    const block = read(fd, blockStart, blockSize + 8);
-    if (Number(block.readBigUInt64LE(0)) !== blockSize) throw new ApkError("the signing block's two sizes differ");
-    // The end record as it was signed: with the central directory directly after the contents.
-    const signedEocd = Buffer.from(eocd); signedEocd.writeUInt32LE(blockStart, 16);
-    const sections: [number, number][] = [[0, blockStart], [cdOffset, cdOffset + cdSize]];
-    const digests = new Map<string, Buffer>();
-    const pairs = new Reader(block, 8, block.length - 24);
-    let found = 0;
-    while (pairs.left > 0) {
-      const length = pairs.u64(), id = pairs.u32(), value = pairs.bytes(length - 4);
-      const scheme = SCHEMES[id];
-      if (!scheme) continue;
-      found++;
-      const signers = new Reader(value).prefixed();
-      if (!signers.left) throw new ApkError(`the ${scheme} block has no signer`);
-      while (signers.left) {
-        const signer = signers.prefixed();
-        const signedData = signer.prefixed(), signedBytes = signedData.rest();
-        if (scheme !== "v2") { signer.u32(); signer.u32(); } // minimum and maximum SDK
-        const signatures = signer.prefixed(), publicKey = signer.prefixed().rest();
-        // The signed data: digests, certificates, then (v3) the SDK range and attributes.
-        const data = new Reader(signedBytes), digestList = data.prefixed(), certificates = data.prefixed();
-        const firstCertificate = certificates.prefixed().rest();
-        if (fingerprint(firstCertificate) !== certificate.toUpperCase()) throw new ApkError(`the ${scheme} signer is not the expected certificate`);
-        const key = createPublicKey({ key: publicKey, format: "der", type: "spki" });
-        if (!new X509Certificate(firstCertificate).publicKey.equals(key)) throw new ApkError(`the ${scheme} public key is not the certificate's`);
-        // The strongest supported signature is checked, as Android does.
-        let best: { id: number; signature: Buffer } | undefined;
-        while (signatures.left) {
-          const entry = signatures.prefixed(), algorithm = entry.u32(), signature = entry.prefixed().rest();
-          if (ALGORITHMS[algorithm] && (!best || (ALGORITHMS[algorithm]!.digest === "sha512" && ALGORITHMS[best.id]!.digest !== "sha512"))) best = { id: algorithm, signature };
-        }
-        if (!best) throw new ApkError(`the ${scheme} signer has no supported signature`);
-        const algorithm = ALGORITHMS[best.id]!;
-        const options = algorithm.key === "rsa-pss"
-          ? { key, padding: constants.RSA_PKCS1_PSS_PADDING, saltLength: algorithm.digest === "sha256" ? 32 : 64 }
-          : { key };
-        if (!verify(algorithm.digest, signedBytes, options, best.signature)) throw new ApkError(`the ${scheme} signature does not verify`);
-        let expected: Buffer | undefined;
-        while (digestList.left) {
-          const entry = digestList.prefixed(), id = entry.u32(), digest = entry.prefixed().rest();
-          if (id === best.id) expected = digest;
-        }
-        if (!expected) throw new ApkError(`the ${scheme} signer has no digest for its signature`);
-        const name = algorithm.digest;
-        if (!digests.has(name)) digests.set(name, contentDigest(fd, sections, signedEocd, name));
-        if (!digests.get(name)!.equals(expected)) throw new ApkError(`the APK's contents do not match its ${scheme} signature`);
-      }
-    }
-    if (!found) throw new ApkError("no v2 or v3 signature");
+    check(fd, certificate);
+  } catch (error) {
+    // Node's DER and key parsers throw their own errors on malformed certificates and keys.
+    throw error instanceof ApkError ? error : new ApkError(`the signature data is malformed: ${(error as Error).message}`);
   } finally { closeSync(fd); }
+}
+
+function check(fd: number, certificate: string) {
+  const size = fstatSync(fd).size;
+  const tailLength = Math.min(size, 65535 + 22), tail = read(fd, size - tailLength, tailLength);
+  let eocdAt = -1;
+  for (let at = tail.length - 22; at >= 0; at--) {
+    if (tail.readUInt32LE(at) === 0x06054b50 && at + 22 + tail.readUInt16LE(at + 20) === tail.length) { eocdAt = at; break; }
+  }
+  if (eocdAt < 0) throw new ApkError("not a ZIP file");
+  const eocd = Buffer.from(tail.subarray(eocdAt));
+  const cdSize = eocd.readUInt32LE(12), cdOffset = eocd.readUInt32LE(16);
+  if (cdOffset + cdSize !== size - tailLength + eocdAt) throw new ApkError("the central directory is not where the end record says");
+  if (cdOffset < 32) throw new ApkError("no APK signing block");
+  const footer = read(fd, cdOffset - 24, 24);
+  if (footer.subarray(8).toString("latin1") !== MAGIC) throw new ApkError("no APK signing block (JAR-only signatures are not accepted)");
+  const blockSize = Number(footer.readBigUInt64LE(0)), blockStart = cdOffset - blockSize - 8;
+  if (blockSize < 24 || blockStart < 0) throw new ApkError("the signing block has an invalid size");
+  const block = read(fd, blockStart, blockSize + 8);
+  if (Number(block.readBigUInt64LE(0)) !== blockSize) throw new ApkError("the signing block's two sizes differ");
+  // The end record as it was signed: with the central directory directly after the contents.
+  const signedEocd = Buffer.from(eocd); signedEocd.writeUInt32LE(blockStart, 16);
+  const sections: [number, number][] = [[0, blockStart], [cdOffset, cdOffset + cdSize]];
+  const digests = new Map<string, Buffer>();
+  const pairs = new Reader(block, 8, block.length - 24);
+  let found = 0;
+  while (pairs.left > 0) {
+    const length = pairs.u64(), id = pairs.u32(), value = pairs.bytes(length - 4);
+    const scheme = SCHEMES[id];
+    if (!scheme) continue;
+    found++;
+    const signers = new Reader(value).prefixed();
+    if (!signers.left) throw new ApkError(`the ${scheme} block has no signer`);
+    while (signers.left) {
+      const signer = signers.prefixed();
+      const signedData = signer.prefixed(), signedBytes = signedData.rest();
+      if (scheme !== "v2") { signer.u32(); signer.u32(); } // minimum and maximum SDK
+      const signatures = signer.prefixed(), publicKey = signer.prefixed().rest();
+      // The signed data: digests, certificates, then (v3) the SDK range and attributes.
+      const data = new Reader(signedBytes), digestList = data.prefixed(), certificates = data.prefixed();
+      const firstCertificate = certificates.prefixed().rest();
+      if (fingerprint(firstCertificate) !== certificate.toUpperCase()) throw new ApkError(`the ${scheme} signer is not the expected certificate`);
+      const key = createPublicKey({ key: publicKey, format: "der", type: "spki" });
+      if (!new X509Certificate(firstCertificate).publicKey.equals(key)) throw new ApkError(`the ${scheme} public key is not the certificate's`);
+      // The strongest supported signature is checked, as Android does.
+      let best: { id: number; signature: Buffer } | undefined;
+      while (signatures.left) {
+        const entry = signatures.prefixed(), algorithm = entry.u32(), signature = entry.prefixed().rest();
+        if (ALGORITHMS[algorithm] && (!best || (ALGORITHMS[algorithm]!.digest === "sha512" && ALGORITHMS[best.id]!.digest !== "sha512"))) best = { id: algorithm, signature };
+      }
+      if (!best) throw new ApkError(`the ${scheme} signer has no supported signature`);
+      const algorithm = ALGORITHMS[best.id]!;
+      const options = algorithm.key === "rsa-pss"
+        ? { key, padding: constants.RSA_PKCS1_PSS_PADDING, saltLength: algorithm.digest === "sha256" ? 32 : 64 }
+        : { key };
+      if (!verify(algorithm.digest, signedBytes, options, best.signature)) throw new ApkError(`the ${scheme} signature does not verify`);
+      let expected: Buffer | undefined;
+      while (digestList.left) {
+        const entry = digestList.prefixed(), id = entry.u32(), digest = entry.prefixed().rest();
+        if (id === best.id) expected = digest;
+      }
+      if (!expected) throw new ApkError(`the ${scheme} signer has no digest for its signature`);
+      const name = algorithm.digest;
+      if (!digests.has(name)) digests.set(name, contentDigest(fd, sections, signedEocd, name));
+      if (!digests.get(name)!.equals(expected)) throw new ApkError(`the APK's contents do not match its ${scheme} signature`);
+    }
+  }
+  if (!found) throw new ApkError("no v2 or v3 signature");
 }
 
 if (import.meta.main) {

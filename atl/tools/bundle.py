@@ -16,12 +16,14 @@ import glob, os, re, shutil, stat, subprocess as sp, sys, tempfile
 
 OUT = os.path.abspath(sys.argv[1])
 LOADER = "/lib/ld-musl-x86_64.so.1"
-SEARCH = ["/usr/lib/art", "/usr/lib", "/lib", "/usr/lib/java/dex/art/natives", "/usr/lib/java/dex/android_translation_layer/natives", "/usr/lib/pipewire-0.3", "/usr/lib/weston", "/usr/lib/libweston-16"]
+# libweston's folder carries its major version, which changes with Alpine's Weston.
+WESTON_MODULES = sorted(glob.glob("/usr/lib/libweston-*/headless-backend.so"))[-1].rsplit("/", 1)[0]
+SEARCH = ["/usr/lib/art", "/usr/lib", "/lib", "/usr/lib/java/dex/art/natives", "/usr/lib/java/dex/android_translation_layer/natives", "/usr/lib/pipewire-0.3", "/usr/lib/weston", WESTON_MODULES]
 
 # Files that start a process or that something dlopen()s by path.
 ROOTS = [
     "/usr/bin/android-translation-layer", "/usr/bin/dex2oat", "/usr/bin/weston",
-    "/usr/lib/libweston-16/headless-backend.so", "/usr/lib/weston/kiosk-shell.so",
+    f"{WESTON_MODULES}/headless-backend.so", "/usr/lib/weston/kiosk-shell.so",
     "/usr/lib/alsa-lib/libasound_module_pcm_pipewire.so",
     "/usr/lib/spa-0.2/support/libspa-support.so", "/usr/lib/spa-0.2/audioconvert/libspa-audioconvert.so",
     *[f"/usr/lib/pipewire-0.3/libpipewire-module-{m}.so" for m in
@@ -29,14 +31,19 @@ ROOTS = [
     *glob.glob("/usr/lib/art/*.so"), *glob.glob("/usr/lib/java/dex/**/*.so", recursive=True),
     *glob.glob("/usr/lib/lib*_bio.so.0"),
 ]
-# Folders copied as they are.
+# Folders copied as they are. ALSA needs none of /usr/share/alsa: it reads only etc/peel/asound.conf.
 DATA = ["/usr/lib/java/dex", "/usr/share/atl", "/usr/share/bionic_translation", "/usr/share/X11/xkb",
-        "/usr/share/alsa", "/usr/share/pipewire/client.conf", "/etc/fonts", *glob.glob("/usr/share/icu/*/icudt*.dat")]
-STUBS = {"libwebkitgtk-6.0.so.4", "libjavascriptcoregtk-6.0.so.1", "libavcodec.so.63", "libswscale.so.10",
-         "libspeechd.so.2", "libEGL.so.1", "libGL.so.1", "libGLESv2.so.2", "libgbm.so.1",
-         # GTK's video playback, printing and PDF fonts.
-         "libgstreamer-1.0.so.0", "libgstplay-1.0.so.0", "libgstvideo-1.0.so.0", "libgstgl-1.0.so.0",
-         "libgstallocators-1.0.so.0", "libcups.so.2", "libharfbuzz-subset.so.0"}
+        "/usr/share/pipewire/client.conf", "/etc/fonts", *glob.glob("/usr/share/icu/*/icudt*.dat")]
+# The stubbed libraries by name without the version after ".so.", which changes with Alpine's.
+STUB_NAMES = {"libwebkitgtk-6.0", "libjavascriptcoregtk-6.0", "libavcodec", "libswscale",
+              "libspeechd", "libEGL", "libGL", "libGLESv2", "libgbm",
+              # GTK's video playback, printing and PDF fonts.
+              "libgstreamer-1.0", "libgstplay-1.0", "libgstvideo-1.0", "libgstgl-1.0",
+              "libgstallocators-1.0", "libcups", "libharfbuzz-subset"}
+
+
+def stub(name):
+    return name.split(".so")[0] in STUB_NAMES
 
 
 def elf(path):
@@ -79,7 +86,7 @@ while queue:
         continue
     files[path] = True
     for name in needed(path):
-        if name in STUBS:
+        if stub(name):
             stubbed.add(name)
         elif name.startswith("libc.musl"):
             continue
@@ -152,7 +159,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 # Strip. The libraries are found through the loader's --library-path in the commands below:
 # patchelf --set-rpath moves sections, and GTK's built-in resources then no longer load.
-lib_dirs = sorted({os.path.dirname(find(n)) for p in files for n in needed(p) if n not in STUBS and not n.startswith("libc.musl")} | {"/usr/lib", "/lib"})
+lib_dirs = sorted({os.path.dirname(find(n)) for p in files for n in needed(p) if not stub(n) and not n.startswith("libc.musl")} | {"/usr/lib", "/lib"})
 for p in copied:
     if elf(p):
         os.chmod(p, os.stat(p).st_mode | stat.S_IWUSR)
@@ -177,7 +184,7 @@ settings = {
         "SPA_PLUGIN_DIR": "$root/usr/lib/spa-0.2", "PIPEWIRE_CONFIG_DIR": "$root/usr/share/pipewire"},
     "dex2oat": {"ICU_DATA": "$root" + icu},
     "weston": {"XKB_CONFIG_ROOT": "$root/usr/share/X11/xkb",
-               "WESTON_MODULE_MAP": "headless-backend.so=$root/usr/lib/libweston-16/headless-backend.so;"
+               "WESTON_MODULE_MAP": f"headless-backend.so=$root{WESTON_MODULES}/headless-backend.so;"
                                     "kiosk-shell.so=$root/usr/lib/weston/kiosk-shell.so"},
 }
 os.makedirs(OUT + "/bin")

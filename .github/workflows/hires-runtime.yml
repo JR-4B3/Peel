@@ -1,0 +1,39 @@
+# Builds the hi-res runtime (atl/tools/build-runtime.sh) for each change to atl/, and publishes it as
+# a release when a tag such as hires-runtime-2 is pushed. src/atl.ts pins the published archive by
+# its SHA-256, so Peel uses a new runtime only once a commit names it. The release is a prerelease
+# and its tag does not start with v, so Peel's updater never takes it for a Peel release.
+name: Hi-res runtime
+
+on:
+  # GitHub skips path filters for tags, and runs no branch pushes when only tags are listed.
+  push:
+    branches: ["**"]
+    paths: ["atl/**", ".github/workflows/hires-runtime.yml"]
+    tags: ["hires-runtime-*"]
+  pull_request:
+    paths: ["atl/**", ".github/workflows/hires-runtime.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      # The build needs about 15 GB; the runner's preinstalled SDKs make room for it.
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - run: docker run --rm -v "$PWD:/peel:ro" -v "$PWD/out:/out" alpine:edge sh /peel/atl/tools/build-runtime.sh /out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: peel-hires-runtime-x86_64
+          path: out/peel-hires-runtime-x86_64.tar.zst*
+      - if: startsWith(github.ref, 'refs/tags/hires-runtime-')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/peel-hires-runtime-x86_64.tar.zst out/peel-hires-runtime-x86_64.tar.zst.sha256 \
+            --verify-tag --prerelease --title "Hi-res runtime ${GITHUB_REF_NAME#hires-runtime-}" \
+            --notes "Android Translation Layer, ART and bionic_translation with Peel's atl/patches, built by atl/tools/build-runtime.sh. Peel downloads it on peel --hires setup. SHA-256: $(cut -d' ' -f1 out/peel-hires-runtime-x86_64.tar.zst.sha256)"

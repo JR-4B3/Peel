@@ -11,15 +11,64 @@ catches. finalize() calls freeSSL(), which takes the lock and does
 nothing for a freed session, instead of checking and clearing the state
 without the lock.
 ---
- .../wolfssljni/native/com_wolfssl_WolfSSLSession.c | 14 ++++++++------
- .../src/java/com/wolfssl/WolfSSLSession.java       |  8 ++------
- 2 files changed, 10 insertions(+), 12 deletions(-)
+ .../native/com_wolfssl_WolfSSLSession.c       | 31 +++++++++++++------
+ .../src/java/com/wolfssl/WolfSSLSession.java  |  8 ++---
+ 2 files changed, 23 insertions(+), 16 deletions(-)
 
 diff --git a/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c b/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c
-index c9109eca..f65af83c 100644
+index c9109eca..55643b4d 100644
 --- a/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c
 +++ b/external/wolfssljni/native/com_wolfssl_WolfSSLSession.c
-@@ -609,15 +609,17 @@ static int socketSelect(int sockfd, int timeout_ms, int rx)
+@@ -24,6 +24,7 @@
+ #include <sys/time.h>
+ #include <sys/stat.h>
+ #include <poll.h>
++#include <time.h>
+ #include <errno.h>
+ 
+ #include <arpa/inet.h>
+@@ -563,6 +564,13 @@ enum {
+     WOLFJNI_ERROR_READY = -14
+ };
+ 
++static long long monotonicMs(void)
++{
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    return (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
++}
++
+ /* Wait until the underlying socket is ready to read/write, or timeout. Note that we explicitly
+  * set the underlying socket descriptor to non-blocking so we can poll() on it.
+  *
+@@ -577,7 +585,8 @@ static int socketSelect(int sockfd, int timeout_ms, int rx)
+ {
+     struct pollfd pfd;
+     struct stat st0, st;
+-    int waited = 0;
++    /* a deadline on the monotonic clock, so signals that interrupt poll() do not extend the wait */
++    long long deadline = timeout_ms > 0 ? monotonicMs() + timeout_ms : 0;
+     int result;
+ 
+     if (fstat(sockfd, &st0) != 0) {
+@@ -586,8 +595,14 @@ static int socketSelect(int sockfd, int timeout_ms, int rx)
+ 
+     for (;;) {
+         int slice = 1000;
+-        if (timeout_ms > 0 && timeout_ms - waited < slice) {
+-            slice = timeout_ms - waited;
++        if (timeout_ms > 0) {
++            long long left = deadline - monotonicMs();
++            if (left <= 0) {
++                return WOLFJNI_TIMEOUT;
++            }
++            if (left < slice) {
++                slice = (int)left;
++            }
+         }
+ 
+         pfd.fd = sockfd;
+@@ -609,15 +624,11 @@ static int socketSelect(int sockfd, int timeout_ms, int rx)
              }
              return WOLFJNI_SELECT_FAIL;
          }
@@ -32,12 +81,7 @@ index c9109eca..f65af83c 100644
 -        waited += slice;
 -        if (timeout_ms > 0 && waited >= timeout_ms) {
 -            return WOLFJNI_TIMEOUT;
-+        if (result == 0) {
-+            waited += slice;
-+            if (timeout_ms > 0 && waited >= timeout_ms) {
-+                return WOLFJNI_TIMEOUT;
-+            }
-         }
+-        }
 +        /* a signal, such as the one that wakes threads blocked on a closed socket, only ends the
 +         * wait if the socket was closed */
          if (fstat(sockfd, &st) != 0 || st.st_ino != st0.st_ino ||
