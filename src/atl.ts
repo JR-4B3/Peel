@@ -604,6 +604,9 @@ export async function signIn(say: Say = console.log) {
       if (!again && signedIn()) { await sleep(3000); done(); return; }
       if (!alive(app)) {
         if (again && signedIn()) { done(); return; }
+        // Cancel in Apple's window closes its dialogs and then the app.
+        readLog();
+        if (dialogs.shown && !dialogs.open.size) throw new Error("The sign-in was cancelled. Run peel --hires signin to try again.");
         throw new Error("Apple Music closed before the sign-in finished. Run peel --hires signin to try again.");
       }
       if (Date.now() - started > 30 * 60000) throw new Error("Not signed in after 30 minutes. Run peel --hires signin to try again.");
