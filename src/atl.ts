@@ -766,7 +766,7 @@ export async function retireWaydroid(say: (text: string) => void) {
   for (const unit of found) await rm(unit, { force: true });
   if (systemctl && found.length) Bun.spawnSync([systemctl, "--user", "daemon-reload"], { stdout: "ignore", stderr: "ignore", timeout: 30000 });
   if (wrapper) await rm(command, { force: true });
-  say(`Removed the timers and peel-hires command of Peel's earlier Waydroid hi-res.${stuck.length ? ` These did not stop: ${stuck.join(", ")}. Run: systemctl --user disable --now ${stuck.join(" ")}` : ""} Its root parts stay. Its helper pointed Waydroid at images it keeps, so switch Waydroid back first, then remove them: sudo /usr/local/libexec/peel-hires/peel-hires-root activate stock && sudo rm -r /usr/local/libexec/peel-hires /var/lib/peel-hires /etc/sudoers.d/peel-hires`);
+  say(`Removed the timers and peel-hires command of Peel's earlier Waydroid hi-res.${stuck.length ? ` These did not stop: ${stuck.join(", ")}. Run: systemctl --user disable --now ${stuck.join(" ")}` : ""} Its root parts stay. Its helper pointed Waydroid at images it keeps, so switch Waydroid back first, then remove them: sudo /usr/local/libexec/peel-hires/peel-hires-root activate stock && sudo rm -r /usr/local/libexec/peel-hires /var/lib/peel-hires /etc/sudoers.d/peel-hires. If activate fails because Waydroid's own images were pruned, run sudo waydroid init -f -s VANILLA first. The README has the details.`);
 }
 
 export async function atlSetup(say: (text: string) => void = console.log) {

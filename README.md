@@ -82,11 +82,11 @@ It needs an x86_64 Linux PC with PipeWire. [atl/README.md](atl/README.md) descri
 Peel's earlier hi-res ran Android in Waydroid. `peel --hires setup` stops and removes its user timers and the `peel-hires` command. The parts its installer put in with sudo stay until you remove them. Its helper had pointed Waydroid at images in `/var/lib/peel-hires`, so switch Waydroid back to its own images first, then remove the rest:
 
 ```sh
-sudo /usr/local/libexec/peel-hires/peel-hires-root activate stock
-sudo rm -r /usr/local/libexec/peel-hires /var/lib/peel-hires /etc/sudoers.d/peel-hires
+sudo /usr/local/libexec/peel-hires/peel-hires-root activate stock &&
+  sudo rm -r /usr/local/libexec/peel-hires /var/lib/peel-hires /etc/sudoers.d/peel-hires
 ```
 
-Remove Waydroid itself only if nothing else uses it.
+If `activate stock` fails because the helper's `prune` deleted Waydroid's own images, nothing is removed. Download them again with `sudo waydroid init -f -s VANILLA`, which also points Waydroid back at them, then run the `rm` line. Remove Waydroid itself only if nothing else uses it.
 
 ## Devices
 
