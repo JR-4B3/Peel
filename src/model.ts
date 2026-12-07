@@ -70,6 +70,11 @@ export class Model extends EventEmitter {
   // The player answered with its playback state. Browsing does not need it.
   connected = false;
   starting = false;
+  // The song the listener just chose. The player strip and the song list show it at once, while
+  // the player still starts it, until the player reports it with its first second or the choice
+  // fails. Meanwhile Peel reads the player's state five times a second instead of once.
+  private chosen?: { song: Media; until: number; sent: boolean; poll: ReturnType<typeof setInterval> };
+  get choosing() { return !!this.chosen; }
   // Counts changes to songs' favourite marks, which change the songs in place.
   lovedRevision = 0;
   status = "Loading your library...";
@@ -188,7 +193,7 @@ export class Model extends EventEmitter {
     return this.refreshing ??= (async () => {
       try {
         const playing = this.playback.nowPlaying?.playParams?.id, revision = this.playback.queueRevision;
-        this.playback = await this.player.snapshot();
+        this.playback = this.withChosen(await this.player.snapshot());
         this.playbackError = undefined;
         this.followFavourite();
         // A queued song leaves the queue when it starts playing.
@@ -552,14 +557,62 @@ export class Model extends EventEmitter {
     }
     const activation = { key, started: Date.now(), pending: true, promise: Promise.resolve() };
     this.activation = activation;
+    this.choose(item);
     activation.promise = (async () => {
+      let played = false;
       try {
-        if (item.queueIndex !== undefined) await this.act("/queue/jump", { index: item.queueIndex, id: item.id });
-        else if (collection && index >= 0) await this.execute(() => this.player.playCollectionTrack(collection, list, index));
-        else await this.execute(() => this.player.playItem(item));
-      } finally { activation.pending = false; }
+        if (item.queueIndex !== undefined) played = await this.act("/queue/jump", { index: item.queueIndex, id: item.id });
+        else if (collection && index >= 0) played = await this.execute(() => this.player.playCollectionTrack(collection, list, index));
+        else played = await this.execute(() => this.player.playItem(item));
+      } finally {
+        activation.pending = false;
+        if (!played) this.unchoose(item);
+        else if (this.chosen?.song === item) {
+          // The player took the song. It counts as started once it plays or holds still, or after 10 seconds.
+          this.chosen.sent = true; this.chosen.until = Math.min(this.chosen.until, Date.now() + 10000);
+          this.playback = this.withChosen(this.playback); this.changed();
+        }
+      }
     })();
     await activation.promise;
+  }
+
+  private choose(song: Media) {
+    if (this.chosen) clearInterval(this.chosen.poll);
+    const poll = setInterval(() => void this.refresh(), 200);
+    poll.unref?.();
+    this.chosen = { song, until: Date.now() + 30000, sent: false, poll };
+    this.playback = this.withChosen(this.playback);
+    this.changed();
+  }
+
+  private unchoose(song?: Media) {
+    if (!this.chosen || song && this.chosen.song !== song) return;
+    clearInterval(this.chosen.poll);
+    this.chosen = undefined;
+    this.changed();
+    void this.refresh();
+  }
+
+  // The player's state with the chosen song in place of what it still plays. The choice ends once
+  // the player reports that song playing past its start, or, after the player took the song, the
+  // song holding still. It also ends after 30 seconds.
+  private withChosen(playback: Playback): Playback {
+    const chosen = this.chosen;
+    if (!chosen) return playback;
+    const song = chosen.song, now = playback.nowPlaying;
+    const same = !!now && (now.playParams?.id === song.id || !!song.catalogId && now.playParams?.catalogId === song.catalogId
+      || now.name === song.name && now.artistName === song.artist);
+    if (Date.now() > chosen.until || same && (playback.state === "playing" ? playback.time.currentTime > 0 : chosen.sent)) {
+      clearInterval(chosen.poll);
+      this.chosen = undefined;
+      return playback;
+    }
+    return {
+      ...playback, state: "playing", error: undefined, sampleRate: undefined, outputRate: undefined,
+      nowPlaying: { name: song.name, artistName: song.artist, albumName: song.album, artwork: { url: song.artwork }, playParams: { id: song.id, catalogId: song.catalogId } },
+      time: { currentTime: 0, duration: song.duration },
+    };
   }
 
   // Reads the open queue again without clearing it first. Edits still on their way to the

@@ -181,7 +181,9 @@ export class PlayerPanel {
     this.favouriteButton.set(favourite ? icon.heart : icon.heartOutline, "", favourite ? colour.heart : colour.faint);
     const playing = connected && state.state === "playing";
     // The play button already says when it plays, so only the other states are written out.
-    const label = !connected ? (this.model.starting ? "Starting" : "Stopped") : playing ? "" : state.state === "paused" ? "Paused" : "Stopped";
+    // A chosen song shows at once, with a spinner until its sound starts.
+    const spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[Math.floor(Date.now() / 100) % 10];
+    const label = this.model.choosing ? `${spinner} Loading` : !connected ? (this.model.starting ? "Starting" : "Stopped") : playing ? "" : state.state === "paused" ? "Paused" : "Stopped";
     this.indicator.content = label;
     this.indicator.visible = !!label;
     this.playButton.set(playing ? icon.pause : icon.play);
