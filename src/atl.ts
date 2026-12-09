@@ -84,6 +84,10 @@ export async function holdSetup() {
 
 // Lossless and Hi-Res Lossless on, no Sound Check, no crossfade, and no bit stream switching:
 // with switching on, ExoPlayer starts each song in AAC and moves to ALAC 10 to 20 seconds in.
+// Sound Check is key_volume_normalization_enabled: with it on, Apple Music scales each song by its
+// loudness gain, and any gain other than 1.0 moves the samples off the song's bit-depth grid.
+// key_sound_check in preferences.xml does not turn it off. Whether the app reads that key for
+// anything else is not known, so it stays.
 // The welcome card (key_shown_whats_new) is skipped, and the diagnostics question is answered with
 // Don't send, so the sign-in window shows only the sign-in.
 // The files are written only while ATL is stopped, since the app keeps its own copy in memory.
@@ -91,7 +95,8 @@ const SETTINGS: Record<string, Record<string, string | boolean>> = {
   [`${APPLE}.playback_preferences.xml`]: {
     key_lossless_enabled: true, key_lossless_audio_switch: true, key_high_res_lossless_preference: true,
     key_wifi_audio_quality: "HIGH_RES_LOSSLESS", key_cellular_audio_quality: "HIGH_RES_LOSSLESS",
-    key_is_bit_stream_switching_enabled: false, key_enable_crossfade: false, key_crossfade_off_preference: true,
+    key_is_bit_stream_switching_enabled: false, key_volume_normalization_enabled: false,
+    key_enable_crossfade: false, key_crossfade_off_preference: true,
   },
   "preferences.xml": { key_sound_check: false, key_shown_whats_new: true, diagnostics_dialog_shown: true, key_diagnostics_new: false, allow_diagnostics: false },
 };

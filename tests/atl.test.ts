@@ -22,10 +22,13 @@ beforeEach(() => { rmSync(join(home, "data"), { recursive: true, force: true });
 test("the settings for bit-perfect hi-res replace the app's own values and keep the rest", async () => {
   mkdirSync(prefs(), { recursive: true });
   const playback = join(prefs(), "com.apple.android.music.playback_preferences.xml");
-  writeFileSync(playback, `<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <boolean name="key_lossless_enabled" value="false" />\n    <string name="key_wifi_audio_quality">HIGH_QUALITY</string>\n    <int name="subscription_status" value="1" />\n</map>\n`);
+  writeFileSync(playback, `<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <boolean name="key_lossless_enabled" value="false" />\n    <boolean name="key_volume_normalization_enabled" value="true" />\n    <string name="key_wifi_audio_quality">HIGH_QUALITY</string>\n    <int name="subscription_status" value="1" />\n</map>\n`);
   await applySettings();
   const xml = readFileSync(playback, "utf8");
   expect(xml).toContain('<boolean name="key_lossless_enabled" value="true" />');
+  // Sound Check: Apple Music has it on, and key_sound_check in preferences.xml does not turn it off.
+  expect(xml).toContain('<boolean name="key_volume_normalization_enabled" value="false" />');
+  expect(xml.match(/key_volume_normalization_enabled/g)).toHaveLength(1);
   expect(xml).toContain('<string name="key_wifi_audio_quality">HIGH_RES_LOSSLESS</string>');
   expect(xml).toContain('<boolean name="key_is_bit_stream_switching_enabled" value="false" />');
   expect(xml).toContain('<int name="subscription_status" value="1" />');
