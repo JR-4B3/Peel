@@ -143,3 +143,7 @@ The last entry in the sidebar.
 - Your settings and sign-in are in `~/.config/peel` on Linux, `~/Library/Application Support/peel` on macOS, and `%APPDATA%\peel` on Windows.
 - `PEEL_PLAYER=web` plays through the web player even where hi-res is set up. `PEEL_DEVICES=off` keeps a Peel off the network.
 - Peel on phones is planned. [docs/roadmap.md](docs/roadmap.md) has what's next.
+
+## License
+
+Peel is under the [MIT License](LICENSE). Apple Music is Apple's, and Peel isn't affiliated with Apple.
