@@ -467,7 +467,7 @@ async function unzip(file: string, dest: string, take: (name: string) => boolean
 
 // APKPure lists Apple's betas too, last (5.1.0-beta after 5.0.1 in November 2026), and the nightly
 // update would move every machine onto them.
-const prerelease = (version: string) => /alpha|beta|preview|(^|[^a-z])rc\d*$/i.test(version);
+const prerelease = (version: string) => /alpha|beta|preview|(^|[^a-z])rc($|[^a-z])/i.test(version);
 
 // Orders Apple Music versions by their numbers. A prerelease comes before its release.
 export function compareVersions(a: string, b: string) {
@@ -477,9 +477,12 @@ export function compareVersions(a: string, b: string) {
   return Number(prerelease(b)) - Number(prerelease(a));
 }
 
-// The newest stable version in apkeep's listing. Its last line lists the versions, separated by commas.
+// The newest stable version in apkeep's listing. Its last line starts with "|" and lists the
+// versions, separated by commas.
 export function newestStable(listing: string) {
-  const versions = listing.trim().split("\n").pop()?.split(",").map(part => part.replace(/^[ |]*/, "").trim()).filter(Boolean) ?? [];
+  const line = listing.trim().split("\n").pop()?.trim() ?? "";
+  if (!line.startsWith("|")) return undefined;
+  const versions = line.slice(1).split(",").map(part => part.trim()).filter(version => /^\d/.test(version));
   return versions.filter(version => !prerelease(version)).sort(compareVersions).pop();
 }
 
@@ -491,13 +494,13 @@ export async function updateApple(say: Say = console.log, force = false) {
   say.progress?.("Looking up the newest Apple Music...");
   // apkeep has no timeouts of its own, and a stalled download would hang the update.
   const list = Bun.spawnSync([bin, "-l", "-a", APPLE, "-d", "apk-pure", "-o", "arch=x86_64"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
-  const want = newestStable(list.stdout.toString());
-  if (!want || !/^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/.test(want)) throw new Error("Could not read the newest Apple Music version.");
+  const want = list.exitCode === 0 ? newestStable(list.stdout.toString()) : undefined;
+  if (!want || !/^\d[0-9A-Za-z._+-]{0,63}$/.test(want)) throw new Error("Could not read the newest Apple Music version.");
   const installed = apks()?.version;
   if (installed === want && !force) { say(`Apple Music ${want} is current.`); return false; }
   // A machine that already got a beta keeps it until a newer stable release: an older Apple Music
-  // may not read the data a newer one wrote.
-  if (installed && compareVersions(installed, want) > 0) { say(`Apple Music ${installed} is newer than the newest stable release, ${want}. Keeping it.`); return false; }
+  // may not read the data a newer one wrote. --force installs the stable one anyway.
+  if (installed && !force && compareVersions(installed, want) > 0) { say(`Apple Music ${installed} is newer than the newest stable release, ${want}. Keeping it.`); return false; }
   say.clear?.();
   refuseWhilePlaying();
   if (!say.progress) say(`Downloading Apple Music ${want}...`);

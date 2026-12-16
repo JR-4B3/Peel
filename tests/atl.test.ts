@@ -195,8 +195,14 @@ const listing = "Versions available for com.apple.android.music on APKPure:\n| 4
 test("the update takes the newest stable Apple Music, never a beta", () => {
   expect(newestStable(listing)).toBe("5.0.1");
   expect(newestStable("| 5.0.1, 5.1.0 Beta 2, 5.1.0-rc1, 5.1.0-alpha, 5.1.0-preview")).toBe("5.0.1");
+  expect(newestStable("| 5.1.0, 5.1.0-rc.1, 5.1.0 RC 1, 5.1.0-rc")).toBe("5.1.0");
+  // APKPure's order is not strictly ascending.
+  expect(newestStable("| 5.0.1, 4.9.7.2, 4.10.0")).toBe("5.0.1");
   expect(newestStable("| 5.1.0-beta")).toBeUndefined();
   expect(newestStable("")).toBeUndefined();
+  // Output that is not a version list gives no version, so the update stops instead of comparing against it.
+  expect(newestStable("Versions available for com.apple.android.music on APKPure:\n")).toBeUndefined();
+  expect(newestStable("Error: failed, retry\n")).toBeUndefined();
 });
 
 test("Apple Music versions order by their numbers, with a beta before its release", () => {
