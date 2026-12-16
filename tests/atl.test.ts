@@ -4,7 +4,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applySettings, atlController, atlDirs, atlStatus, atlSupported, dialogWatch, holdSetup, installRuntime, atlReady, playerElsewhere, setupRunning, signedIn } from "../src/atl";
+import { applySettings, atlController, atlDirs, atlStatus, atlSupported, compareVersions, dialogWatch, holdSetup, installRuntime, atlReady, newestStable, playerElsewhere, setupRunning, signedIn } from "../src/atl";
 
 const home = mkdtempSync(join(tmpdir(), "peel-atl-"));
 // Bun runs every test file in one process, so the folders go back afterwards.
@@ -187,4 +187,23 @@ test.skipIf(!Bun.which("tar") || !atlSupported())("the runtime downloads, must m
     process.env.PEEL_ATL_RUNTIME = join(home, "runtime");
     delete process.env.PEEL_ATL_RUNTIME_URL; delete process.env.PEEL_ATL_RUNTIME_SHA256;
   }
+});
+
+// apkeep's listing for Apple Music on APKPure in December 2026. Betas sit among the releases, and the last entry is one.
+const listing = "Versions available for com.apple.android.music on APKPure:\n| 4.0.0, 4.1.1, 4.2.0, 4.2.0-beta, 4.5.0, 4.8.0, 4.8.0-beta, 4.9.0-beta, 4.9.3, 4.9.7.2, 5.0.0, 5.0.0-beta, 5.0.1, 5.1.0-beta\n";
+
+test("the update takes the newest stable Apple Music, never a beta", () => {
+  expect(newestStable(listing)).toBe("5.0.1");
+  expect(newestStable("| 5.0.1, 5.1.0 Beta 2, 5.1.0-rc1, 5.1.0-alpha, 5.1.0-preview")).toBe("5.0.1");
+  expect(newestStable("| 5.1.0-beta")).toBeUndefined();
+  expect(newestStable("")).toBeUndefined();
+});
+
+test("Apple Music versions order by their numbers, with a beta before its release", () => {
+  expect(compareVersions("5.1.0-beta", "5.0.1")).toBeGreaterThan(0);
+  expect(compareVersions("5.1.0-beta", "5.1.0")).toBeLessThan(0);
+  expect(compareVersions("5.1.0", "5.1.0-beta")).toBeGreaterThan(0);
+  expect(compareVersions("4.9.7.2", "4.9.7")).toBeGreaterThan(0);
+  expect(compareVersions("4.10.0", "4.9.7.2")).toBeGreaterThan(0);
+  expect(compareVersions("5.0.1", "5.0.1")).toBe(0);
 });
