@@ -77,7 +77,7 @@ export class PeelUI {
   private editingSidebar = false;
   private empty: TextRenderable;
   private collectionButtons: Button[] = [];
-  private albumFavouriteButton: Button;
+  private favouriteButton: Button;
   private actions: BoxRenderable;
   private hints: TextRenderable;
   private lastRows = "";
@@ -178,7 +178,7 @@ export class PeelUI {
       return made;
     };
     button("play-collection", icon.play, ["Play", ""], () => { const first = model.shown[0]; if (first) void model.activate(first); });
-    this.albumFavouriteButton = button("favourite-album", icon.heartOutline, ["Favourite", ""], () => void model.toggleAlbumFavourite(), colour.faint);
+    this.favouriteButton = button("favourite-album", icon.heartOutline, ["Favourite", ""], () => void model.toggleOpenFavourite(), colour.faint);
     button("collection-menu", icon.more, ["More", ""], at => { if (model.detail) this.openMenu(model.detail, at); }, colour.muted);
     for (const item of [this.headerName, this.headerArtist, this.headerMeta, row]) info.add(item);
     this.headerCover.onMouseDown = event => { const detail = model.detail; if (event.button === 0 && detail) { event.stopPropagation(); this.coverView.show(detail.artwork, detail.name, detail.artist || detail.genre || ""); } };
@@ -504,9 +504,9 @@ export class PeelUI {
       const count = model.more ? detail.trackCount : model.items.length || detail.trackCount;
       this.headerMeta.content = joined(detail.releaseDate?.slice(0, 4), detail.genre, count ? plural(count, "song") : "", seconds && !model.more ? `${Math.round(seconds / 60)} min` : "");
     }
-    const loved = model.albumFavourite;
-    this.albumFavouriteButton.visible = detail.type.includes("albums");
-    this.albumFavouriteButton.set(loved ? icon.heart : icon.heartOutline, undefined, loved ? colour.heart : colour.faint);
+    const loved = model.openFavourite;
+    this.favouriteButton.visible = model.canFavouriteOpen;
+    this.favouriteButton.set(loved ? icon.heart : icon.heartOutline, undefined, loved ? colour.heart : colour.faint);
     this.fitActions();
   }
 
@@ -611,7 +611,7 @@ export class PeelUI {
       nameList: done => this.show(closed => new Prompt(this.renderer, "New playlist", "Its name", done, closed)),
       opened: () => { if (!this.disposed) this.focusContent(); },
     }, place);
-    // The keys that do the same teach themselves here. f and l act on the playing song and the open album.
+    // The keys that do the same teach themselves here. f and l act on the playing song and the open page.
     const keys: Record<string, Action> = { play: "open", open: "open", "play-next": "queue-next", queue: "queue-last", unqueue: "queue-remove", lyrics: "lyrics", ...place.player ? { favourite: "favourite" } : item.id === this.model.detail?.id ? { favourite: "favourite-album" } : {} };
     this.openItems(items, item.name, at, keys);
   }
@@ -845,7 +845,7 @@ export class PeelUI {
       if (model.sortable.length) {
         if (is("reverse")) return () => void model.setFilter({ descending: !model.filter.descending });
         if (is("sort")) return () => this.openSort();
-        if (is("favourites-only") && model.view !== "favourites" && model.sortable.includes("length")) return () => void model.setFilter({ loved: !model.filter.loved });
+        if (is("favourites-only") && model.canShowFavourites) return () => void model.setFilter({ loved: !model.filter.loved });
       }
       if (is("toggle-view") && this.filterBar.asCovers) return () => this.toggleView();
     }
@@ -880,7 +880,7 @@ export class PeelUI {
     if (playback) return playback;
     if (is("next", "previous")) return () => void model.skip(is("next") ? 1 : -1);
     if (is("favourite")) return () => void model.toggleFavourite();
-    if (is("favourite-album") && model.detail?.type.includes("albums")) return () => void model.toggleAlbumFavourite();
+    if (is("favourite-album") && model.canFavouriteOpen) return () => void model.toggleOpenFavourite();
     if (is("seek-back", "seek-forward")) return () => void model.seek(is("seek-back") ? -10 : 10);
     if (is("volume-up", "volume-down")) return () => void model.volume(is("volume-up") ? 0.05 : -0.05);
     if (is("shuffle")) return () => void model.act("/playback/shuffle/toggle");

@@ -774,7 +774,7 @@
           ]
         },
         "favourite-album": {
-          "description": "Favourite the open album",
+          "description": "Favourite the open album or artist",
           "anyOf": [
             {
               "type": "string",

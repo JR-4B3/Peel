@@ -55,6 +55,7 @@ export function menuFor(model: Model, item: Media, host: MenuHost, place: { queu
       ? { id: "favourite", label: "Remove from favourites", icon: "heart", run: () => place.player ? model.toggleFavourite() : model.rate(item, 0) }
       : { id: "favourite", label: "Favourite", icon: "heartOutline", run: () => place.player ? model.toggleFavourite() : model.rate(item, 1) }),
     album && model.detail?.id === item.id && { id: "favourite", label: model.albumFavourite ? "Remove from favourites" : "Favourite", icon: model.albumFavourite ? "heart" : "heartOutline", run: () => model.toggleAlbumFavourite() },
+    item.type === "artists" && !!item.id && !!library.favouriteArtist && { id: "favourite", label: loved ? "Remove from favourites" : "Favourite", icon: loved ? "heart" : "heartOutline", run: () => model.favouriteArtist(item, !loved) },
     song && !!library.rate && !loved && { id: "less", label: "Suggest less like this", icon: "hidden", run: () => model.rate(item, -1) },
   ]);
   group([

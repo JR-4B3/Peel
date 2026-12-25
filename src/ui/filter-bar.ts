@@ -67,9 +67,9 @@ export class FilterBar {
     this.loved.set(filter.loved ? icon.heart : icon.heartOutline, undefined, filter.loved ? colour.heart : colour.faint);
     this.view.hints = [`${covers ? "List" : "Covers"}${key("toggle-view")}`, covers ? "List" : "Covers", ""];
     this.view.set(covers ? icon.list : icon.covers, undefined, colour.faint);
-    // A shuffled order has no direction, and only songs are favourites here.
+    // A shuffled order has no direction, and only songs and artists have favourites here.
     const orders = sortable.length > 0;
-    this.wanted = [...orders && filter.sort !== "shuffled" ? [this.direction] : [], ...sortable.includes("length") && model.view !== "favourites" ? [this.loved] : [], ...orders ? [this.sort] : [], ...this.asCovers ? [this.view] : []];
+    this.wanted = [...orders && filter.sort !== "shuffled" ? [this.direction] : [], ...model.canShowFavourites ? [this.loved] : [], ...orders ? [this.sort] : [], ...this.asCovers ? [this.view] : []];
     this.fit();
     this.list.update();
   }

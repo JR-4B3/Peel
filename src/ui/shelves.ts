@@ -61,7 +61,7 @@ export function songRows(model: Model, asked: Column[] = []): Row[] {
       id: String(index), key: item.id, active, media: item,
       lead: active ? icon.play : collection ? glyph(item) : String((shown === model.items ? index : model.position(item)) + 1).padStart(digits, " "),
       leadColour: active ? colour.accent : colour.faint,
-      name: item.name, loved: item.loved && hearts, hearts: hearts && item.type.includes("songs"), ...columns, right: item.duration ? duration(item.duration) : undefined,
+      name: item.name, loved: item.loved && hearts, hearts: hearts && /songs|artists/.test(item.type), ...columns, right: item.duration ? duration(item.duration) : undefined,
       description: item.type.includes("artists") ? joined("Artist", item.genre)
         : joined(item.artist, collection ? (item.type.includes("playlist") ? "Playlist" : "Album") : item.album, ...details(item, asked)),
       activate: () => void model.activate(item),

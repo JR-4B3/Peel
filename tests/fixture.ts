@@ -5,7 +5,7 @@ import { stopped, type Media, type Playback } from "../src/types";
 // Apple Music's native JSON for the library, and a stand-in for Peel's playback engine that keeps
 // its queue the way engine/engine.js does. Nothing reaches Apple or starts a real engine.
 // version names the engine that answers, such as "hires" for the hi-res host.
-export function fixture(options: { queueDelay?: number; silentRating?: boolean; version?: string } = {}) {
+export function fixture(options: { queueDelay?: number; silentRating?: boolean; version?: string; lovedArtists?: string[]; failFavourites?: boolean } = {}) {
   const playback: Playback = { ...structuredClone(stopped), nowPlaying: { name: "Soma", artistName: "Skrillex" }, time: { currentTime: 30, duration: 200 } };
   // Requests to Apple Music, and the engine methods Peel called with their arguments.
   const calls: { path: string; method: string; body: any }[] = [];
@@ -26,7 +26,8 @@ export function fixture(options: { queueDelay?: number; silentRating?: boolean; 
   const audible: string[] = [];
   let rating = 0;
   // Rated albums, by the id in their rating path.
-  const lovedAlbums = new Set<string>();
+  const lovedAlbums = new Set<string>(), lovedArtists = new Set(options.lovedArtists ?? ["100"]);
+  const marked = (artist: { id: string; type: string; attributes: object }, url: URL) => url.searchParams.get("extend") === "inFavorites" ? { ...artist, attributes: { ...artist.attributes, inFavorites: lovedArtists.has(artist.id) } } : artist;
   const album = (id: string, name: string, artistName: string, releaseDate = "2026-01-01") => ({ id, type: "albums", attributes: { name, artistName, releaseDate, trackCount: 3 } });
   const skrillex = { id: "100", type: "artists", attributes: { name: "Skrillex", genreNames: ["Dance"] } };
   const top = [1, 2, 3, 4, 5, 6].map(n => ({ id: `t${n}`, type: "songs", attributes: { name: `Top song ${n}`, artistName: "Skrillex", albumName: "SOMA", durationInMillis: 180000 } }));
@@ -45,6 +46,12 @@ export function fixture(options: { queueDelay?: number; silentRating?: boolean; 
     const offset = Number(url.searchParams.get("offset") ?? 0);
     let data: any = { data: [] };
     if (request.method === "POST" && path === "/v1/me/library/playlists") data = { data: [{ id: "p.new", type: "library-playlists", attributes: { name: "New" } }] };
+    else if (path === "/v1/me/favorites") {
+      if (options.failFavourites) return new Response(null, { status: 404 });
+      const id = url.searchParams.get("ids[artists]")!;
+      if (request.method === "POST") lovedArtists.add(id); else lovedArtists.delete(id);
+      return new Response(null, { status: 202 });
+    }
     else if (request.method === "POST") return new Response(null, { status: 204 });
     else if (path === "/v1/catalog/de/search/suggestions") data = { results: { suggestions: [
       { kind: "terms", searchTerm: "skrillex", displayTerm: "skrillex" }, { kind: "topResults", content: skrillex },
@@ -62,14 +69,15 @@ export function fixture(options: { queueDelay?: number; silentRating?: boolean; 
       { id: "pl.mix", type: "playlists", attributes: { name: "Favourites Mix", curatorName: "Apple Music" } },
     ] };
     else if (path === "/v1/me/library/artists") data = offset ? { data: [] } : { meta: { total: 2 }, data: [
-      { id: "r.one", type: "library-artists", attributes: { name: "Skrillex", inFavorites: url.searchParams.get("extend") === "inFavorites" }, relationships: { catalog: { data: [skrillex] } } },
+      { id: "r.one", type: "library-artists", attributes: { name: "Skrillex", inFavorites: url.searchParams.get("extend") === "inFavorites" && lovedArtists.has("100") }, relationships: { catalog: { data: [skrillex] } } },
       { id: "r.two", type: "library-artists", attributes: { name: "Other", inFavorites: false }, relationships: { catalog: { data: [{ id: "200" }] } } },
     ] };
     else if (path === "/v1/catalog/de/artists") data = { data: (url.searchParams.get("ids") ?? "").split(",").map(id => ({ id, views: { "latest-release": { data: [
       id === "100" ? album("a.new", "Fresh Album", "Skrillex", recent) : album("a.old", "Old Album", "Other", "2020-01-01"),
       ...(id === "100" ? [album("a.soon", "Coming Soon", "Skrillex", soon)] : []),
     ] } } })) };
-    else if (path === "/v1/catalog/de/artists/100") data = { data: [skrillex] };
+    else if (path === "/v1/catalog/de/artists/100") data = { data: [marked(skrillex, url)] };
+    else if (path === "/v1/me/ratings/artists") data = { data: (url.searchParams.get("ids") ?? "").split(",").filter(id => lovedArtists.has(id)).map(id => ({ id, type: "ratings", attributes: { value: 1 } })) };
     else if (path.startsWith("/v1/catalog/de/artists/100/view/")) {
       const view = artistViews[path.split("/").at(-1)!];
       if (!view) return Response.json({ errors: [{ status: "404" }] }, { status: 404 });
@@ -176,6 +184,6 @@ export function fixture(options: { queueDelay?: number; silentRating?: boolean; 
     commands.push({ method, args: structuredClone(args) });
     return await run(...args) ?? null;
   };
-  return { server, playback, calls, commands, audible, lovedAlbums, queue: () => queue, player: new Engine("/nonexistent", transport),
+  return { server, playback, calls, commands, audible, lovedAlbums, lovedArtists, queue: () => queue, player: new Engine("/nonexistent", transport),
     library: new AppleMusic("user-token", { base: `http://127.0.0.1:${server.port}`, developerToken: async () => "dev-token", favouriteVersions: false }) };
 }

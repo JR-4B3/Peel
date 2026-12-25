@@ -4,6 +4,7 @@ import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testin
 import { AppleMusic } from "../src/apple";
 import { Engine } from "../src/engine";
 import { Model } from "../src/model";
+import { menuFor } from "../src/menu";
 import { PeelUI } from "../src/ui";
 import { ClickList } from "../src/ui/click-list";
 import { type Home, type Media } from "../src/types";
@@ -810,6 +811,55 @@ describe("artists", () => {
     await click(app, "grid:tile:artists:0");
     await waitFor(() => app.model.view === "artist:100" && !app.model.loading);
     app.mockInput.pressEscape(); await waitFor(() => app.model.view === "artists");
+  });
+
+  test("an artist page's heart favourites the artist, l removes it, and Home reads new releases again", async () => {
+    const app = await setup(120, 36, "home", undefined, { lovedArtists: [] });
+    await waitFor(() => !!app.model.home.updated);
+    await app.model.openArtist({ id: "100", type: "artists", name: "Skrillex", artist: "", album: "", duration: 0 }); await app.flush();
+    const button = () => (app.renderer.root.findDescendantById("favourite-album") as any).plainText as string;
+    expect(app.model.openFavourite).toBe(false); expect(button()).toContain(icon.heartOutline);
+    await click(app, "favourite-album");
+    await waitFor(() => app.model.status === "Added Skrillex to favourite artists");
+    expect([...app.lovedArtists]).toEqual(["100"]);
+    await app.flush(); expect(button()).toContain(icon.heart);
+    await app.model.open("home"); await app.model.releases;
+    expect(app.model.home.releases.map(item => item.name)).toContain("Fresh Album");
+    await app.model.openArtist({ id: "100", type: "artists", name: "Skrillex", artist: "", album: "", duration: 0 }); await app.flush();
+    app.mockInput.pressKey("l");
+    await waitFor(() => app.model.status === "Removed Skrillex from favourite artists");
+    expect(app.lovedArtists.size).toBe(0); expect(app.model.openFavourite).toBe(false);
+  });
+
+  test("a favourite artist that Apple refuses loses its heart again", async () => {
+    const app = await setup(120, 36, "artists", undefined, { lovedArtists: [], failFavourites: true });
+    const artist = app.model.items[0]!;
+    const saving = app.model.favouriteArtist(artist, true);
+    expect(artist.loved).toBe(true);
+    await saving;
+    expect(artist.loved).toBe(false); expect(app.model.status).toContain("404");
+  });
+
+  test("quick presses on an artist's heart reach Apple in order", async () => {
+    const app = await setup(120, 36, "artists", undefined, { lovedArtists: [] });
+    const artist = app.model.items[0]!;
+    await Promise.all([true, false, true].map(value => app.model.favouriteArtist(artist, value)));
+    expect(app.calls.filter(call => call.path === "/v1/me/favorites").map(call => call.method)).toEqual(["POST", "DELETE", "POST"]);
+    expect([...app.lovedArtists]).toEqual(["100"]); expect(artist.loved).toBe(true);
+  });
+
+  test("the artists list and search know favourite artists, and their menu changes the mark", async () => {
+    const app = await setup(120, 36, "artists");
+    expect(app.model.items.map(item => item.loved)).toEqual([true, false]);
+    await app.model.setFilter({ loved: true });
+    expect(app.model.shown.map(item => item.name)).toEqual(["Skrillex"]);
+    await app.model.search("Skrillex");
+    const artist = app.model.shelves.find(shelf => shelf.id === "artists")!.items[0]!;
+    await waitFor(() => artist.loved === true);
+    const entry = () => menuFor(app.model, artist, { copy() {}, showCredits() {}, nameList() {}, opened() {} }).find(item => item.id === "favourite")!;
+    expect(entry().label).toBe("Remove from favourites");
+    await entry().run!();
+    expect(app.lovedArtists.size).toBe(0); expect(entry().label).toBe("Favourite");
   });
 
   test("an artist page fits the minimum terminal size", async () => {

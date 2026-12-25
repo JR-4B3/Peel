@@ -108,6 +108,11 @@ export class Model extends EventEmitter {
   private loved?: { key: string; value: boolean; local?: boolean };
   // Albums' favourite marks by album id, once Apple has answered.
   private albumsLoved = new Map<string, boolean>();
+  // Artists marked in this Peel, by id. Apple can answer with the old mark shortly after a change.
+  private artistMarks = new Map<string, { value: boolean; at: number }>();
+  private artistEdits = 0;
+  // Changes to artists reach Apple in the order they were made.
+  private artistSaves: Promise<void> = Promise.resolve();
   private homeRead = false;
   private prefetched = false;
   // Counts favourite changes, so a slower ratings answer does not undo one.
@@ -298,9 +303,10 @@ export class Model extends EventEmitter {
 
   private async homeShelf(shelf: "recent" | "releases", load: () => Promise<Media[]>) {
     this.homeLoading[shelf] = true; this.changed();
+    const edits = this.artistEdits;
     try {
       const items = await load();
-      this.home = { ...this.home, [shelf]: items, ...(shelf === "releases" ? { updated: Date.now() } : {}) };
+      this.home = { ...this.home, [shelf]: items, ...(shelf === "releases" ? { updated: edits === this.artistEdits ? Date.now() : undefined } : {}) };
       await this.store.write(this.home).catch(() => {});
     } catch (error) { this.fail(error); }
     finally { this.homeLoading[shelf] = false; this.changed(); }
@@ -350,6 +356,7 @@ export class Model extends EventEmitter {
       const page = await this.library.artist(id);
       if (generation !== this.generation) return;
       this.view = `artist:${id}`; this.title = page.artist.name; this.detail = page.artist;
+      this.keepArtistMarks([page.artist]);
       this.items = page.top; this.shelves = page.shelves;
       void this.markLoved(page.top);
       this.status = page.artist.name;
@@ -420,7 +427,7 @@ export class Model extends EventEmitter {
       // Songs form the list. Albums and artists get shelves of covers.
       const of = (kind: string) => items.filter(item => item.type.includes(kind));
       this.items = items.filter(item => !/albums|artists|playlists/.test(item.type));
-      void this.markLoved(this.items);
+      void this.markLoved([...this.items, ...of("artists")]);
       this.shelves = [{ id: "albums", title: "Albums", items: of("albums") }, { id: "artists", title: "Artists", items: of("artists") }].filter(shelf => shelf.items.length);
     } catch (error) { if (generation === this.generation) this.fail(error); }
     finally { if (generation === this.generation) { this.loading = false; this.changed(); } }
@@ -551,10 +558,14 @@ export class Model extends EventEmitter {
     }
   }
 
-  // Marks which songs are favourites, so their rows show a heart. Every song in Favourite Songs is one.
+  // Whether this view can show only its favourites. Every song in Favourite Songs is one.
+  get canShowFavourites() { return this.view === "artists" || this.view !== "favourites" && this.sortable.includes("length"); }
+
+  // Marks which songs and artists are favourites, so their rows show a heart. Every song in Favourite Songs is one.
   // Marks shown from an earlier answer are asked again when recheck is set.
   private async markLoved(items: Media[], recheck = false) {
-    const songs = items.filter(item => /songs/.test(item.type) && (recheck || item.loved === undefined));
+    this.keepArtistMarks(items);
+    const songs = items.filter(item => (/songs/.test(item.type) || item.type === "artists") && (recheck && item.type !== "artists" || item.loved === undefined));
     if (!songs.length) return;
     if (this.view === "favourites") { for (const item of songs) item.loved = true; this.lovedRevision++; this.changed(); return; }
     const edits = this.favouriteEdits;
@@ -1002,6 +1013,53 @@ export class Model extends EventEmitter {
     else if (!forgotten) this.status = "Removed the favourite from this version, but another version of the song may still be one. Try again.";
     else this.status = value ? "Added to Favourite Songs" : "Removed from Favourite Songs";
     this.changed();
+  }
+
+  // The open album's or artist's favourite mark, or undefined until Apple has answered.
+  get openFavourite(): boolean | undefined {
+    return this.detail?.type.includes("artists") ? this.detail.loved : this.albumFavourite;
+  }
+  // Whether the open page is something that can be a favourite.
+  get canFavouriteOpen() { return !!this.detail && (this.detail.type.includes("albums") || this.detail.type.includes("artists") && !!this.library.favouriteArtist); }
+
+  async toggleOpenFavourite() {
+    const artist = this.detail;
+    if (!this.canFavouriteOpen || !artist) return;
+    if (!artist.type.includes("artists")) return this.toggleAlbumFavourite();
+    if (artist.type !== "artists" || !artist.id || artist.loved === undefined && this.loading) { this.status = "Still checking whether this artist is a favourite."; this.changed(); return; }
+    await this.favouriteArtist(artist, !artist.loved);
+  }
+
+  // New releases on Home come from favourite artists, so they are read again on the next visit.
+  favouriteArtist(artist: Media, value: boolean): Promise<void> {
+    this.markArtist(artist, value);
+    return this.artistSaves = this.artistSaves.then(async () => {
+      const saved = await this.change(async () => {
+        await this.library.favouriteArtist!(artist, value);
+        return value ? `Added ${artist.name} to favourite artists` : `Removed ${artist.name} from favourite artists`;
+      });
+      this.markArtist(artist, saved ? value : !value);
+      if (!saved) return;
+      this.home = { ...this.home, updated: undefined };
+      await this.store.write(this.home).catch(() => {});
+    });
+  }
+
+  private markArtist(artist: Media, value: boolean) {
+    this.artistMarks.set(artist.id, { value, at: Date.now() });
+    this.artistEdits++; this.favouriteEdits++; this.lovedRevision++;
+    this.keepArtistMarks([artist, ...this.detail ? [this.detail] : [], ...this.items, ...this.shelves.flatMap(shelf => shelf.items),
+      ...[...this.lists.values()].flatMap(list => list.items), ...this.history.flatMap(page => [...page.detail ? [page.detail] : [], ...page.items, ...page.shelves.flatMap(shelf => shelf.items)])]);
+    this.changed();
+  }
+
+  // A mark set here wins over Apple's answers for a minute.
+  private keepArtistMarks(items: Media[]) {
+    if (!this.artistMarks.size) return;
+    for (const item of items) {
+      const mark = item.type === "artists" ? this.artistMarks.get(item.id) : undefined;
+      if (mark && Date.now() - mark.at < 60_000) item.loved = mark.value;
+    }
   }
 
   // Undefined until Apple has said whether the open album is a favourite.

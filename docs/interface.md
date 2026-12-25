@@ -112,7 +112,7 @@ The names for `symbols`: `home`, `heart`, `heartOutline`, `playlist`, `songs`, `
 | `menu` | Songs and albums: open the menu | `m` |
 | `queue-last` | Songs and albums: add to the queue | `e` |
 | `queue-next` | Songs and albums: play next | `shift+e` |
-| `favourite-album` | Songs and albums: favourite the open album | `l` |
+| `favourite-album` | Songs and albums: favourite the open album or artist | `l` |
 | `filter` | Lists: filter this list | `shift+f` |
 | `sort` | Lists: change the order | `o` |
 | `reverse` | Lists: reverse the order | `shift+o` |

@@ -82,7 +82,9 @@ export interface Library {
   artists(offset?: number): Promise<Page>;
   artistId(item: Media): Promise<string | undefined>;
   artist(id: string): Promise<ArtistPage>;
-  // The ids of the given songs that are rated as favourites.
+  // Marks an artist as a favourite, or takes the mark away.
+  favouriteArtist?(artist: Media, value: boolean): Promise<void>;
+  // The ids of the given songs and artists that are rated as favourites.
   ratings(items: Media[]): Promise<Set<string>>;
   // Removes the favourite mark from every version of song, so it does not stay a favourite
   // through another ID. Apple serves one recording under several IDs.
@@ -138,6 +140,7 @@ export function media(item: Record<string, any>, type = "songs"): Media {
     prerelease: attrs.isPrerelease, genre: attrs.genreNames?.[0],
     ...attrs.genreNames?.length > 1 ? { genres: attrs.genreNames.filter((name: unknown) => name !== "Music") } : {},
     ...attrs.dateAdded ? { added: String(attrs.dateAdded) } : {},
+    ...typeof attrs.inFavorites === "boolean" && /artists/.test(resource.type ?? type) ? { loved: attrs.inFavorites } : {},
     ...typeof attrs.canEdit === "boolean" ? { editable: attrs.canEdit } : {},
     catalogId: attrs.playParams?.catalogId ?? (/^\d+$/.test(String(resource.id)) ? String(resource.id) : undefined),
     ...attrs.isrc ? { isrc: String(attrs.isrc) } : {},

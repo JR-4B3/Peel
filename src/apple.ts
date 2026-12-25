@@ -90,8 +90,9 @@ export class AppleMusic implements Library {
 
   // A request that only reads, or that sets a value, is sent once more after a short failure, such
   // as a dropped connection or Apple's 502. Adding something could then happen twice, so it is not.
+  // A favourite is the exception, because marking one twice changes nothing.
   private async fetch(path: string, developer: string, init: RequestInit = {}, base = this.base) {
-    const began = Date.now(), repeatable = init.method !== "POST";
+    const began = Date.now(), repeatable = init.method !== "POST" || path.startsWith("v1/me/favorites?");
     const again = () => repeatable && Date.now() - began < 5000;
     const response = await this.fetchOnce(path, developer, init, base).catch(error => { if (!again()) throw error; });
     if (response && !(response.status >= 502 && response.status <= 504 && again())) return response;
@@ -124,7 +125,8 @@ export class AppleMusic implements Library {
     if (response.status === 401 || response.status === 403) {
       throw new Error("Apple Music rejected Peel's sign-in. Run peel --connect.");
     }
-    if (response.status === 404) return { data: [] };
+    // Nothing found is an empty answer. An addition that Apple cannot place has failed.
+    if (response.status === 404 && init.method !== "POST") return { data: [] };
     if (!response.ok) throw new Error(`Apple Music returned HTTP ${response.status}.`);
     // A deleted rating and an accepted change have no body.
     const text = await response.text();
@@ -294,8 +296,13 @@ export class AppleMusic implements Library {
   // recording as a song in the library's Favourite Songs (src/versions.ts). Apple lists one
   // recording under several IDs, and a mark on one of them counts for all.
   async ratings(items: Media[]): Promise<Set<string>> {
-    const songs = items.filter(item => /songs/.test(item.type));
-    const [loved, versions] = await Promise.all([this.ownRatings(songs), this.options.favouriteVersions === false ? undefined : this.favouriteVersions()]);
+    const songs = items.filter(item => /songs/.test(item.type)), artists = items.filter(item => item.type === "artists").map(item => item.id);
+    const [loved, versions, lovedArtists] = await Promise.all([
+      this.ownRatings(songs), this.options.favouriteVersions === false ? undefined : this.favouriteVersions(),
+      // Songs keep their hearts when Apple does not answer for the artists.
+      this.rated("artists", artists).catch(() => new Set<string>()),
+    ]);
+    for (const id of lovedArtists) loved.add(id);
     if (!versions) return loved;
     // A song's ISRC is read before its title, artist and length can match, because a separate
     // master has its own ISRC. A song whose ISRC could not be read matches by ID only.
@@ -308,20 +315,21 @@ export class AppleMusic implements Library {
     return loved;
   }
 
+  private async rated(kind: string, ids: string[]): Promise<Set<string>> {
+    const loved = new Set<string>();
+    for (let start = 0; start < ids.length; start += 100) {
+      const response = await this.request(`v1/me/ratings/${kind}?ids=${ids.slice(start, start + 100).map(encodeURIComponent).join(",")}`);
+      for (const rating of response.data ?? []) if (rating.attributes?.value === 1) loved.add(String(rating.id));
+    }
+    return loved;
+  }
+
   // The marks on the songs' own IDs. A library song's rating can differ from its linked catalog
   // song, so library songs are asked by their library ID and catalog songs by their catalog ID.
   private async ownRatings(songs: Media[]): Promise<Set<string>> {
-    const ask = async (kind: string, ids: string[]) => {
-      const loved = new Set<string>();
-      for (let start = 0; start < ids.length; start += 100) {
-        const response = await this.request(`v1/me/ratings/${kind}?ids=${ids.slice(start, start + 100).map(encodeURIComponent).join(",")}`);
-        for (const rating of response.data ?? []) if (rating.attributes?.value === 1) loved.add(String(rating.id));
-      }
-      return loved;
-    };
     const [catalog, library] = await Promise.all([
-      ask("songs", [...new Set(songs.flatMap(item => !item.id.startsWith("i.") && item.catalogId ? [item.catalogId] : []))]),
-      ask("library-songs", [...new Set(songs.filter(item => item.id.startsWith("i.")).map(item => item.id))]),
+      this.rated("songs", [...new Set(songs.flatMap(item => !item.id.startsWith("i.") && item.catalogId ? [item.catalogId] : []))]),
+      this.rated("library-songs", [...new Set(songs.filter(item => item.id.startsWith("i.")).map(item => item.id))]),
     ]);
     return new Set(songs.filter(item => item.id.startsWith("i.") ? library.has(item.id) : !!item.catalogId && catalog.has(item.catalogId)).map(item => item.id));
   }
@@ -452,13 +460,17 @@ export class AppleMusic implements Library {
     await this.request(path, value ? { method: "PUT", body: JSON.stringify({ type: "rating", attributes: { value: 1 } }) } : { method: "DELETE" });
   }
 
+  async favouriteArtist(artist: Media, value: boolean) {
+    await this.request(`v1/me/favorites?ids[artists]=${encodeURIComponent(artist.id)}`, { method: value ? "POST" : "DELETE" });
+  }
+
   // Library artists carry their catalog artist, which has the photo and the artist page.
   async artists(offset = 0): Promise<Page> {
-    // Pagination links drop the include parameter, so request each offset explicitly.
-    const response = await this.request(`v1/me/library/artists?limit=100&offset=${offset}&include=catalog`);
+    // Pagination links drop these parameters, so request each offset explicitly.
+    const response = await this.request(`v1/me/library/artists?limit=100&offset=${offset}&extend=inFavorites&include=catalog`);
     const items = (response.data ?? []).map((artist: Resource) => {
       const catalog = artist.relationships?.catalog?.data?.[0];
-      return catalog?.attributes ? { ...media(catalog, "artists"), name: artist.attributes?.name ?? catalog.attributes.name } : media(artist, "library-artists");
+      return catalog?.attributes ? { ...media(catalog, "artists"), name: artist.attributes?.name ?? catalog.attributes.name, loved: artist.attributes?.inFavorites === true } : media(artist, "library-artists");
     });
     return { items, more: !!response.next };
   }
@@ -489,7 +501,7 @@ export class AppleMusic implements Library {
   async artist(id: string): Promise<ArtistPage> {
     const path = `v1/catalog/$STOREFRONT/artists/${encodeURIComponent(id)}`;
     const [info, top, ...views] = await Promise.all([
-      this.request(path), this.request(`${path}/view/top-songs?limit=20`),
+      this.request(`${path}?extend=inFavorites`), this.request(`${path}/view/top-songs?limit=20`),
       // A view the storefront does not offer must not hide the rest of the page.
       ...artistViews.map(([view]) => this.view(`${path}/view/${view}`).catch(() => [])),
     ]);

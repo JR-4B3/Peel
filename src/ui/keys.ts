@@ -17,7 +17,7 @@ const table = {
   "menu": ["Songs and albums", "Open the menu", ["m"]],
   "queue-last": ["Songs and albums", "Add to the queue", ["e"]],
   "queue-next": ["Songs and albums", "Play next", ["shift+e"]],
-  "favourite-album": ["Songs and albums", "Favourite the open album", ["l"]],
+  "favourite-album": ["Songs and albums", "Favourite the open album or artist", ["l"]],
   "filter": ["Lists", "Filter this list", ["shift+f"]],
   "sort": ["Lists", "Change the order", ["o"]],
   "reverse": ["Lists", "Reverse the order", ["shift+o"]],

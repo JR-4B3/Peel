@@ -58,7 +58,7 @@ To run Peel from a git checkout instead, see [docs/development.md](docs/developm
 - **Albums and artists.** Albums and artists are grids of covers, or lists. `v` switches. An artist page has Apple's top songs and rows of albums, singles, live albums, compilations and guest appearances.
 - **Queue.** `e` adds a song, album or playlist after the songs you already added. Shift+E plays it next. The Queue lists only what you added, and you can reorder or remove it.
 - **Lyrics.** `y` shows the lyrics. Each letter takes colour as it is sung where Apple timed the words, and each line where it timed the lines. Choose a line to play from there.
-- **Favourites.** `f` hearts the playing song and `l` the open album.
+- **Favourites.** `f` hearts the playing song and `l` the open album or artist. New releases from your favourite artists show on Home.
 - **Devices.** Every Peel on your network is a device, like Spotify Connect. `d` moves the queue, the song and its position to another computer.
 - **Hi-Res Lossless on Linux.** Up to 24-bit/192 kHz, at each song's own sample rate.
 - **Your look.** Themes, the layout, the buttons, the columns and every key are yours to change, in Settings or in one file. [docs/interface.md](docs/interface.md) lists it all.
