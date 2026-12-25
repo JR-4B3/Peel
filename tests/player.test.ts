@@ -670,7 +670,7 @@ test("filtering loads the rest of the list first", async () => {
 
 describe("the enlarged cover", () => {
   // A valid 2 by 2 PNG exercises decoding and image ownership.
-  // Each run has its own address, because an earlier run on the same port left its covers on the disk.
+  // Each run and each test has its own address, because an earlier one on the same port left its covers on the disk.
   const folder = crypto.randomUUID();
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOUi1rAwMDAxMDAwMDAAAAMyAEcmM2rsQAAAABJRU5ErkJggg==", "base64");
 
@@ -711,7 +711,7 @@ describe("the enlarged cover", () => {
     cleanup.push(() => { release(); art.stop(true); });
     const app = await setup(60, 36);
     Object.defineProperty(app.renderer, "resolution", { get: () => ({ width: app.renderer.terminalWidth * 10, height: app.renderer.terminalHeight * 20 }) });
-    app.model.playback.nowPlaying!.artwork = { url: `http://127.0.0.1:${art.port}/${folder}/{w}x{h}bb.{f}` };
+    app.model.playback.nowPlaying!.artwork = { url: `http://127.0.0.1:${art.port}/${folder}-slow/{w}x{h}bb.{f}` };
     app.model.changed(); await app.flush();
     const listeners = app.renderer.listenerCount("resize");
     await click(app, "player-cover"); await app.flush();
