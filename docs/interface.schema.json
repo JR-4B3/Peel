@@ -473,7 +473,7 @@
           "default": "auto"
         },
         "songColumns": {
-          "description": "The columns after the title in song lists. The ones that do not fit are left out, the last ones first, but time and artist stay longest.",
+          "description": "The columns after the title in song lists. The ones that do not fit are left out, the last ones first, but time and artist stay longest. A list also shows what it is filtered or sorted by.",
           "type": "array",
           "items": {
             "enum": [
@@ -490,7 +490,6 @@
           "default": [
             "artist",
             "album",
-            "year",
             "time"
           ]
         },

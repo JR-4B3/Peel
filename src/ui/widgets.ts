@@ -5,7 +5,9 @@ import type { Media } from "../types";
 
 // Small parts the screens share: rows, covers, buttons, and text helpers.
 export interface Row {
-  id: string; heading?: boolean; key?: string; lead?: string; leadColour?: string; name: string; loved?: boolean; faint?: boolean; active?: boolean;
+  id: string; heading?: boolean; key?: string; lead?: string; leadColour?: string; name: string; loved?: boolean;
+  // Whether the list keeps a column for hearts, so they line up.
+  hearts?: boolean;  faint?: boolean; active?: boolean;
   // The second line of a two-line row, and the text at its right end. In a table, right is the time.
   description?: string; right?: string;
   // The other columns of a table.
@@ -101,11 +103,6 @@ export class Button extends TextRenderable {
   }
 }
 
-// A song title, with a heart after it when the song is a favourite.
-export function titled(name: string, loved: boolean | undefined, tint: string) {
-  return loved ? t`${fg(tint)(name)} ${fg(colour.heart)(icon.heart)}` : t`${fg(tint)(name)}`;
-}
-
 // Shortened names end in an ellipsis, so a cut-off name does not read as a complete one.
 export function fit(text: string, width: number) {
   if (Bun.stringWidth(text) <= width) return text;
@@ -123,19 +120,43 @@ export function tag(text: string, tint: string, fill = colour.field) {
 }
 
 // A bordered panel that can also show a note at the right of its top border, such as how many
-// songs a list has, opposite its title.
+// songs a list has, opposite its title. A page opened from another one starts its title with the
+// way back, which answers a click.
 export class Panel extends BoxRenderable {
   note = "";
   noteColour = colour.muted;
+  onBack?: () => void;
+  private trail = "";
+  private hovered = false;
+
+  // The title, with the name of the page before it when there is one. It leaves room for the note.
+  setTitle(name: string, before?: string, cells = this.width) {
+    const room = cells - 6 - Bun.stringWidth(name) - (this.note ? Bun.stringWidth(this.note) + 4 : 0) - Bun.stringWidth(icon.back) - 4;
+    this.trail = before === undefined ? "" : room >= 6 ? ` ${icon.back} ${fit(before, Math.min(28, room))} ` : ` ${icon.back} `;
+    this.title = this.trail ? `${this.trail}${room >= 6 ? "› " : ""}${name} ` : ` ${name} `;
+  }
+  private onTrail(event: MouseEvent) { return !!this.trail && event.y === this.y && event.x >= this.x + 2 && event.x < this.x + 2 + Bun.stringWidth(this.trail); }
+  protected onMouseEvent(event: MouseEvent) {
+    const over = event.type !== "out" && this.onTrail(event);
+    if (over !== this.hovered) { this.hovered = over; this.requestRender(); }
+    if (event.type === "down" && event.button === 0 && over) { event.stopPropagation(); this.hovered = false; this.onBack?.(); }
+  }
+
   protected renderSelf(buffer: OptimizedBuffer) {
     super.renderSelf(buffer);
+    const ground = paper.fill ? RGBA.fromHex(paper.fill) : unpainted;
+    if (this.trail && Bun.stringWidth(this.title ?? "") + 4 <= this.width) {
+      const ink = RGBA.fromHex(this.hovered ? colour.text : colour.accent);
+      let x = this.x + 2;
+      for (const char of this.trail) { buffer.setCell(x, this.y, char, ink, ground); x += Bun.stringWidth(char); }
+    }
     const note = this.note ? ` ${this.note} ` : "";
     const width = Bun.stringWidth(note), title = Bun.stringWidth(this.title ?? "") + 4;
     if (!note || width + title > this.width - 2) return;
     // Each cell is set, spaces too, so the border line does not show between the words.
     const ink = RGBA.fromHex(this.noteColour);
     let x = this.x + this.width - 2 - width;
-    for (const char of note) { buffer.setCell(x, this.y, char, ink, paper.fill ? RGBA.fromHex(paper.fill) : unpainted); x += Bun.stringWidth(char); }
+    for (const char of note) { buffer.setCell(x, this.y, char, ink, ground); x += Bun.stringWidth(char); }
   }
 }
 

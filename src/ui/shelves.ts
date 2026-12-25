@@ -1,6 +1,7 @@
 import type { Model } from "../model";
+import type { Column } from "./look";
 import { colour, icon, joined } from "./theme";
-import { duration } from "../types";
+import { duration, type Media } from "../types";
 import { glyph, type Row, type Shelf } from "./widgets";
 
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -10,17 +11,21 @@ function releaseDay(date?: string) {
 }
 // "2024-05-12T…" as "12 May 2024".
 const day = (date?: string) => releaseDay(date?.slice(0, 10)) && `${releaseDay(date?.slice(0, 10))} ${date!.slice(0, 4)}`;
+// The values of the asked fields that a line with the artist and the album does not have yet.
+const details = (item: Media, asked: Column[]) => asked.map(column => column === "year" ? item.releaseDate?.slice(0, 4) : column === "genre" ? item.genres?.[0] ?? item.genre
+  : column === "added" ? day(item.added) : column === "songs" && item.trackCount ? `${item.trackCount} ${item.trackCount === 1 ? "song" : "songs"}` : undefined);
 const today = () => new Date().toISOString().slice(0, 10);
 // Apple appends the release type to single and EP names. The shelf title already says it.
 const release = (name: string) => name.replace(/ - (Single|EP)$/, "");
 
 // The covers for the open view: one wrapping grid for Albums and Artists, an artist's shelves,
-// or Home's shelves. Each follows the filter.
-export function shelves(model: Model): Shelf[] {
+// or Home's shelves. Each follows the filter. A library album also names what the albums are
+// filtered or sorted by, on a line of its own.
+export function shelves(model: Model, asked: Column[] = []): Shelf[] {
   if (model.display === "grid") {
     const kind = model.view === "artists" ? "artists" : "albums";
     return [{ id: kind, title: "", empty: model.loading ? `Loading your ${kind}...` : model.items.length ? `No ${kind} match the filter.` : `No ${kind} in your library yet.`,
-      tiles: model.shown.map(item => ({ media: item, caption: item.name, detail: kind === "artists" ? item.genre ?? "" : item.artist })) }];
+      tiles: model.shown.map(item => ({ media: item, caption: item.name, detail: kind === "artists" ? item.genre ?? "" : item.artist, note: kind === "albums" && joined(...details(item, asked)) || undefined })) }];
   }
   if (model.display === "sections") {
     const found = model.shelves.map(shelf => ({ ...shelf, items: model.matching(shelf.items) }));
@@ -42,20 +47,23 @@ export function shelves(model: Model): Shelf[] {
   ];
 }
 
-// One row per song, album, playlist, or artist in the open list, in the order shown.
-export function songRows(model: Model): Row[] {
+// One row per song, album, playlist, or artist in the open list, in the order shown. Rows of two
+// lines name what the list is filtered or sorted by after the artist and the album.
+export function songRows(model: Model, asked: Column[] = []): Row[] {
   const playing = model.playback.nowPlaying, shown = model.shown;
+  const hearts = model.view !== "favourites" || model.preferences.heartsInFavourites;
   const digits = String(model.items.length).length;
   return shown.map((item, index) => {
     const active = !!playing && item.name === playing.name && item.artist === playing.artistName;
     const collection = item.type.includes("albums") || item.type.includes("playlists") || item.type.includes("artists");
+    const columns = { artist: item.artist, album: item.album, year: item.releaseDate?.slice(0, 4), genre: item.genres?.[0] ?? item.genre, added: day(item.added), songs: item.trackCount ? String(item.trackCount) : undefined };
     return {
       id: String(index), key: item.id, active, media: item,
       lead: active ? icon.play : collection ? glyph(item) : String((shown === model.items ? index : model.position(item)) + 1).padStart(digits, " "),
       leadColour: active ? colour.accent : colour.faint,
-      name: item.name, loved: item.loved && (model.view !== "favourites" || model.preferences.heartsInFavourites), artist: item.artist, album: item.album, year: item.releaseDate?.slice(0, 4), genre: item.genres?.[0] ?? item.genre, added: day(item.added), songs: item.trackCount ? String(item.trackCount) : undefined, right: item.duration ? duration(item.duration) : undefined,
+      name: item.name, loved: item.loved && hearts, hearts: hearts && item.type.includes("songs"), ...columns, right: item.duration ? duration(item.duration) : undefined,
       description: item.type.includes("artists") ? joined("Artist", item.genre)
-        : joined(item.artist, collection ? (item.type.includes("playlist") ? "Playlist" : "Album") : item.album),
+        : joined(item.artist, collection ? (item.type.includes("playlist") ? "Playlist" : "Album") : item.album, ...details(item, asked)),
       activate: () => void model.activate(item),
     };
   });

@@ -84,7 +84,7 @@ The `?` window lists the keys as you set them. The keys for what you are looking
 | `lists.artists` | `covers`, `list` | `"covers"` | How Artists opens. |
 | `lists.covers` | `auto`, `small`, `medium`, `large` | `"auto"` | The size of covers. auto fills the panel best. |
 | `lists.rows` | `auto`, `one-line`, `two-line` | `"auto"` | one-line lists songs as a table, two-line puts the artist under the title. auto uses a table where it fits. |
-| `lists.songColumns` | A list of `artist`, `album`, `genre`, `year`, `added`, `songs`, `time` | `["artist","album","year","time"]` | The columns after the title in song lists. The ones that do not fit are left out, the last ones first, but time and artist stay longest. |
+| `lists.songColumns` | A list of `artist`, `album`, `genre`, `year`, `added`, `songs`, `time` | `["artist","album","time"]` | The columns after the title in song lists. The ones that do not fit are left out, the last ones first, but time and artist stay longest. A list also shows what it is filtered or sorted by. |
 | `lists.albumColumns` | A list of `artist`, `album`, `genre`, `year`, `added`, `songs`, `time` | `["artist","genre","year","songs"]` | The columns after the title when Albums is a list. |
 
 ### Colours
@@ -158,7 +158,7 @@ The filter above a list takes plain words and fields. Words match titles, artist
 | `songs` | `songs >10`, the number of songs on an album |
 | `favourites` | only favourites |
 
-A year range or a decade also works without `year`. A field is offered only where the list has it, and Albums and Artists take the same filter as songs.
+The list shows each field you name, as a column or in a song's second line, and covers show it below the artist. So `year` alone is a quick way to see the years. A year range or a decade also works without `year`. A field is offered only where the list has it, and Albums and Artists take the same filter as songs.
 
 ## Building another interface
 

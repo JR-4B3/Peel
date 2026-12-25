@@ -517,7 +517,7 @@ describe("home, albums, and favourites", () => {
     expect(app.model.home.recent.map(item => item.id)).toEqual(["a.soma", "pl.mix"]);
   });
 
-  test("favourite songs show a heart after their title, and every song in Favourite Songs does", async () => {
+  test("favourite songs show a heart in a column of its own, and every song in Favourite Songs does", async () => {
     const app = await setup(120, 36, "songs");
     await waitFor(() => app.model.items.every(item => item.loved !== undefined)); await app.flush();
     expect(app.model.items.map(item => [item.id, item.loved])).toEqual([["i.soma", false], ["i.selected", true], ["i.last", false]]);
@@ -527,9 +527,11 @@ describe("home, albums, and favourites", () => {
     await app.model.open("favourites"); await app.flush();
     expect(app.model.items.every(item => item.loved)).toBe(true);
     // Every song there is a favourite, so the rows show no heart unless the preference asks for them.
-    expect(app.captureCharFrame()).not.toContain("Selected song " + icon.heart);
+    const hearts = () => app.captureCharFrame().split("\n").filter(line => /Soma|Selected song|Last song/.test(line) && line.includes("Skrillex")).flatMap(line => { const at = Array.from(line).lastIndexOf(icon.heart); return at < 0 ? [] : [at]; }).filter(at => at > 24);
+    expect(hearts()).toEqual([]);
     app.model.preferences = { ...app.model.preferences, heartsInFavourites: true }; app.model.changed(); await app.flush();
-    expect(app.captureCharFrame()).toContain("Selected song " + icon.heart);
+    // The hearts line up, whatever the length of the titles.
+    expect(hearts().length).toBeGreaterThan(1); expect(new Set(hearts()).size).toBe(1);
     expect(app.calls.filter(call => call.path.startsWith("/v1/me/ratings/")).length).toBe(1);
   });
 
@@ -651,7 +653,7 @@ test("filtering loads the rest of the list first", async () => {
     const app = await setup(120, 36, "albums");
     await click(app, "grid:tile:albums:0");
     await waitFor(() => app.model.albumFavourite === false); await app.flush();
-    expect(app.captureCharFrame()).toContain("Favourite  l");
+    expect(app.captureCharFrame()).toContain(`${icon.heartOutline} Favourite   ${icon.more} More`);
     await click(app, "favourite-album");
     await waitFor(() => app.model.status === "Added SOMA to favourite albums");
     expect([...app.lovedAlbums]).toEqual(["1440"]);
@@ -832,7 +834,7 @@ describe("the compact player", () => {
   const widths = [40, 44, 48, 60, 76, 80, 120];
 
   // Before, the song's box did not shrink: the heart, the state and the quality went past the window.
-  test.each(widths)("a long title ends in an ellipsis and leaves the heart, the menu and the quality whole at %i columns", async width => {
+  test.each(widths)("a long title ends in an ellipsis and leaves the heart and the quality whole at %i columns", async width => {
     const app = await setup(width, 24);
     app.playback.nowPlaying = { name: longTitle, artistName: "Skrillex" };
     await app.model.refresh(); await app.flush();
@@ -840,7 +842,7 @@ describe("the compact player", () => {
     const line = cells(app)[title.y]!.join("");
     expect(line).toContain("…");
     expect(title.width).toBeGreaterThanOrEqual(12);
-    for (const id of ["favourite", "song-menu", "quality"]) {
+    for (const id of ["favourite", "quality"]) {
       const part = app.renderer.root.findDescendantById(id)!;
       if (id === "quality" && !part.visible) continue;
       expect(part.visible, id).toBe(true);
@@ -854,7 +856,7 @@ describe("the compact player", () => {
 
   // Narrow windows join the artist to the title. The quality tag then drops its rate, with both
   // rounded ends showing, so the name keeps room.
-  test.each([[40, "AAC"], [48, "AAC"], [60, "AAC · 256 kbps"], [80, "AAC · 256 kbps"]] as const)("the quality tag fits beside the song at %i columns", async (width, label) => {
+  test.each([[34, "AAC"], [40, "AAC · 256 kbps"], [60, "AAC · 256 kbps"], [80, "AAC · 256 kbps"]] as const)("the quality tag fits beside the song at %i columns", async (width, label) => {
     const app = await setup(width, 24);
     const quality = app.renderer.root.findDescendantById("quality")!;
     expect(quality.visible).toBe(true);
@@ -991,11 +993,14 @@ describe("the compact player", () => {
     await waitFor(() => order().indexOf("songs") > order().indexOf("albums"));
   });
 
-  test("wide song lists show the year, blank for a song without one, and the panel counts the songs", async () => {
+  test("a song list shows the year once it is asked for, blank for a song without one, and the panel counts the songs", async () => {
     const app = await setup(160, 30, "songs");
     // Only the first song has a release date.
     app.model.items = app.model.items.map((item, index) => index ? item : { ...item, releaseDate: "2016-05-01" });
     await app.model.setFilter({}); await app.flush();
+    expect(app.captureCharFrame()).not.toContain("Year");
+    // Naming the field is enough, so the years show before one is typed.
+    await app.model.setFilter({ text: "year" }); await app.flush();
     const panel = app.renderer.root.findDescendantById("tracks-panel")!;
     const frame = cells(app);
     expect(frame[panel.y]!.join("")).toContain(" 3 songs ");

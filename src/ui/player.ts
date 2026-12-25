@@ -36,7 +36,6 @@ export class PlayerPanel {
   private album: TextRenderable;
   private quality: TextRenderable;
   private heart: Button;
-  private more: Button;
   private quieter: Button;
   private louder: Button;
   private level: TextRenderable;
@@ -71,7 +70,6 @@ export class PlayerPanel {
     this.progress = text("seek", event => this.seekClick(event));
     const button = (id: string, glyph: string, action: (event: MouseEvent) => void, tint: string) => { const made = new Button(ctx, id, glyph, "", action, tint); made.showHint = false; this.buttons.push(made); return made; };
     this.heart = button("favourite", icon.heartOutline, () => void model.toggleFavourite(), colour.faint);
-    this.more = button("song-menu", icon.more, event => ui.openMenu(event), colour.faint);
     this.lyricsButton = button("lyrics-toggle", icon.lyrics, () => ui.toggleLyrics(), colour.faint);
     this.quieter = button("volume-down", icon.volumeDown, () => void model.volume(-0.05), colour.muted);
     this.louder = button("volume-up", icon.volumeUp, () => void model.volume(0.05), colour.muted);
@@ -80,7 +78,7 @@ export class PlayerPanel {
       play: ["play-pause", () => void model.act("/playback/toggle")], forward: ["forward", () => void model.seek(10)], next: ["next", () => void model.skip(1)], repeat: ["repeat", () => void model.act("/playback/repeat/toggle")],
     };
     for (const name of look.controls) this.controls.push(new Control(ctx, actions[name][0], name, actions[name][1]));
-    for (const part of [this.cover, this.title, this.heart, this.more, this.artist, this.album, this.quality, this.lyricsButton, this.quieter, this.level, this.louder, this.volume, ...this.controls, this.progress]) {
+    for (const part of [this.cover, this.title, this.heart, this.artist, this.album, this.quality, this.lyricsButton, this.quieter, this.level, this.louder, this.volume, ...this.controls, this.progress]) {
       part.position = "absolute"; this.panel.add(part);
     }
     this.panel.onSizeChange = () => process.nextTick(() => { if (!this.panel.isDestroyed) for (const control of this.controls) control.paint(); });
@@ -194,7 +192,7 @@ export class PlayerPanel {
     // The quality tag shortens before the song and its artist are cut, up to 24 cells of them. It
     // goes only where the song would have less than 12.
     const line = narrow && song?.artistName ? `${name}  ${song.artistName}` : name;
-    const marks = song ? 5 : 0;
+    const marks = song ? 3 : 0;
     // A chosen song shows at once, with a spinner in place of its quality until its sound starts.
     const spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[Math.floor(Date.now() / 100) % 10]!;
     const labels = song && model.choosing ? [`${spinner} Loading`, spinner] : this.look.quality && song && model.connected ? this.qualityLabels() : [];
@@ -207,7 +205,6 @@ export class PlayerPanel {
     const titleCells = Math.min(titleRoom, width(title) + (artist ? width(artist) + 2 : 0));
     this.place(this.title, left, 0, titleCells, new StyledText([bold(fg(song ? colour.text : colour.muted)(title)), ...artist ? [fg(colour.muted)(`  ${artist}`)] : []]));
     this.place(this.heart, left + titleCells + 1, 0, song && room >= 8 ? 1 : 0);
-    this.place(this.more, left + titleCells + 3, 0, song && room >= 10 ? 1 : 0);
 
     // The sound: lyrics, quieter, a bar to click where there is room, louder, and the number.
     const soundRoom = narrow ? right - x : wide ? right - soundStart : room - 14;

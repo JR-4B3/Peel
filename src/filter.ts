@@ -137,6 +137,14 @@ export function parseFilter(text: string): Parsed {
   return pending ? { conditions, pending } : { conditions };
 }
 
+// The fields a filter names, also one whose value is still to come, so a list can show them. A bare
+// year such as 2017 names the year.
+export function filterFields(text: string): Field[] {
+  const { conditions, pending } = parseFilter(text);
+  const named = conditions.map(condition => condition.kind === "either" ? "year" : condition.kind === "favourite" ? "favourite" : condition.field);
+  return [...new Set([...named, pending].filter((field): field is Field => !!field))];
+}
+
 const yearOf = (date?: string) => Number(date?.slice(0, 4)) || 0;
 // An album's own name answers "album", and an artist's own name answers "artist".
 function textOf(item: Media, field: TextField): string {

@@ -1,6 +1,6 @@
 // The filter's language, which every list shares.
 import { expect, test } from "bun:test";
-import { filterItems, parseFilter, suggestFilters } from "../src/filter";
+import { filterFields, filterItems, parseFilter, suggestFilters } from "../src/filter";
 import type { Media } from "../src/types";
 
 const album = (id: string, artist: string, year: number, genre: string, extra: Partial<Media> = {}): Media => ({ id, type: "library-albums", name: id, artist, album: "", duration: 0, releaseDate: `${year}-03-01`, genre, trackCount: 10, ...extra });
@@ -62,4 +62,12 @@ test("suggestions name the fields first, then values the list really has, with t
   expect(suggestFilters(albums, "year 2016 genre ").map(entry => entry.label).sort()).toEqual(["Pop", "R&B/Soul"]);
   // Every suggestion shows as many items as it says.
   for (const text of ["", "k", "fra", "year ", "genre ", "artist ", "genre pop artist "]) for (const entry of suggestFilters(albums, text)) if (entry.count !== undefined) expect(filterItems(albums, entry.text).length, entry.text).toBe(entry.count);
+});
+
+test("the fields a filter names are known, also before their value", () => {
+  expect(filterFields("year 2017 genre jazz")).toEqual(["year", "genre"]);
+  expect(filterFields("2017-2020")).toEqual(["year"]);
+  expect(filterFields("2017")).toEqual(["year"]);
+  expect(filterFields("added")).toEqual(["added"]);
+  expect(filterFields("a good year for")).toEqual([]);
 });

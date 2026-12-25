@@ -1,5 +1,6 @@
 import { BoxRenderable, InputRenderable, StyledText, TextRenderable, bold, fg, t, type CliRenderer, type KeyEvent } from "@opentui/core";
 import "./printable";
+import { filterFields } from "../filter";
 import { LyricsSource } from "../lyrics";
 import { menuFor, type MenuItem } from "../menu";
 import { playlistEntry, sorts, type Model, type Sort } from "../model";
@@ -159,6 +160,8 @@ export class PeelUI {
     this.content = new BoxRenderable(ctx, { id: "content", flexDirection: "row", flexGrow: 1, flexShrink: 1, flexBasis: 0, minHeight: 0, gap: 1, overflow: "hidden" });
     this.trackPanel = new Panel(ctx, { id: "tracks-panel", ...panel, title: "Home", flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, minHeight: 0, overflow: "hidden" });
 
+    this.trackPanel.onBack = () => this.back();
+
     this.header = new BoxRenderable(ctx, { id: "collection-header", flexDirection: "row", gap: 2, paddingX: 1, paddingY: 1, height: 10, flexShrink: 0 });
     this.headerCover = new Cover(ctx, { id: "collection-cover", width: 16, height: 8 });
     const info = new BoxRenderable(ctx, { flexDirection: "column", flexGrow: 1, minWidth: 0, justifyContent: "flex-end" });
@@ -166,18 +169,17 @@ export class PeelUI {
     this.headerArtist = new TextRenderable(ctx, { id: "collection-artist", fg: colour.accent, height: 1, truncate: true, selectable: false,
       onMouseDown: event => { const detail = model.detail; if (event.button === 0 && detail?.type.includes("albums")) { event.stopPropagation(); void model.openArtist(detail); } } });
     this.headerMeta = new TextRenderable(ctx, { fg: colour.muted, height: 2, truncate: true, selectable: false });
-    // In a narrow header the buttons drop their keys, then their words, so none is cut off.
+    // In a narrow header the buttons drop their words, so none is cut off. The way back is in the
+    // panel's title.
     const row = this.actions = new BoxRenderable(ctx, { id: "collection-actions", flexDirection: "row", gap: 3, height: 1, onSizeChange: () => this.fitActions() });
     const button = (id: string, glyph: string, hints: string[], action: (at: Anchor) => void, tint = colour.accent) => {
       const made = new Button(renderer, id, glyph, hints[0]!, action, tint);
       made.hints = hints; made.flexShrink = 0; this.collectionButtons.push(made); row.add(made);
       return made;
     };
-    const with_ = (label: string, action: Action) => keys.label(action) ? `${label}  ${keys.label(action)}` : label;
-    button("play-collection", icon.play, ["Play", "Play", ""], () => { const first = model.shown[0]; if (first) void model.activate(first); });
-    this.albumFavouriteButton = button("favourite-album", icon.heartOutline, [with_("Favourite", "favourite-album"), "Favourite", ""], () => void model.toggleAlbumFavourite(), colour.faint);
-    button("collection-menu", icon.more, ["More", "More", ""], at => { if (model.detail) this.openMenu(model.detail, at); }, colour.muted);
-    button("back", icon.back, [with_("Back", "back"), "Back", ""], () => this.back());
+    button("play-collection", icon.play, ["Play", ""], () => { const first = model.shown[0]; if (first) void model.activate(first); });
+    this.albumFavouriteButton = button("favourite-album", icon.heartOutline, ["Favourite", ""], () => void model.toggleAlbumFavourite(), colour.faint);
+    button("collection-menu", icon.more, ["More", ""], at => { if (model.detail) this.openMenu(model.detail, at); }, colour.muted);
     for (const item of [this.headerName, this.headerArtist, this.headerMeta, row]) info.add(item);
     this.headerCover.onMouseDown = event => { const detail = model.detail; if (event.button === 0 && detail) { event.stopPropagation(); this.coverView.show(detail.artwork, detail.name, detail.artist || detail.genre || ""); } };
     this.header.add(this.headerCover); this.header.add(info);
@@ -259,9 +261,9 @@ export class PeelUI {
   // The longest hints with which the collection's buttons fit their row.
   private fitActions() {
     const buttons = this.collectionButtons.filter(button => button.visible);
-    for (let level = 0; level < 3; level++) {
+    for (let level = 0; level < 2; level++) {
       const needed = buttons.reduce((total, button) => total + button.widthWith(button.hints![level]!), 0) + 3 * Math.max(0, buttons.length - 1);
-      if (needed <= this.actions.width || level === 2) { for (const button of buttons) button.setHint(button.hints![level]!); return; }
+      if (needed <= this.actions.width || level === 1) { for (const button of buttons) button.setHint(button.hints![level]!); return; }
     }
   }
 
@@ -346,9 +348,23 @@ export class PeelUI {
     if (shown) this.lyrics.sync(this.model.playback);
   }
 
-  // The columns of the open list as a table: the listener's own, without the ones that would say
-  // the same on every row.
-  private columns(): Column[] {
+  // What the open list is filtered or sorted by, apart from its title. The list shows it, also
+  // when it is not one of the listener's columns.
+  private asked(): Column[] {
+    const { text, sort } = this.model.filter, named: string[] = filterFields(text).map(field => field === "length" ? "time" : field);
+    named.push(sort === "length" ? "time" : sort);
+    return (["artist", "album", "genre", "year", "added", "songs"] as const).filter(column => named.includes(column) && (column !== "songs" || this.model.view === "albums"));
+  }
+
+  // The columns of the open list as a table, with the ones asked for before the numbers at the end.
+  private columns(asked: Column[]): Column[] {
+    const own = this.ownColumns(), more = asked.filter(column => !own.includes(column));
+    let end = own.length;
+    while (end && (own[end - 1] === "time" || own[end - 1] === "songs")) end--;
+    return this.model.view === "artists" ? own : [...own.slice(0, end), ...more, ...own.slice(end)];
+  }
+  // The listener's columns, without the ones that would say the same on every row.
+  private ownColumns(): Column[] {
     const model = this.model, detail = model.detail, { lists } = this.look;
     if (model.view === "artists") return ["genre"];
     if (model.view === "albums") return lists.albumColumns;
@@ -383,10 +399,11 @@ export class PeelUI {
     this.songs.paddingBottom = sections && !beside ? 1 : 0;
 
     // Song tables need room for their columns. Narrow lists keep two lines per song.
-    const room = beside ? inner - headerWidth : inner, wanted = this.columns(), columns = fitColumns(wanted, room - 3);
-    const enough = wanted.every(column => column !== "artist" && column !== "genre" || columns.includes(column) || columns.includes("artist"));
+    const room = beside ? inner - headerWidth : inner, asked = this.asked(), wanted = this.columns(asked), columns = fitColumns(wanted, room - 3, asked);
+    const enough = wanted.every(column => column !== "artist" && column !== "genre" || columns.includes(column) || columns.includes("artist")) && asked.every(column => columns.includes(column) || !wanted.includes(column));
     const rows = this.look.lists.rows, table = model.view !== "settings" && (rows === "one-line" || rows === "auto" && enough && room >= 40);
     this.tracks.columns = table ? columns : undefined;
+    this.tracks.keep = asked;
     this.tracks.rowHeight = table || header && !sections && rows !== "two-line" ? 1 : 2;
     this.tracks.sorted = model.filter.sort === "playlist" ? undefined : { sort: model.filter.sort, descending: model.filter.descending };
     this.tracks.sortable = model.sortable;
@@ -433,7 +450,7 @@ export class PeelUI {
     if (this.contentPart() === this.tracks && this.grid.focused) this.tracks.focus();
     this.drawSidebar();
     if (display !== "list") {
-      const shelves = shelvesFor(model);
+      const shelves = shelvesFor(model, this.asked());
       const key = JSON.stringify([display, shelves.map(shelf => [shelf.id, shelf.empty, shelf.tiles.map(tile => [tile.media.id, tile.detail, tile.note])])]);
       if (key !== this.lastShelves) { this.lastShelves = key; this.grid.setShelves(shelves, display === "grid"); }
     }
@@ -449,12 +466,13 @@ export class PeelUI {
 
   private drawPanel(display: string) {
     const model = this.model, covers = display === "grid";
-    this.trackPanel.title = ` ${model.view.startsWith("artist:") ? "Artist" : model.detail ? (model.detail.type.includes("playlist") ? "Playlist" : "Album") : model.title} `;
     // A list says how many songs it has, or how many of them match the filter.
     const total = model.detail?.trackCount && model.more ? model.detail.trackCount : model.items.length, shown = model.shown.length, filtered = shown !== model.items.length;
     const word = model.view === "albums" ? "album" : model.view === "artists" ? "artist" : "song", count = (value: number) => value.toLocaleString("en");
     this.trackPanel.note = display !== "list" && !covers || !model.items.length || model.view === "settings" ? ""
       : filtered ? `${count(shown)} of ${count(total)}${model.more ? "+" : ""}` : `${count(total)}${model.more ? "+" : ""} ${word}${total === 1 ? "" : "s"}`;
+    const before = model.history.at(-1);
+    this.trackPanel.setTitle(model.view.startsWith("artist:") ? "Artist" : model.detail ? (model.detail.type.includes("playlist") ? "Playlist" : "Album") : model.title, before && (before.view === "search" ? "Search" : before.title), this.contentCells + 2);
     this.trackPanel.noteColour = filtered ? colour.accent : colour.muted;
     const others = model.view === "home" ? model.devices.filter(device => device.paired && !device.self && device.online) : [], key = this.keys.label("devices");
     this.homeDevices.visible = others.length > 0;
@@ -532,10 +550,10 @@ export class PeelUI {
     }
     const playing = model.playback.nowPlaying, shown = model.shown;
     // Loading a page replaces the items array, so comparing the array is enough to notice new songs.
-    const key = JSON.stringify([model.view, playing?.name, playing?.artistName, this.tracks.columns, this.tracks.rowHeight, this.tracks.sorted, model.lovedRevision, model.preferences.heartsInFavourites]);
+    const key = JSON.stringify([model.view, playing?.name, playing?.artistName, this.tracks.columns, this.tracks.keep, this.tracks.rowHeight, this.tracks.sorted, model.lovedRevision, model.preferences.heartsInFavourites]);
     if (key === this.lastRows && shown === this.lastItems) return;
     this.lastRows = key; this.lastItems = shown;
-    this.tracks.setRows(songRows(model));
+    this.tracks.setRows(songRows(model, this.tracks.keep));
   }
 
   // The keys for what has focus, first in the shortcut window, and on the bottom line when the

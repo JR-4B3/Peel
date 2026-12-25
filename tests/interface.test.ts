@@ -293,3 +293,67 @@ test("a chosen song says that it loads until it plays, and the buttons come in t
   expect(await sizes("medium")).toEqual([5, 3]);
   expect(await sizes("small")).toEqual([3, 1]);
 });
+
+test("a page names the one before it, and a click there goes back", async () => {
+  const app = await open(undefined, "albums");
+  const title = () => app.captureCharFrame().split("\n")[app.find("tracks-panel").y]!;
+  expect(title()).toContain("─ Albums ─");
+  await app.click("grid:tile:albums:0"); await waitFor(() => !!app.model.detail); await app.flush();
+  expect(title()).toContain(`${icon.back} Albums › Album `);
+  // Only the way back answers, not the rest of the line.
+  const panel = app.find("tracks-panel"), row = Array.from(title());
+  await app.mockMouse.click(row.lastIndexOf("›") + 4, panel.y); await app.flush(); expect(app.model.detail).toBeDefined();
+  await app.mockMouse.click(row.indexOf(icon.back), panel.y); await app.flush();
+  expect(app.model.detail).toBeUndefined(); expect(app.model.view).toBe("albums");
+  expect(title()).toContain("─ Albums ─");
+});
+
+test("a list shows what it is filtered or sorted by, and only as long", async () => {
+  const app = await open(undefined, "songs"); app.resize(160, 40); await app.flush();
+  app.model.items = app.model.items.map(item => ({ ...item, releaseDate: "2016-05-01" })); await app.model.setFilter({}); await app.flush();
+  const header = () => { const line = app.captureCharFrame().split("\n")[app.find("tracks").y]!; return ["Title", "Artist", "Album", "Genre", "Year", "Added", "Time"].filter(name => line.includes(name)); };
+  expect(header()).toEqual(["Title", "Artist", "Album", "Time"]);
+  await app.model.setFilter({ text: "genre" }); await app.flush();
+  expect(header()).toEqual(["Title", "Artist", "Album", "Genre", "Time"]);
+  await app.model.setFilter({ text: "year 2010-2030" }); await app.flush();
+  expect(app.model.shown.length).toBeGreaterThan(0); expect(header()).toEqual(["Title", "Artist", "Album", "Year", "Time"]);
+  await app.model.setFilter({ text: "", sort: "year" }); await app.flush();
+  expect(header()).toEqual(["Title", "Artist", "Album", "Year", "Time"]);
+  await app.model.setFilter({ sort: "playlist" }); await app.flush();
+  expect(header()).toEqual(["Title", "Artist", "Album", "Time"]);
+});
+
+test("a year filter shows the years at every window width, as a column or in the second line", async () => {
+  const app = await open(undefined, "songs");
+  app.model.items = app.model.items.map((item, index) => ({ ...item, loved: index === 1, releaseDate: "2016-05-01" }));
+  await app.model.setFilter({ text: "year 2010-2019" });
+  for (let width = 44; width <= 200; width += 6) {
+    app.resize(width, 40); await app.flush();
+    const list = app.captureCharFrame().split("\n").slice(app.find("tracks").y).join("\n");
+    expect([width, list.split("2016").length - 1]).toEqual([width, app.model.shown.length]);
+  }
+});
+
+test("titles start at the same place in every row, also the one that plays", async () => {
+  const app = await open(undefined, "songs");
+  const song = app.model.items[0]!, names = ["Soma", "Selected song", "Last song"];
+  app.model.items = Array.from({ length: 12 }, (_, index) => ({ ...song, id: `s${index}`, name: names[index % 3]!, artist: index ? "Someone" : song.artist, loved: index % 4 === 0 }));
+  await app.model.setFilter({});
+  for (const width of [56, 160]) {
+    app.resize(width, 40); await app.flush();
+    const lines = app.captureCharFrame().split("\n").slice(app.find("tracks").y, app.find("tracks").y + app.find("tracks").height).map(line => Array.from(line));
+    const starts = lines.flatMap(line => { const name = names.find(name => line.join("").includes(name + " ")); return name ? [line.findIndex((_, at) => line.slice(at, at + name.length).join("") === name)] : []; });
+    expect(lines.some(line => line.includes(icon.play))).toBe(true);
+    expect(starts.length).toBeGreaterThan(8); expect(new Set(starts).size).toBe(1);
+  }
+});
+
+test("album covers name the year only while it is asked for", async () => {
+  const app = await open(undefined, "albums"), year = app.model.items[0]!.releaseDate!.slice(0, 4);
+  const covers = () => app.captureCharFrame().split("\n").slice(app.find("tracks-panel").y + 3).join("\n");
+  expect(covers()).not.toContain(year);
+  await app.model.setFilter({ text: `year ${year}` }); await app.flush();
+  expect(covers()).toContain(year);
+  await app.model.setFilter({ text: "" }); await app.flush();
+  expect(covers()).not.toContain(year);
+});

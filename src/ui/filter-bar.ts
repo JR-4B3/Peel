@@ -59,7 +59,7 @@ export class FilterBar {
     const model = this.model, { filter } = model, sortable = model.sortable, key = (action: Parameters<Keys["label"]>[0]) => { const label = this.keys.label(action); return label ? `  ${label}` : ""; };
     if (this.input.value !== filter.text && !this.input.focused) this.input.value = filter.text;
     const order = sorts[filter.sort], covers = model.display === "grid";
-        this.sort.hints = [`${order}${key("sort")}`, order, ""];
+    this.sort.hints = [`${order}${key("sort")}`, order, ""];
     this.sort.set(icon.sort, undefined, filter.sort === "playlist" ? colour.faint : colour.accent);
     this.direction.hints = [this.keys.label("reverse"), "", ""];
     this.direction.set(filter.descending ? "↓" : "↑", undefined, filter.descending ? colour.accent : colour.faint);
@@ -77,7 +77,8 @@ export class FilterBar {
   private fit() {
     const width = this.bar.width, end = this.keys.label("filter");
     if (!width) { for (const button of this.buttons) button.visible = this.wanted.includes(button); return; }
-    const texts = ["Filter by artist, year 2017-2020, genre, length <3:00...", "Filter by artist, year, genre...", "Filter"].map(text => end ? `${text}   ${end}` : text);
+    const placeholder = end ? `Filter   ${end}` : "Filter";
+    if (this.input.placeholder !== placeholder) this.input.placeholder = placeholder;
     let drop = 0;
     // The padding, the filter glyph with its gap, eight cells of text, and three for each glyph.
     while (drop < this.wanted.length && 2 + 3 + 8 + (this.wanted.length - drop) * 3 > width) drop++;
@@ -87,11 +88,8 @@ export class FilterBar {
     for (let level = 0; level < 3; level++) {
       // The padding, the filter glyph, and a gap of two after each part.
       const room = width - 2 - 1 - 2 - buttons.reduce((total, button) => total + button.widthWith(hint(button, level)) + 2, 0);
-      const text = texts.find(text => Bun.stringWidth(text) <= room);
-      if (!text && level < 2) continue;
+      if (level < 2 && room < Bun.stringWidth(placeholder)) continue;
       for (const button of buttons) button.setHint(hint(button, level));
-      const placeholder = text ?? "Filter";
-      if (this.input.placeholder !== placeholder) this.input.placeholder = placeholder;
       return;
     }
   }

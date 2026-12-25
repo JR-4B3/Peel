@@ -2,7 +2,7 @@ import { BoxRenderable, StyledText, TextRenderable, TextAttributes, type CliRend
 import type { Sort } from "../model";
 import type { Column } from "./look";
 import { colour, icon } from "./theme";
-import { fit, titled, type Row } from "./widgets";
+import { fit, type Row } from "./widgets";
 
 // A table's columns: their names, the least cells they need, and the order a click on them gives.
 // Names of artists, albums and genres share the room that is left.
@@ -11,14 +11,18 @@ const table: Record<Column, { name: string; least: number; share?: number; sort?
   year: { name: "Year", least: 4, sort: "year" }, added: { name: "Added", least: 11, sort: "added" }, songs: { name: "Songs", least: 5 }, time: { name: "Time", least: 5, sort: "length" },
 };
 const titleLeast = 22, gap = 2;
+// Names give up some of their cells before a column the listener asked for has to leave.
+const tightTitle = 16, tightName = 10;
+const padStart = (text: string, cells: number) => " ".repeat(Math.max(0, cells - Bun.stringWidth(text))) + text;
 
-// The columns that fit in some cells, in their order. The last ones leave first, but the time and
-// the artist stay longest.
-export function fitColumns(columns: readonly Column[], cells: number): Column[] {
+// The columns that fit in some cells, in their order. The last ones leave first. The artist and
+// then those in keep stay longer, and the time stays longest.
+export function fitColumns(columns: readonly Column[], cells: number, keep: readonly Column[] = []): Column[] {
   let shown = [...columns];
-  const needed = () => 2 + 3 + titleLeast + gap + shown.reduce((total, column) => total + table[column].least + gap, 0);
-  while (shown.length && needed() > cells) {
-    const drop = shown.findLast(column => column !== "time" && column !== "artist") ?? (shown.includes("artist") ? "artist" : "time");
+  const needed = (tight: boolean) => 2 + 3 + 1 + gap + (tight ? tightTitle : titleLeast) + gap + shown.reduce((total, column) => total + (tight && table[column].share ? tightName : table[column].least) + gap, 0);
+  const spare = (column: Column) => column !== "time" && column !== "artist" && !keep.includes(column);
+  while (shown.length && needed(!shown.some(spare) && shown.some(column => keep.includes(column))) > cells) {
+    const drop = shown.findLast(spare) ?? (shown.includes("artist") && !keep.includes("artist") ? "artist" : shown.findLast(column => column !== "time") ?? "time");
     shown = shown.filter(column => column !== drop);
   }
   return shown;
@@ -31,6 +35,8 @@ export class ClickList extends BoxRenderable {
   offset = 0;
   // Wide song lists are tables: one line per song, with these columns after the title.
   columns?: Column[];
+  // The columns that stay longest in a narrow list.
+  keep: Column[] = [];
   // The order the table is in, which its header shows, and the orders a click can give.
   sorted?: { sort: Sort; descending: boolean };
   sortable: Sort[] = [];
@@ -102,6 +108,7 @@ export class ClickList extends BoxRenderable {
     if (this.horizontal) return this.drawTabs();
     const visible = Math.max(1, Math.floor(this.height / this.rowHeight));
     this.keepInView(visible);
+    const hearts = this.hearts, leads = this.leads;
     this.rows.slice(this.offset, this.offset + visible).forEach((row, position) => {
       const index = this.offset + position;
       if (row.heading) {
@@ -116,14 +123,14 @@ export class ClickList extends BoxRenderable {
       });
       const menu = this.onMenu && row.media ? 2 : 0;
       const inner = Math.max(1, this.width - 2 - menu);
-      const leadWidth = row.lead === undefined ? 0 : Bun.stringWidth(row.lead);
-      const indent = row.lead === undefined ? 0 : leadWidth + 1;
+      const indent = (row.lead === undefined ? 0 : leads + 1) + (hearts ? 2 : 0);
       const right = row.right ? fit(row.right, Math.max(1, Math.floor((inner - indent) / 2))) : "", rightWidth = Bun.stringWidth(right);
       const nameRoom = Math.max(1, inner - indent - (right ? rightWidth + 1 : 0));
-      const titleText = this.width > 0 ? fit(row.name, Math.max(1, nameRoom - (row.loved ? 2 : 0))) : row.name;
+      const titleText = this.width > 0 ? fit(row.name, nameRoom) : row.name;
       const line = new BoxRenderable(this.ctx, { flexDirection: "row", height: 1, width: "100%", gap: 1 });
-      if (row.lead !== undefined) line.add(new TextRenderable(this.ctx, { content: row.lead, fg: row.leadColour ?? colour.faint, height: 1, flexShrink: 0, selectable: false }));
-      line.add(new TextRenderable(this.ctx, { content: titled(titleText, row.loved, row.active ? colour.accent : row.faint ? colour.faint : colour.text), flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, height: 1, truncate: true, wrapMode: "none", selectable: false }));
+      if (row.lead !== undefined) line.add(new TextRenderable(this.ctx, { content: padStart(row.lead, leads), fg: row.leadColour ?? colour.faint, height: 1, flexShrink: 0, selectable: false }));
+      if (hearts) line.add(this.heart(row));
+      line.add(new TextRenderable(this.ctx, { content: titleText, fg: row.active ? colour.accent : row.faint ? colour.faint : colour.text, flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, height: 1, truncate: true, wrapMode: "none", selectable: false }));
       if (right) line.add(new TextRenderable(this.ctx, { content: right, fg: colour.muted, height: 1, flexShrink: 0, selectable: false }));
       if (menu) line.add(this.menuMark(row, index));
       box.add(line);
@@ -143,6 +150,12 @@ export class ClickList extends BoxRenderable {
     // The first row shows with the heading above it.
     if (this.offset === 1 && this.rows[0]?.heading && this.index < visible) this.offset = 0;
   }
+
+  // The heart of a favourite, in cells of its own in front of the names, so hearts line up.
+  private heart(row: Row) { return new TextRenderable(this.ctx, { content: row.loved ? icon.heart : " ", fg: colour.heart, width: 1, height: 1, flexShrink: 0, selectable: false }); }
+  // The cells of the widest number or icon in front of the rows, so every name starts at the same place.
+  private get leads() { return this.rows.reduce((most, row) => Math.max(most, Bun.stringWidth(row.lead ?? "")), 1); }
+  private get hearts() { return this.rows.some(row => row.hearts || row.loved); }
 
   // One line of names, scrolled so the chosen one shows. The open view is underlined. A name
   // wider than the line is cut to fit, so the chosen tab always shows and can be clicked.
@@ -175,13 +188,13 @@ export class ClickList extends BoxRenderable {
   // of the room that is left, an artist or album three, and a genre two.
   private drawTable(wanted: Column[]) {
     const most = (text: (row: Row) => string | undefined, least: number) => this.rows.reduce((max, row) => Math.max(max, Bun.stringWidth(text(row) ?? "")), least);
-    const menu = this.onMenu ? 1 + gap : 0, lead = most(row => row.lead, 1);
+    const menu = this.onMenu ? 1 + gap : 0, hearts = this.hearts, lead = this.leads;
     // A window resized a moment ago can be narrower than the columns were chosen for.
-    const columns = fitColumns(wanted, Math.max(this.width - menu, 0) || 200);
+    const columns = fitColumns(wanted, Math.max(this.width - menu, 0) || 200, this.keep);
     const cell = (row: Row, column: Column) => column === "time" ? row.right : row[column];
     const widths = new Map<Column, number>(columns.map(column => [column, table[column].share ? 0 : column === "time" ? most(row => row.right, table.time.least) : table[column].least]));
     const shares = columns.reduce((total, column) => total + (table[column].share ?? 0), 4);
-    const free = Math.max(1, this.width - 2 - menu - lead - gap - columns.reduce((total, column) => total + widths.get(column)! + gap, 0));
+    const free = Math.max(1, this.width - 2 - menu - lead - gap - (hearts ? 1 + gap : 0) - columns.reduce((total, column) => total + widths.get(column)! + gap, 0));
     let title = free;
     for (const column of columns) { const share = table[column].share; if (share) { const cells = Math.floor(free * share / shares); widths.set(column, cells); title -= cells; } }
     title = Math.max(1, title);
@@ -196,6 +209,7 @@ export class ClickList extends BoxRenderable {
       return text(end ? label.padStart(width) : label, width, active ? colour.accent : colour.faint, { id: `${this.id}:sort:${id}`, onMouseDown: (event: MouseEvent) => { if (event.button === 0 && can) { event.stopPropagation(); this.onSort!(sort!); } } });
     };
     header.add(text("#".padStart(lead), lead, colour.faint));
+    if (hearts) header.add(text(" ", 1, colour.faint));
     header.add(heading("title", "Title", "title", title));
     for (const column of columns) header.add(heading(column, table[column].name, table[column].sort, widths.get(column)!, numeric(column)));
 
@@ -204,8 +218,9 @@ export class ClickList extends BoxRenderable {
     this.rows.slice(this.offset, this.offset + visible).forEach((item, position) => {
       const index = this.offset + position;
       const box = row(position + 1, { id: `${this.id}:row:${item.id}`, backgroundColor: index === this.index ? colour.selected : "transparent", onMouseDown: (event: MouseEvent) => this.press(event, index) });
-      box.add(text((item.lead ?? "").padStart(lead), lead, item.leadColour ?? colour.faint));
-      box.add(text(titled(fit(item.name, Math.max(1, title - (item.loved ? 2 : 0))), item.loved, item.active ? colour.accent : colour.text), title, colour.text));
+      box.add(text(padStart(item.lead ?? "", lead), lead, item.leadColour ?? colour.faint));
+      if (hearts) box.add(this.heart(item));
+      box.add(text(fit(item.name, title), title, item.active ? colour.accent : colour.text));
       for (const column of columns) {
         const width = widths.get(column)!, value = fit(cell(item, column) ?? "", width);
         box.add(text(numeric(column) ? value.padStart(width) : value, width, colour.muted));

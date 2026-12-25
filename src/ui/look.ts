@@ -75,7 +75,7 @@ const options = {
     artists: oneOf(["covers", "list"], "covers", "How Artists opens."),
     covers: oneOf(["auto", "small", "medium", "large"], "auto", "The size of covers. auto fills the panel best."),
     rows: oneOf(["auto", "one-line", "two-line"], "auto", "one-line lists songs as a table, two-line puts the artist under the title. auto uses a table where it fits."),
-    songColumns: some(columnNames, ["artist", "album", "year", "time"], "The columns after the title in song lists. The ones that do not fit are left out, the last ones first, but time and artist stay longest."),
+    songColumns: some(columnNames, ["artist", "album", "time"], "The columns after the title in song lists. The ones that do not fit are left out, the last ones first, but time and artist stay longest. A list also shows what it is filtered or sorted by."),
     albumColumns: some(columnNames, ["artist", "genre", "year", "songs"], "The columns after the title when Albums is a list."),
   },
 };
