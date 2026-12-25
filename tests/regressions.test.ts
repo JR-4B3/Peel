@@ -85,7 +85,8 @@ test("#8 a favourite queued behind another song's start rates neither song", asy
   const { model, ratings } = setup();
   await Promise.all([model.activate(song("2")), model.toggleFavourite()]);
   expect(ratings).toEqual({});
-  expect(model.status).toContain("song changed");
+  // The player strip shows the chosen song at once, and its favourite mark is not known yet.
+  expect(model.status).toContain("Still checking whether this song is a favourite");
 });
 
 test("#8 a favourite with nothing queued before it rates the shown song", async () => {
@@ -496,4 +497,45 @@ test("a reloaded player gets the stream quality Peel chose", async () => {
   const reload = app.done.indexOf("reload");
   expect(app.done.slice(reload)).toContain('quality ["standard"]');
   expect(app.done.findIndex((entry, index) => index > reload && entry.startsWith("quality"))).toBeLessThan(app.done.findIndex(entry => entry.startsWith("importPlayback")));
+});
+
+test("a chosen song shows at once, until the player plays it past its start or the choice fails", async () => {
+  let state: Playback = { ...structuredClone(stopped), state: "playing", nowPlaying: { name: "1", artistName: "Artist", playParams: { id: "1", catalogId: "1" } }, time: { currentTime: 40, duration: 100 } };
+  let release!: () => void, fail = false;
+  const player: any = {
+    snapshot: async () => structuredClone(state),
+    playItem: async (item: Media) => {
+      await new Promise<void>(resolve => { release = resolve; });
+      if (fail) throw new Error("Apple Music did not start the song.");
+      state = { ...state, nowPlaying: { name: item.name, artistName: item.artist, playParams: { id: item.id, catalogId: item.id } }, time: { currentTime: 0, duration: 100 } };
+    },
+  };
+  const model = new Model(library(), player);
+  model.connected = true; model.playback = structuredClone(state);
+  const started = model.activate(song("2"));
+  // Before the player answers, the strip shows the chosen song from its start, and loading.
+  expect(model.playback.nowPlaying?.name).toBe("2");
+  expect(model.playback.time).toEqual({ currentTime: 0, duration: 100 });
+  expect(model.choosing).toBe(true);
+  await Bun.sleep(20);
+  release();
+  await started;
+  // Taken but still silent at 0:00, it stays loading.
+  expect(model.choosing).toBe(true);
+  state = { ...state, time: { currentTime: 0.3, duration: 100 } };
+  await model.refresh();
+  expect(model.choosing).toBe(false);
+  expect(model.playback.time.currentTime).toBe(0.3);
+
+  // A choice the player refuses goes back to what plays.
+  fail = true;
+  const refused = model.activate(song("3"));
+  expect(model.playback.nowPlaying?.name).toBe("3");
+  await Bun.sleep(20);
+  release();
+  await refused;
+  await model.refresh();
+  expect(model.choosing).toBe(false);
+  expect(model.playback.nowPlaying?.name).toBe("2");
+  expect(model.status).toContain("did not start");
 });

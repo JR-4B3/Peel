@@ -119,6 +119,9 @@ try {
       });
       void network.start().catch(error => model.fail(new Error(`Devices on the network are unavailable: ${error instanceof Error ? error.message : String(error)}`)));
     }
+    // Start the player alongside browsing, as early as the device network allows, so it is usually
+    // ready by the first song.
+    model.ensurePlayback().catch(error => { if (!renderer.isDestroyed) model.fail(error); });
     // Updates install in the background and start the next time Peel opens. The settings page
     // shows the result, and choosing another channel checks it at once.
     // A Peel that plays through the web engine while hi-res has since been set up restarts into
@@ -200,8 +203,6 @@ try {
     });
     interval = setInterval(() => void model.refresh(), 1000);
     void model.start();
-    // Start the player alongside browsing, so it is usually ready by the first song.
-    model.ensurePlayback().catch(error => { if (!renderer.isDestroyed) model.fail(error); });
   }
 } catch (error) {
   // A setup progress line may still be on screen.

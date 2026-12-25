@@ -323,13 +323,14 @@ test.skipIf(!supported)("a list longer than Apple Music takes plays in parts, in
   await call("importPlayback", { items: [song("999")], playing: true });
   android.commands = [];
   expect((await call("play", longList.map(id => song(id)), 30)).status).toBe(200);
-  // Apple gets a window around the chosen song, small enough that it does not ignore it.
+  // Apple first gets a short window around the chosen song, with three songs before it, so the
+  // song starts sooner.
   expect(android.commands.filter(command => command.startsWith("list "))).toHaveLength(1);
-  expect(android.queue).toHaveLength(20);
+  expect(android.queue.map(entry => entry.id)).toEqual(longList.slice(27, 39));
   expect(android.queue[android.selected]?.id).toBe("1030");
   // The queue lists the rest of the list, also the songs Apple does not list or has not got yet.
   const queue = (await call("queue")).body;
-  expect(queue.items.map((item: any) => item.id)).toEqual(longList.slice(26));
+  expect(queue.items.map((item: any) => item.id)).toEqual(longList.slice(27));
   expect(queue.items[queue.position].id).toBe("1030");
   expect(queue.items.at(-1).attributes.name).toBe("Song 1059");
 
