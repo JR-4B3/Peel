@@ -39,6 +39,8 @@ const table = {
   "last": ["Move", "Last row", ["end"]],
   "open": ["Move", "Open or play", ["return"]],
   "back": ["Move", "Back", ["escape", "backspace"]],
+  "previous-page": ["Move", "Page before this one", ["alt+left", "mouse-back"]],
+  "next-page": ["Move", "Page you came back from", ["alt+right", "mouse-forward"]],
   "next-panel": ["Move", "Next panel", ["tab"]],
   "previous-panel": ["Move", "Previous panel", ["shift+tab"]],
   "queue-remove": ["In the queue", "Remove the song", ["x", "delete"]],
@@ -54,14 +56,14 @@ export const actions = Object.keys(table) as Action[];
 export const defaultKeys = Object.fromEntries(actions.map(action => [action, [...table[action][2]]])) as Record<Action, string[]>;
 export const describeAction = (action: Action) => ({ group: table[action][0] as string, label: table[action][1] as string });
 
-const named = new Set(["space", "return", "escape", "tab", "backspace", "delete", "insert", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", ...Array.from({ length: 12 }, (_, n) => `f${n + 1}`)]);
+const named = new Set(["space", "return", "escape", "tab", "backspace", "delete", "insert", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "mouse-back", "mouse-forward", ...Array.from({ length: 12 }, (_, n) => `f${n + 1}`)]);
 // Whether a key is written the way interface.json expects: "q", "?", "space", "shift+e", "ctrl+left".
 export function validKey(key: string) {
   const match = key.match(/^(ctrl\+)?(alt\+)?(shift\+)?(.+)$/);
   return !!match && (named.has(match[4]!) || [...match[4]!].length === 1 && !/[A-Z\s]/.test(match[4]!));
 }
 
-const symbols: Record<string, string> = { space: "Space", return: "⏎", escape: "Esc", tab: "Tab", backspace: "⌫", delete: "Del", up: "↑", down: "↓", left: "←", right: "→", pageup: "PgUp", pagedown: "PgDn", home: "Home", end: "End" };
+const symbols: Record<string, string> = { space: "Space", return: "⏎", escape: "Esc", tab: "Tab", backspace: "⌫", delete: "Del", up: "↑", down: "↓", left: "←", right: "→", pageup: "PgUp", pagedown: "PgDn", home: "Home", end: "End", "mouse-back": "Mouse back", "mouse-forward": "Mouse forward" };
 export function showKey(key: string) {
   const parts = key === "+" ? ["+"] : key.split(/\+(?=.)/), name = parts.pop()!;
   const shift = parts.includes("shift"), letter = [...name].length === 1;

@@ -1195,6 +1195,46 @@
             "backspace"
           ]
         },
+        "previous-page": {
+          "description": "Page before this one",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "alt+left",
+            "mouse-back"
+          ]
+        },
+        "next-page": {
+          "description": "Page you came back from",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "alt+right",
+            "mouse-forward"
+          ]
+        },
         "next-panel": {
           "description": "Next panel",
           "anyOf": [

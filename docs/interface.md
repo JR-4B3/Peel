@@ -36,7 +36,7 @@ Give a coding agent this page and say what you want. It needs no checkout and ch
 
 ## Keys
 
-A key is a letter, a sign, or a name: `space`, `return`, `escape`, `tab`, `backspace`, `delete`, `up`, `down`, `left`, `right`, `pageup`, `pagedown`, `home`, `end`. `ctrl+`, `alt+` and `shift+` go before it. An action takes one key or a list, and an empty list removes its keys. The arrow keys always move in lists and covers, and Ctrl+C always quits.
+A key is a letter, a sign, or a name: `space`, `return`, `escape`, `tab`, `backspace`, `delete`, `up`, `down`, `left`, `right`, `pageup`, `pagedown`, `home`, `end`, and `mouse-back` and `mouse-forward` for the thumb buttons of a mouse. `ctrl+`, `alt+` and `shift+` go before it. An action takes one key or a list, and an empty list removes its keys. The arrow keys always move in lists and covers, and Ctrl+C always quits.
 
 The `?` window lists the keys as you set them. The keys for what you are looking at come first.
 
@@ -134,6 +134,8 @@ The names for `symbols`: `home`, `heart`, `heartOutline`, `playlist`, `songs`, `
 | `last` | Move: last row | `end` |
 | `open` | Move: open or play | `return` |
 | `back` | Move: back | `escape`, `backspace` |
+| `previous-page` | Move: page before this one | `alt+left`, `mouse-back` |
+| `next-page` | Move: page you came back from | `alt+right`, `mouse-forward` |
 | `next-panel` | Move: next panel | `tab` |
 | `previous-panel` | Move: previous panel | `shift+tab` |
 | `queue-remove` | In the queue: remove the song | `x`, `delete` |

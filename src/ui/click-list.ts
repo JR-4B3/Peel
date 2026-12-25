@@ -50,7 +50,7 @@ export class ClickList extends BoxRenderable {
 
   constructor(renderer: CliRenderer, id: string, public rowHeight = 2) {
     super(renderer, { id, flexGrow: 1, minHeight: 0, width: "100%", overflow: "hidden", focusable: true,
-      onMouseScroll: event => { event.stopPropagation(); this.move(event.scroll?.direction === "up" ? -3 : 3); },
+      onMouseScroll: event => { event.stopPropagation(); if (event.scroll?.direction !== "left" && event.scroll?.direction !== "right") this.move(event.scroll?.direction === "up" ? -3 : 3); },
     });
   }
 

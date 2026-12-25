@@ -4,7 +4,7 @@ import { border, colour, icon } from "./theme";
 import type { Media } from "../types";
 import { Button, clearRows, Cover, fit, glyph, type Shelf, type Tile } from "./widgets";
 
-// Covers laid out as shelves that scroll sideways (Home), or as a wrapping grid (Albums).
+// Covers laid out as shelves that scroll sideways (artist pages, search), or as a wrapping grid (Albums, Home).
 export class CoverGrid extends BoxRenderable {
   shelves: Shelf[] = [];
   wrap = false;
@@ -20,7 +20,7 @@ export class CoverGrid extends BoxRenderable {
 
   constructor(renderer: CliRenderer, id: string, private size: Look["lists"]["covers"] = "auto") {
     super(renderer, { id, flexGrow: 1, minHeight: 0, width: "100%", overflow: "hidden", focusable: true,
-      onMouseScroll: event => { event.stopPropagation(); this.move(0, event.scroll?.direction === "up" ? -1 : 1); },
+      onMouseScroll: event => { event.stopPropagation(); const to = event.scroll?.direction; if (to === "left" || to === "right") this.move(to === "left" ? -1 : 1, 0); else this.move(0, to === "up" ? -1 : 1); },
     });
     // The chosen cover's frame takes the accent colour only while the grid has focus.
     // OpenTUI reports focus changes as events, not through methods on the renderable.
@@ -32,30 +32,42 @@ export class CoverGrid extends BoxRenderable {
   // Only whole rows are shown. Pick the cover size whose rows and columns fill most of
   // the panel, preferring larger covers when the fit is close. Cells are about twice as
   // tall as wide. Keep three columns where they fit, so narrow windows still show a choice.
-  // Shelves (Home, artist pages) show at least two shelves at once and scroll to the rest.
+  // Shelves show at least two shelves at once and scroll to the rest.
   // A listener who chose a size gets it, or the largest one below it that fits.
   private get coverWidth() {
     const tile = (width: number) => width / 2 + 4 + (this.notes ? 1 : 0);
     // A wrapped row follows the previous one directly. A shelf adds its heading and a blank line.
     const block = (width: number) => this.wrap ? tile(width) : tile(width) + (this.headings ? 1 : 0) + 1;
     const count = this.wrap ? Infinity : this.shelves.length;
+    // Rows that wrap share one heading.
+    const height = this.height - (this.wrap && this.headings ? 1 : 0);
     const minimum = Math.max(1, Math.min(3, Math.floor((this.width - 1) / 13)));
     if (this.size !== "auto") {
       let width = { small: 10, medium: 16, large: 24 }[this.size];
-      while (width > 4 && (block(width) > this.height + 1 || width + 3 > this.width)) width -= 2;
+      while (width > 4 && (block(width) > height + 1 || width + 3 > this.width)) width -= 2;
       return width;
     }
     let best = 0, score = 0;
     for (let width = 10; width <= 24; width += 2) {
       const columns = Math.floor((this.width - 1) / (width + 3));
-      const rows = Math.min(count, Math.floor((this.height + (this.wrap ? 0 : 1)) / block(width)));
+      const rows = Math.min(count, Math.floor((height + (this.wrap ? 0 : 1)) / block(width)));
       const used = columns * (width + 2) * rows * tile(width) / (this.width * this.height);
       if (columns >= minimum && rows >= Math.min(count, 2) && used > score - 0.03) { best = width; score = Math.max(score, used); }
     }
     if (best) return best;
     let width = 10;
-    while (width > 4 && block(width) > this.height + 1) width -= 2;
+    while (width > 4 && block(width) > height + 1) width -= 2;
     return width;
+  }
+  // The rows that this many shelves fill in a panel this wide, with the largest covers that fit in
+  // most rows. Nothing when even the smallest do not fit.
+  static rowsFor(count: number, panel: number, most: number, size: Look["lists"]["covers"]) {
+    const minimum = Math.max(1, Math.min(3, Math.floor((panel - 1) / 13)));
+    for (let width = size === "auto" ? 24 : { small: 10, medium: 16, large: 24 }[size]; width >= 10; width -= 2) {
+      const rows = count * (width / 2 + 6) - 1;
+      if (rows <= most && Math.floor((panel - 1) / (width + 3)) >= minimum) return rows;
+    }
+    return 0;
   }
   private get tileWidth() { return this.coverWidth + 2; }
   // The space left after the last column is shared between the columns.

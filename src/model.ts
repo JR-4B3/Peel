@@ -22,6 +22,9 @@ export interface Filter { text: string; sort: Sort; descending: boolean; loved: 
 const unfiltered: Filter = { text: "", sort: "playlist", descending: false, loved: false };
 
 interface Snapshot { view: string; title: string; items: Media[]; more: boolean; loading: boolean; detail?: Media; shelves: ArtistShelf[]; loader?: (offset: number) => Promise<Page>; collection?: { id: string; type: string }; filter: Filter }
+// A page left for another one. history is set when it was left from the sidebar or a search, and
+// missing when the listener went back from it to the page it was opened from.
+interface Left { page: Snapshot; history?: Snapshot[] }
 
 // New releases need one request per hundred library artists, so reuse them for a while.
 const releasesFresh = 6 * 60 * 60 * 1000;
@@ -80,6 +83,9 @@ export class Model extends EventEmitter {
   // An artist page's albums. Its top songs are the items.
   shelves: ArtistShelf[] = [];
   history: Snapshot[] = [];
+  // The pages before and after this one, as in a web browser. history has the ones this page was opened from.
+  private past: Left[] = [];
+  private future: Left[] = [];
   loading = false;
   more = false;
   private generation = 0;
@@ -128,7 +134,7 @@ export class Model extends EventEmitter {
   // Views of covers that the interface shows as a table instead: "albums", "artists".
   asList = new Set<string>();
   get display(): Display {
-    return this.view === "home" ? "home" : (this.view === "albums" || this.view === "artists") && !this.asList.has(this.view) ? "grid" : this.view.startsWith("artist:") || this.view === "search" ? "sections" : "list";
+    return this.view === "home" || this.view === "new" ? "home" : (this.view === "albums" || this.view === "artists") && !this.asList.has(this.view) ? "grid" : this.view.startsWith("artist:") || this.view === "search" ? "sections" : "list";
   }
 
   // Home stays first. The sidebar's editing keys arrange the entries after it.
@@ -138,11 +144,12 @@ export class Model extends EventEmitter {
 
   entries(includeHidden = false): Navigation[] {
     const entries: Navigation[] = [
+      { id: "new", name: "New releases" },
       { id: "favourites", name: "Favourite Songs", media: this.playlists.find(p => p.favourite) },
       ...this.playlists.filter(p => !p.favourite).map(p => ({ id: `playlist:${p.id}`, name: p.name, media: p })),
       { id: "songs", name: "All songs" }, { id: "albums", name: "Albums" }, { id: "artists", name: "Artists" }, { id: "queue", name: "Queue" }, { id: "settings", name: "Settings" },
     ];
-    const rank = (id: string) => { const index = this.preferences.order.indexOf(id); return index < 0 ? 1e6 : index; };
+    const rank = (id: string) => { const index = this.preferences.order.indexOf(id); return index >= 0 ? index : id === "new" ? -1 : 1e6; };
     entries.sort((a, b) => rank(a.id) - rank(b.id));
     return entries.map(item => ({ ...item, hidden: this.preferences.hidden.includes(item.id) })).filter(item => includeHidden || !item.hidden);
   }
@@ -230,6 +237,7 @@ export class Model extends EventEmitter {
   }
 
   async open(id: string) {
+    if (this.view !== id) this.leave();
     this.filter = unfiltered;
     this.collection = undefined;
     this.detail = undefined;
@@ -238,7 +246,7 @@ export class Model extends EventEmitter {
     this.view = id;
     const navigation = this.navigation(true).find(item => item.id === id);
     this.title = navigation?.name ?? id;
-    if (id === "home") {
+    if (id === "home" || id === "new") {
       this.generation++; this.loader = undefined; this.items = []; this.more = false; this.loading = false;
       this.changed(); await this.loadHome(); return;
     }
@@ -270,7 +278,7 @@ export class Model extends EventEmitter {
   // visit to one shows songs at once. The library's own lists come first, then playlists in
   // sidebar order. Two requests run at a time, so Apple is not flooded.
   private async prefetch() {
-    const visible = this.entries().map(item => item.id).filter(id => !["queue", "settings"].includes(id));
+    const visible = this.entries().map(item => item.id).filter(id => !["new", "queue", "settings"].includes(id));
     const ids = [...visible.filter(id => !id.startsWith("playlist:")), ...visible.filter(id => id.startsWith("playlist:"))].slice(0, prefetchedLists);
     const next = async (): Promise<void> => {
       const id = ids.shift();
@@ -328,8 +336,45 @@ export class Model extends EventEmitter {
       : offset => this.library.album(item.id, offset);
   }
 
+  private get page(): Snapshot {
+    return { view: this.view, title: this.title, items: this.items, more: this.more, loading: this.loading, detail: this.detail, shelves: this.shelves, loader: this.loader, collection: this.collection, filter: this.filter };
+  }
+  // A search or an artist page that has not arrived yet has nothing to come back to.
+  private get arrived() { return !this.loading || !!this.loader; }
+
+  private leave() {
+    this.future = [];
+    if (this.arrived) this.past.push({ page: this.page, history: this.history });
+    if (this.past.length > 20) this.past.shift();
+  }
+
+  // Back to the page before this one, also from one part of the sidebar to another.
+  previousPage(): boolean {
+    if (this.history.length) { this.back(); return true; }
+    const before = this.past.pop();
+    if (!before) return false;
+    if (this.arrived) this.future.push({ page: this.page, history: this.history });
+    this.history = before.history!;
+    this.show(before.page);
+    return true;
+  }
+
+  // To the page that was left by going back.
+  nextPage(): boolean {
+    const after = this.future.pop();
+    if (!after) return false;
+    if (after.history) { this.past.push({ page: this.page, history: this.history }); this.history = after.history; }
+    else this.history.push(this.page);
+    this.show(after.page);
+    return true;
+  }
+
+  // Every page that can be returned to.
+  private get pages(): Snapshot[] { return [...this.history, ...[...this.past, ...this.future].flatMap(left => [left.page, ...left.history ?? []])]; }
+
   private remember() {
-    this.history.push({ view: this.view, title: this.title, items: this.items, more: this.more, loading: this.loading, detail: this.detail, shelves: this.shelves, loader: this.loader, collection: this.collection, filter: this.filter });
+    this.future = [];
+    this.history.push(this.page);
     // Each entry keeps its whole list, so only the last 20 pages can be returned to.
     if (this.history.length > 20) this.history.shift();
     this.filter = unfiltered;
@@ -372,9 +417,14 @@ export class Model extends EventEmitter {
   }
 
   back(): Media | undefined {
-    const previous = this.history.pop();
+    const page = this.page, arrived = this.arrived, previous = this.history.pop();
     if (!previous) return undefined;
-    const closed = this.detail;
+    if (arrived) this.future.push({ page });
+    this.show(previous);
+    return page.detail;
+  }
+
+  private show(previous: Snapshot) {
     this.generation++; this.loading = false;
     ({ view: this.view, title: this.title, items: this.items, more: this.more, detail: this.detail, shelves: this.shelves, loader: this.loader, collection: this.collection, filter: this.filter } = previous);
     this.changed();
@@ -386,7 +436,9 @@ export class Model extends EventEmitter {
     else if (this.more && this.items.length < backgroundLimit) void this.load(true, backgroundLimit);
     // A filter needs the whole list, so its loading starts again too.
     void this.setFilter({});
-    return closed;
+    // These have changed since, or may have.
+    if (this.view === "queue") void this.requeue();
+    else if (this.view === "home" || this.view === "new") void this.loadHome();
   }
 
   // Live results for a search that is still being typed: the listener's own playlists at once, and
@@ -413,6 +465,7 @@ export class Model extends EventEmitter {
   async search(term: string) {
     clearTimeout(this.suggestTimer);
     if (!term.trim()) return;
+    this.leave();
     this.filter = unfiltered;
     this.collection = undefined;
     this.detail = undefined;
@@ -481,7 +534,7 @@ export class Model extends EventEmitter {
   // Lists shown before, by view, so switching back to one shows it at once. The queue follows
   // the player and is always read again.
   private lists = new Map<string, { items: Media[]; more: boolean }>();
-  private listKey() { return this.view === "queue" || this.view === "settings" || this.view === "home" ? undefined : this.view; }
+  private listKey() { return this.view === "queue" || this.view === "settings" || this.view === "home" || this.view === "new" ? undefined : this.view; }
   // Only the first backgroundLimit songs are kept, so going back to a long list does not read
   // all of it again. Filtering the list loads the rest, as on a first visit.
   private keep(key = this.listKey(), items = this.items, more = this.more) {
@@ -530,14 +583,14 @@ export class Model extends EventEmitter {
   get filterable() { return this.view !== "settings"; }
   get filtering() { return this.filter.text.trim() !== "" || this.filter.sort !== "playlist" || this.filter.descending || this.filter.loved; }
   get sortable(): Sort[] {
-    if (this.view === "home" || this.view === "queue" || this.view === "search") return [];
+    if (this.view === "home" || this.view === "new" || this.view === "queue" || this.view === "search") return [];
     if (this.view === "artists") return ["playlist", "title", "shuffled"];
     if (this.view === "albums") return ["playlist", "title", "artist", "year", "added", "shuffled"];
     return ["playlist", "title", "artist", "album", "year", "length", "shuffled"];
   }
   // What the end of the filter's text can become, from the songs and albums in this view.
   filterSuggestions(limit?: number): Suggestion[] {
-    const shelves = this.view === "home" ? [this.home.recent, this.home.releases] : this.display === "sections" ? this.shelves.map(shelf => shelf.items) : [];
+    const shelves = this.view === "home" ? [this.home.recent] : this.view === "new" ? [this.home.releases] : this.display === "sections" ? this.shelves.map(shelf => shelf.items) : [];
     return suggestFilters([...this.items, ...shelves.flat()], this.filter.text, limit);
   }
 
@@ -921,7 +974,7 @@ export class Model extends EventEmitter {
     const library = !!id && id.startsWith("i.");
     const matches = (item: Media) => /songs/.test(item.type) && (item.id === id || !library && !!catalog && !item.type.startsWith("library-") && item.id === catalog);
     let changed = false;
-    const lists = [this.items, ...this.history.map(entry => entry.items), ...[...this.lists.values()].map(entry => entry.items)];
+    const lists = [this.items, ...this.pages.map(entry => entry.items), ...[...this.lists.values()].map(entry => entry.items)];
     for (const items of new Set(lists)) for (const item of items) if (matches(item) && item.loved !== undefined && item.loved !== value) { item.loved = value; changed = true; }
     if (changed) this.lovedRevision++;
   }
@@ -1049,7 +1102,7 @@ export class Model extends EventEmitter {
     this.artistMarks.set(artist.id, { value, at: Date.now() });
     this.artistEdits++; this.favouriteEdits++; this.lovedRevision++;
     this.keepArtistMarks([artist, ...this.detail ? [this.detail] : [], ...this.items, ...this.shelves.flatMap(shelf => shelf.items),
-      ...[...this.lists.values()].flatMap(list => list.items), ...this.history.flatMap(page => [...page.detail ? [page.detail] : [], ...page.items, ...page.shelves.flatMap(shelf => shelf.items)])]);
+      ...[...this.lists.values()].flatMap(list => list.items), ...this.pages.flatMap(page => [...page.detail ? [page.detail] : [], ...page.items, ...page.shelves.flatMap(shelf => shelf.items)])]);
     this.changed();
   }
 

@@ -85,10 +85,11 @@ function check(app: Awaited<ReturnType<typeof start>>, where: string, floating =
 // boxes changed because of it.
 async function sized(app: Awaited<ReturnType<typeof start>>, width: number, height: number) { app.resize(width, height); await app.renderOnce(); await app.renderOnce(); }
 
-const views = ["home", "songs", "albums", "albums list", "settings", "queue", "artist"];
+const views = ["home", "new", "search", "songs", "albums", "albums list", "settings", "queue", "artist"];
 async function open(app: Awaited<ReturnType<typeof start>>, view: string) {
   const { model } = app;
   if (view === "artist") { await model.openArtist({ id: "100", type: "artists", name: "Skrillex", artist: "", album: "", duration: 0 }); return; }
+  if (view === "search") { await model.search("skrillex"); return; }
   model.asList.delete("albums"); if (view === "albums list") model.asList.add("albums");
   await model.open(view.split(" ")[0]!);
   if (view === "songs" || view.startsWith("albums")) { model.items = many(view === "songs" ? "library-songs" : "library-albums"); await model.setFilter({}); }

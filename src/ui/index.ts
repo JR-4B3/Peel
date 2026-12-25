@@ -1,4 +1,4 @@
-import { BoxRenderable, InputRenderable, StyledText, TextRenderable, bold, fg, t, type CliRenderer, type KeyEvent } from "@opentui/core";
+import { BoxRenderable, InputRenderable, StyledText, TextRenderable, bold, fg, t, KeyEvent, type CliRenderer } from "@opentui/core";
 import "./printable";
 import { filterFields } from "../filter";
 import { LyricsSource } from "../lyrics";
@@ -12,6 +12,7 @@ import { DevicesPopup, PairingPrompt } from "./devices";
 import { FilterBar } from "./filter-bar";
 import { Keys, actions, describeAction, type Action } from "./keys";
 import { columnNames, defaultLook, lookFile, type Column, type Look, type LookChange } from "./look";
+import { thumbButtons } from "./mouse";
 import { LyricsView } from "./lyrics-view";
 import { PlayerPanel } from "./player";
 import { FieldList, Popup, Prompt, TextWindow, type Anchor, type Block, type Choice } from "./popup";
@@ -122,6 +123,7 @@ export class PeelUI {
     this.popup?.draw(); this.results.resize(); this.filterBar.list.resize(); this.toast.draw();
   };
   private capabilities = () => { for (const control of this.player.controls) control.paint(); };
+  private releaseMouse = () => {};
   private key = (event: KeyEvent) => this.handleKey(event);
 
   constructor(readonly renderer: CliRenderer, readonly model: Model, private quit = () => renderer.destroy(), lyrics?: LyricsSource, private options: InterfaceOptions = {}, before?: InterfaceState) {
@@ -232,6 +234,7 @@ export class PeelUI {
     this.trackPanel.onSizeChange = this.content.onSizeChange = () => process.nextTick(() => { if (!this.gone) this.toast.draw(); });
 
     model.on("change", this.change); renderer.on("resize", this.resize); renderer.on("capabilities", this.capabilities); renderer.on("focused_renderable", this.focusChange); renderer.keyInput.on("keypress", this.key);
+    this.releaseMouse = thumbButtons(renderer, name => this.handleKey(new KeyEvent({ name, sequence: "", raw: "", ctrl: false, meta: false, shift: false, option: false, number: false, eventType: "press", source: "raw" })));
     this.resizeLayout(); this.update();
     if (before) this.restore(before); else this.focusContent();
     this.paintFocus();
@@ -411,7 +414,14 @@ export class PeelUI {
     if (!sections) { this.top.flexGrow = 1; this.top.flexShrink = 1; this.top.height = "auto"; this.tracks.flexGrow = 1; this.tracks.height = "auto"; return; }
     // Top songs and search songs take a few rows and scroll. The shelves below take the rest.
     const panel = this.contentRows - (filterShown ? 2 : 0), title = table ? 1 : 0;
-    const most = beside ? this.headerHeight - 2 - title : model.view === "search" ? Math.max(3, Math.floor(panel * 0.35 / this.tracks.rowHeight)) : panel >= 22 ? 5 : panel >= 16 ? 3 : 2;
+    // Beside the shelves' largest covers that fit, the list gets every row that is left.
+    const free = panel - (header && !beside ? this.headerHeight : 0) - (songs ? 2 + title : 0), few = Math.min(model.shown.length, model.view === "search" ? 6 : 4) * this.tracks.rowHeight;
+    let covers = 0;
+    if (!beside && songs) for (let count = Math.min(2, model.shelves.filter(shelf => model.matching(shelf.items).length).length); count && !covers; count--) {
+      const size = this.look.lists.covers, share = Math.min(model.shown.length * this.tracks.rowHeight, Math.floor(free * 0.35));
+      covers = CoverGrid.rowsFor(count, inner, free - Math.max(few, share), size) || CoverGrid.rowsFor(count, inner, Math.min(free - few, count * 11 - 1), size === "auto" ? size : "small");
+    }
+    const most = covers ? Math.floor((free - covers) / this.tracks.rowHeight) : beside ? this.headerHeight - 2 - title : model.view === "search" ? Math.max(3, Math.floor(panel * 0.35 / this.tracks.rowHeight)) : panel >= 22 ? 5 : panel >= 16 ? 3 : 2;
     // The list never takes the last rows of the panel from the header.
     const shown = Math.max(1, Math.min(model.shown.length, most, Math.floor((panel - (header && !beside ? this.headerHeight : 0) - 2 - title) / this.tracks.rowHeight)));
     const listHeight = songs ? shown * this.tracks.rowHeight + title : 0;
@@ -452,7 +462,7 @@ export class PeelUI {
     if (display !== "list") {
       const shelves = shelvesFor(model, this.asked());
       const key = JSON.stringify([display, shelves.map(shelf => [shelf.id, shelf.empty, shelf.tiles.map(tile => [tile.media.id, tile.detail, tile.note])])]);
-      if (key !== this.lastShelves) { this.lastShelves = key; this.grid.setShelves(shelves, display === "grid"); }
+      if (key !== this.lastShelves) { this.lastShelves = key; this.grid.setShelves(shelves, display !== "sections"); }
     }
     this.drawSongs();
     // A list that gives way to covers, or the other way round, loses its focus. The keys go on.
@@ -713,12 +723,28 @@ export class PeelUI {
     const closed = this.model.back();
     if (!closed) return false;
     this.update();
+    this.returnTo(closed);
+    return true;
+  }
+  // Highlights the page that was closed in the list it was opened from.
+  private returnTo(closed?: Media) {
+    if (!closed) return this.focusContent();
     // On an artist page the closed album is in a shelf, and anything else was opened from its top songs.
     const shelf = this.model.display === "sections" && this.model.shelves.some(shelf => shelf.items.some(item => item.id === closed.id));
     if (this.model.display === "sections") (shelf ? this.grid : this.tracks).focus();
     if (this.contentPart() === this.grid) this.grid.select(closed.id); else this.tracks.selectKey(closed.id);
     this.focusContent();
-    return true;
+  }
+  // The page before this one, or the one that was left by going back. A window over the page closes first.
+  private turnPage(forward: boolean) {
+    const model = this.model, detail = model.detail;
+    if (this.coverView.open || this.popup || this.devices.open) { if (!forward) { this.coverView.close(); this.popup?.close(); this.devices.close(); } return; }
+    if (this.lyrics.isShown && !this.trackPanel.visible) return this.toggleLyrics();
+    if (!(forward ? model.nextPage() : model.previousPage())) return;
+    this.results.dismiss();
+    if (model.view === "search") this.search.value = model.title.replace(/^Search: /, "");
+    this.update();
+    this.returnTo(forward ? undefined : detail);
   }
   // The highlighted song, album, or playlist goes after the playing song (next) or to the end of the queue.
   private enqueue(next: boolean) {
@@ -772,6 +798,7 @@ export class PeelUI {
     if (key.ctrl && key.name === "c") return this.quit;
     // The pairing prompt takes the keys, except play/pause.
     if (this.pairing.view) return () => this.pairing.press(key.name);
+    if (is("previous-page", "next-page") && (key.name.startsWith("mouse-") || !this.search.focused && !this.filterInput.focused && !(this.popup instanceof Prompt))) return () => this.turnPage(is("next-page"));
     if (this.popup instanceof Prompt) {
       const prompt = this.popup;
       return arrow === "return" ? () => prompt.submit() : arrow === "escape" ? () => prompt.close() : arrow === "tab" ? nothing : undefined;
@@ -907,7 +934,7 @@ export class PeelUI {
     this.pairing.close();
     this.lyrics.dispose();
     this.toast.dispose();
-    this.model.off("change", this.change); this.renderer.off("resize", this.resize); this.renderer.off("capabilities", this.capabilities); this.renderer.off("focused_renderable", this.focusChange); this.renderer.keyInput.off("keypress", this.key);
+    this.model.off("change", this.change); this.renderer.off("resize", this.resize); this.renderer.off("capabilities", this.capabilities); this.renderer.off("focused_renderable", this.focusChange); this.renderer.keyInput.off("keypress", this.key); this.releaseMouse();
     this.root.destroyRecursively();
   }
 }

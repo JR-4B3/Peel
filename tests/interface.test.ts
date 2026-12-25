@@ -392,3 +392,38 @@ test("the drawn playback buttons stay while the window changes its size", async 
   known = false;
   app.resize(185, 46); await app.flush(); expect(drawn()).toEqual([true, true, true]);
 });
+
+test("the thumb buttons go back and forward through pages and the sidebar, and click nothing", async () => {
+  const app = await open(undefined, "songs"), { model } = app;
+  const thumb = async (code: number) => { for (const end of ["M", "m"]) app.renderer.stdin.emit("data", Buffer.from(`\x1b[<${code};40;12${end}`)); await app.flush(); };
+  await model.open("albums"); await model.openCollection(model.items[0]!); await app.flush();
+  const album = model.detail!.id, before = app.commands.length;
+  const seen = async (code: number) => { await thumb(code); return model.view; };
+  expect([await seen(128), await seen(128), await seen(128), await seen(128)]).toEqual(["albums", "songs", "home", "home"]);
+  expect([await seen(129), await seen(129), await seen(129)]).toEqual(["songs", "albums", `collection:library-albums:${album}`]);
+  expect(model.items.length).toBeGreaterThan(0); expect(model.history).toHaveLength(1);
+  // Escape goes back to the list the album was opened from, and forward opens it again.
+  await app.press("ESCAPE"); await waitFor(() => model.view === "albums"); expect(await seen(129)).toContain(album);
+  // A new page ends the way forward.
+  await thumb(128); await model.open("artists"); expect(await seen(129)).toBe("artists");
+  // Moving with a thumb button held, or its release alone, does nothing. A window over the page closes first.
+  expect(await seen(160)).toBe("artists");
+  await app.press("?"); expect(app.find("shortcuts")).toBeDefined();
+  expect(await seen(128)).toBe("artists"); expect(app.find("shortcuts")).toBeUndefined();
+  expect(await seen(128)).toBe("albums");
+  expect(app.commands.slice(before).some(call => call.method.startsWith("play"))).toBe(false);
+});
+
+test("search shows albums and artists together, and leaves no empty rows under them", async () => {
+  const app = await open();
+  const make = (type: string, count: number): Media[] => Array.from({ length: count }, (_, index) => ({ id: `${type}${index}`, type, name: `${type} ${index}`, artist: "Someone", album: "Album", duration: 200, loved: false }));
+  app.model.library.search = async () => [...make("songs", 25), ...make("albums", 23), ...make("artists", 9)];
+  await app.model.search("drake");
+  for (const [width, height] of [[180, 48], [120, 45], [160, 60], [200, 70], [100, 42]] as const) {
+    app.resize(width, height); await app.flush(); await app.renderOnce(); await app.renderOnce();
+    const frame = app.captureCharFrame(), where = `${width}x${height}\n${frame}`, panel = app.find("tracks-panel");
+    expect(frame, where).toContain("Albums"); expect(app.find("grid:tile:artists:0"), where).toBeDefined();
+    const last = app.find("grid:tile:artists:0");
+    expect(panel.y + panel.height - 1 - (last.y + last.height), where).toBeLessThanOrEqual(3);
+  }
+});

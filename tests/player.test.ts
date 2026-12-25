@@ -289,7 +289,7 @@ describe("the rendered player", () => {
     expect(app.captureCharFrame()).toContain("Albums");
     expect(app.captureCharFrame()).toContain("show or hide");
     app.ui.sidebar.selectKey("favourites");
-    app.mockInput.pressArrow("down", { shift: true }); await waitFor(() => app.model.entries()[0].id === "playlist:p.chill");
+    app.mockInput.pressArrow("down", { shift: true }); await waitFor(() => app.model.entries()[1]!.id === "playlist:p.chill");
     await app.flush();
     expect(app.captureCharFrame().indexOf("Background Chill")).toBeLessThan(app.captureCharFrame().indexOf("Favourite Songs"));
     expect(app.ui.sidebar.selectedId()).toBe("favourites");
@@ -501,16 +501,18 @@ describe("home, albums, and favourites", () => {
   test("home shows recently played collections and recent releases from favourite artists", async () => {
     const app = await setup();
     const frame = app.captureCharFrame();
-    expect(frame).toContain("Recently played"); expect(frame).toContain("New from your favourite artists");
+    expect(frame).toContain("Recently played"); expect(frame).not.toContain("From your favourite artists");
+    await app.model.open("new"); await app.flush();
+    expect(app.captureCharFrame()).toContain("From your favourite artists");
     expect(app.model.home.recent.map(item => item.id)).toEqual(["a.soma", "pl.mix"]);
     expect(app.model.home.releases.map(item => item.id)).toEqual(["a.soon", "a.new"]);
-    expect(frame).toContain("Out ");
+    expect(app.captureCharFrame()).toContain("Out ");
     expect(app.stored.at(-1)?.releases).toHaveLength(2);
   });
 
   test("a fresh cached home is shown without scanning artists again", async () => {
     const cached: Home = { recent: [], releases: [{ id: "a.cached", type: "albums", name: "Cached Album", artist: "Someone", album: "", duration: 0, releaseDate: "2026-01-01" }], updated: Date.now() };
-    const app = await setup(120, 36, undefined, cached);
+    const app = await setup(120, 36, "new", cached);
     expect(app.captureCharFrame()).toContain("Cached");
     expect(app.model.home.releases.map(item => item.id)).toEqual(["a.cached"]);
     // The sidebar's Artists list is read ahead, so the scan shows as its catalog request.
@@ -619,8 +621,8 @@ test("filtering loads the rest of the list first", async () => {
     const app = await setup();
     app.mockInput.pressArrow("right"); await app.flush();
     expect(app.ui.grid.selected()?.media.id).toBe("pl.mix");
-    app.mockInput.pressArrow("down"); await app.flush();
-    expect(app.ui.grid.selected()?.media.id).toBe("a.new");
+    app.mockInput.pressArrow("left"); await app.flush();
+    expect(app.ui.grid.selected()?.media.id).toBe("a.soma");
     expect(called(app, "seek")).toHaveLength(0);
     app.mockInput.pressArrow("right", { shift: true });
     await waitFor(() => called(app, "seek").length > 0);
@@ -960,16 +962,16 @@ describe("the compact player", () => {
     const app = await setup(60, 24);
     expect(app.renderer.root.findDescendantById("tabs")!.visible).toBe(true);
     expect(app.renderer.root.findDescendantById("sidebar-panel")!.visible).toBe(false);
-    for (const view of ["songs", "albums", "home"]) {
+    for (const view of ["new", "songs", "albums", "home"]) {
       await click(app, `sidebar:row:${view}`);
       await waitFor(() => app.model.view === view);
     }
     // Left and right move between the tabs while they have focus, and Enter opens one.
     app.ui.sidebar.focus(); await app.flush();
     app.mockInput.pressArrow("right"); app.mockInput.pressArrow("right"); app.mockInput.pressArrow("left");
-    expect(app.ui.sidebar.selectedId()).toBe("songs");
+    expect(app.ui.sidebar.selectedId()).toBe("new");
     app.mockInput.pressEnter();
-    await waitFor(() => app.model.view === "songs");
+    await waitFor(() => app.model.view === "new");
   });
 
   // Names wider than the tab row are cut with an ellipsis, so the chosen tab still shows and opens.
@@ -1027,8 +1029,8 @@ describe("the compact player", () => {
     const order = () => app.model.entries(true).map(item => item.id);
     const before = order();
     app.ui.sidebar.focus(); app.mockInput.pressKey("e"); await app.flush();
-    // All songs is the first library entry: Shift+Up does not move it among the playlists.
-    app.ui.sidebar.selectKey("songs");
+    // New releases is the first library entry: Shift+Up does not move it among the playlists.
+    app.ui.sidebar.selectKey("new");
     app.mockInput.pressArrow("up", { shift: true }); await Bun.sleep(50);
     expect(order()).toEqual(before);
     // Background Chill is the last playlist: Shift+Down does not move it into the library.
@@ -1037,7 +1039,7 @@ describe("the compact player", () => {
     expect(order()).toEqual(before);
     // Within a group, an entry moves.
     app.mockInput.pressArrow("up", { shift: true });
-    await waitFor(() => order()[0] === "playlist:p.chill");
+    await waitFor(() => order()[1] === "playlist:p.chill");
     app.ui.sidebar.selectKey("songs");
     app.mockInput.pressArrow("down", { shift: true });
     await waitFor(() => order().indexOf("songs") > order().indexOf("albums"));

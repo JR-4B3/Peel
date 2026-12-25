@@ -51,14 +51,14 @@ To run Peel from a git checkout instead, see [docs/development.md](docs/developm
 
 ## What it does
 
-- **Your library.** Home shows what you played recently and new releases from artists you marked as favourites. Favourite Songs, your playlists, All songs, Albums and Artists follow in a sidebar you can reorder and trim.
+- **Your library.** Home shows what you played recently, and New releases what your favourite artists put out in the last four months. Favourite Songs, your playlists, All songs, Albums and Artists follow in a sidebar you can reorder and trim.
 - **Search.** One field at the top finds songs, albums and artists. Matches appear while you type.
 - **A menu on everything.** `m`, a right-click or the ⋯ opens what you can do with a song, album, playlist or artist: play it next, add it to a playlist or your library, favourite it, go to its album or artist, see its credits, copy its link.
 - **Lists you can work with.** Every list of songs, albums and artists has a filter: `year 2017-2020`, `artist kanye west`, `genre jazz`, `length <3:00`, or plain words. It suggests what your library has while you type. A list also shows the field you filter or sort by. Sort by title, artist, album, year or length, or show favourites only. A filtered list plays in the order you see. [All fields](docs/interface.md#the-filter).
 - **Albums and artists.** Albums and artists are grids of covers, or lists. `v` switches. An artist page has Apple's top songs and rows of albums, singles, live albums, compilations and guest appearances.
 - **Queue.** `e` adds a song, album or playlist after the songs you already added. Shift+E plays it next. The Queue lists only what you added, and you can reorder or remove it.
 - **Lyrics.** `y` shows the lyrics. Each letter takes colour as it is sung where Apple timed the words, and each line where it timed the lines. Choose a line to play from there.
-- **Favourites.** `f` hearts the playing song and `l` the open album or artist. New releases from your favourite artists show on Home.
+- **Favourites.** `f` hearts the playing song and `l` the open album or artist. Favourite artists fill the New releases page.
 - **Devices.** Every Peel on your network is a device, like Spotify Connect. `d` moves the queue, the song and its position to another computer.
 - **Hi-Res Lossless on Linux.** Up to 24-bit/192 kHz, at each song's own sample rate.
 - **Your look.** Themes, the layout, the buttons, the columns and every key are yours to change, in Settings or in one file. [docs/interface.md](docs/interface.md) lists it all.
@@ -112,6 +112,7 @@ Everything also works with the mouse. `?` opens a window with every key, first t
 | Seek ten seconds | Left, Right. Shift+Left and Shift+Right on covers |
 | Volume | `-`, `+`, or the mouse wheel over the player |
 | Shuffle, repeat | `s`, `r` |
+| Back and forward | Alt+Left, Alt+Right, or the thumb buttons of a mouse |
 | Move around | Tab and Shift+Tab, arrow keys, Enter. Page Up, Page Down, Home, End in long lists |
 | Menu | `m`, right-click, or ⋯ |
 | Back | Escape or Backspace |

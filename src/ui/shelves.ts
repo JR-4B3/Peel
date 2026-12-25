@@ -19,7 +19,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 const release = (name: string) => name.replace(/ - (Single|EP)$/, "");
 
 // The covers for the open view: one wrapping grid for Albums and Artists, an artist's shelves,
-// or Home's shelves. Each follows the filter. A library album also names what the albums are
+// what was played recently, or new releases. Each follows the filter. A library album also names what the albums are
 // filtered or sorted by, on a line of its own.
 export function shelves(model: Model, asked: Column[] = []): Shelf[] {
   if (model.display === "grid") {
@@ -34,17 +34,15 @@ export function shelves(model: Model, asked: Column[] = []): Shelf[] {
         detail: shelf.id === "artists" ? item.genre ?? "" : shelf.id === "albums" || shelf.id === "appears-on-albums" ? item.artist : item.releaseDate?.slice(0, 4) ?? "" })) }));
     return shelves.length ? shelves : [{ id: "none", title: "", tiles: [], empty: model.loading ? "Loading albums..." : model.filtering ? "No albums match the filter." : model.view === "search" ? "No albums or artists found." : "No albums on Apple Music." }];
   }
-  const now = today(), recent = model.matching(model.home.recent), releases = model.matching(model.home.releases);
   const none = (all: unknown[], text: string) => model.filtering && all.length ? "Nothing here matches the filter." : text;
-  return [
-    { id: "recent", title: "Recently played", empty: model.homeLoading.recent ? "Loading..." : none(model.home.recent, "Albums and playlists you play appear here."),
-      tiles: recent.map(item => ({ media: item, caption: item.name, detail: item.artist || (item.type.includes("playlist") ? "Playlist" : "") })) },
-    { id: "releases", title: "New from your favourite artists", empty: model.homeLoading.releases ? "Checking your favourite artists for new releases..." : none(model.home.releases, "No releases from your favourite artists in the last four months."),
-      tiles: releases.map(item => {
-        const upcoming = (item.releaseDate ?? "") > now;
-        return { media: item, caption: item.name, detail: item.artist, note: `${upcoming ? "Out " : ""}${releaseDay(item.releaseDate)}`, noteColour: upcoming ? colour.soon : undefined };
-      }) },
-  ];
+  if (model.view === "home") return [{ id: "recent", title: "Recently played", empty: model.homeLoading.recent ? "Loading..." : none(model.home.recent, "Albums and playlists you play appear here."),
+    tiles: model.matching(model.home.recent).map(item => ({ media: item, caption: item.name, detail: item.artist || (item.type.includes("playlist") ? "Playlist" : "") })) }];
+  const now = today();
+  return [{ id: "releases", title: "From your favourite artists", empty: model.homeLoading.releases ? "Checking your favourite artists for new releases..." : none(model.home.releases, "No releases from your favourite artists in the last four months."),
+    tiles: model.matching(model.home.releases).map(item => {
+      const upcoming = (item.releaseDate ?? "") > now;
+      return { media: item, caption: item.name, detail: item.artist, note: `${upcoming ? "Out " : ""}${releaseDay(item.releaseDate)}`, noteColour: upcoming ? colour.soon : undefined };
+    }) }];
 }
 
 // One row per song, album, playlist, or artist in the open list, in the order shown. Rows of two
