@@ -50,7 +50,7 @@ export class ClickList extends BoxRenderable {
 
   constructor(renderer: CliRenderer, id: string, public rowHeight = 2) {
     super(renderer, { id, flexGrow: 1, minHeight: 0, width: "100%", overflow: "hidden", focusable: true,
-      onMouseScroll: event => { event.stopPropagation(); if (event.scroll?.direction !== "left" && event.scroll?.direction !== "right") this.move(event.scroll?.direction === "up" ? -3 : 3); },
+      onMouseScroll: event => { event.stopPropagation(); const to = event.scroll?.direction; if (this.horizontal) this.move(to === "up" || to === "left" ? -1 : 1); else if (to !== "left" && to !== "right") this.move(to === "up" ? -3 : 3); },
     });
   }
 
@@ -161,22 +161,35 @@ export class ClickList extends BoxRenderable {
   private get leads() { return this.rows.reduce((most, row) => Math.max(most, Bun.stringWidth(row.lead ?? "")), 1); }
   private get hearts() { return this.rows.some(row => row.hearts || row.loved); }
 
-  // One line of names, scrolled so the chosen one shows. The open view is underlined. A name
-  // wider than the line is cut to fit, so the chosen tab always shows and can be clicked.
+  // One line of names. When they do not all fit, it scrolls to show the chosen one, and arrows at
+  // the ends lead to the rest. The open view is underlined. A name wider than the line is cut to
+  // fit, so the chosen tab always shows and can be clicked.
   private drawTabs() {
-    const tabs = this.rows.map((row, index) => {
+    // The first drawing comes before the line has its width.
+    if (this.width <= 0) return;
+    const measure = (room: number) => this.rows.map((row, index) => {
       const lead = row.lead ? Bun.stringWidth(row.lead) + 1 : 0;
-      const name = fit(row.name, Math.max(1, this.width - lead - 2));
+      const name = fit(row.name, Math.max(1, room - lead - 2));
       return { row, index, name, width: Bun.stringWidth(name) + lead + 2 };
     }).filter(tab => !tab.row.heading);
+    let tabs = measure(this.width), room = this.width, edge = 0;
+    const cells = (from: number, to: number) => tabs.slice(from, to).reduce((sum, tab) => sum + tab.width + 1, -1);
+    // Both ends keep two cells for the arrows, so the names stay in place when one appears.
+    if (cells(0, tabs.length) > room && room >= 12) { edge = 2; room -= 4; tabs = measure(room); }
     const at = tabs.findIndex(tab => tab.index === this.index);
     let first = Math.min(this.offset, Math.max(0, at));
-    const fits = (from: number) => tabs.slice(from, at + 1).reduce((sum, tab) => sum + tab.width + 1, 0) <= this.width;
-    while (first < at && !fits(first)) first++;
+    while (first < at && cells(first, at + 1) > room) first++;
+    // No room stays empty at the end while names are hidden at the start.
+    while (first > 0 && cells(first - 1, tabs.length) <= room) first--;
     this.offset = first;
-    let left = 0;
-    for (const tab of tabs.slice(first)) {
-      if (left > 0 && left + tab.width > this.width) break;
+    let last = first + 1;
+    while (last < tabs.length && cells(first, last + 1) <= room) last++;
+    const arrow = (id: string, glyph: string, left: number, to: number, offset: number) => this.add(new TextRenderable(this.ctx, { id: `${this.id}:${id}`, content: glyph, fg: colour.accent, position: "absolute", top: 0, left, width: 1, height: 1, selectable: false,
+      onMouseDown: event => { if (event.button !== 0) return; event.stopPropagation(); this.focus(); this.index = to; this.offset = offset; this.drawRows(); this.onSelection?.(this.rows[to]!); } }));
+    if (edge && first > 0) arrow("before", icon.left, 0, tabs[first - 1]!.index, 0);
+    if (edge && last < tabs.length) arrow("after", icon.right, this.width - 1, tabs[last]!.index, last);
+    let left = edge;
+    for (const tab of tabs.slice(first, last)) {
       const { row, index } = tab;
       const box = new BoxRenderable(this.ctx, { id: `${this.id}:row:${row.id}`, position: "absolute", top: 0, left, width: tab.width, height: 1, paddingX: 1, flexDirection: "row", gap: 1,
         backgroundColor: index === this.index && this.focused ? colour.selected : "transparent",

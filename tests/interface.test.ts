@@ -427,3 +427,24 @@ test("search shows albums and artists together, and leaves no empty rows under t
     expect(panel.y + panel.height - 1 - (last.y + last.height), where).toBeLessThanOrEqual(3);
   }
 });
+
+test("tabs show every part of the library while there is room, and arrows lead to the rest", async () => {
+  const app = await open({ layout: { sidebar: "left" } }, "settings");
+  const tab = (id: string) => app.find(`sidebar:row:${id}`);
+  // Changed in Settings, as a listener does.
+  await saveLook({ layout: { sidebar: "tabs" } }, app.dir); await app.shell.reload(); await app.flush();
+  for (const { id } of app.model.navigation()) expect(tab(id), id).toBeDefined();
+  expect(app.find("sidebar:before")).toBeUndefined(); expect(app.find("sidebar:after")).toBeUndefined();
+
+  const resize = async (width: number) => { app.resize(width, 36); await app.flush(); await app.renderOnce(); };
+  await resize(44);
+  expect(tab("settings")).toBeDefined(); expect(tab("home")).toBeUndefined();
+  // The arrows go through all of them without opening one.
+  const seen = new Set<string>(), note = () => { for (const { id } of app.model.navigation()) if (tab(id)) seen.add(id); };
+  while (app.find("sidebar:before")) { note(); const { x, y } = app.find("sidebar:before"); await app.mockMouse.click(x, y); await app.flush(); }
+  expect(tab("home")).toBeDefined();
+  while (app.find("sidebar:after")) { note(); const { x, y } = app.find("sidebar:after"); await app.mockMouse.click(x, y); await app.flush(); }
+  note(); expect(seen.size).toBe(app.model.navigation().length); expect(app.model.view).toBe("settings");
+  // A wider window shows them all again.
+  await resize(140); expect(tab("home")).toBeDefined(); expect(app.find("sidebar:before")).toBeUndefined();
+});
