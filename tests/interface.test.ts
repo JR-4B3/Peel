@@ -38,7 +38,8 @@ async function open(file?: unknown, view?: string) {
   if (view) await model.open(view);
   await app.flush();
   const find = (id: string) => app.renderer.root.findDescendantById(id) as any;
-  const click = async (id: string, button: 0 | 2 = 0) => { const target = find(id); if (!target) throw new Error(`Missing ${id}`); await app.mockMouse.click(target.x + 2, target.y, button); await app.flush(); };
+  // A window that just closed takes clicks until the next frame, which nobody is quick enough to hit.
+  const click = async (id: string, button: 0 | 2 = 0) => { await app.flush(); const target = find(id); if (!target) throw new Error(`Missing ${id}`); await app.mockMouse.click(target.x + 2, target.y, button); await app.flush(); };
   const press = async (key: string) => { app.mockInput.pressKey(key, /^[A-Z]$/.test(key) ? { shift: true } : undefined); await app.flush(); };
   return { ...app, ...api, dir, model, shell, find, click, press };
 }
