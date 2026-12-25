@@ -89,7 +89,8 @@ test("the documented options are the ones Peel has", async () => {
   // bun scripts/interface-docs.ts writes both again.
   const docs = join(import.meta.dir, "..", "docs");
   expect(JSON.parse(await readFile(join(docs, "interface.schema.json"), "utf8"))).toEqual(JSON.parse(JSON.stringify(lookSchema())));
-  expect(await readFile(join(docs, "interface.md"), "utf8")).toContain(lookReference());
+  // Git on Windows checks the document out with its own line endings.
+  expect((await readFile(join(docs, "interface.md"), "utf8")).replaceAll("\r\n", "\n")).toContain(lookReference());
 });
 
 test("a saved file changes the open interface at once and keeps the place, and a mistake keeps the old look", async () => {
