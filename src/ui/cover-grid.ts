@@ -2,7 +2,7 @@ import { BoxRenderable, TextRenderable, t, fg, bold, type CliRenderer } from "@o
 import type { Look } from "./look";
 import { border, colour, icon } from "./theme";
 import type { Media } from "../types";
-import { Button, Cover, fit, glyph, type Shelf, type Tile } from "./widgets";
+import { Button, clearRows, Cover, fit, glyph, type Shelf, type Tile } from "./widgets";
 
 // Covers laid out as shelves that scroll sideways (Home), or as a wrapping grid (Albums).
 export class CoverGrid extends BoxRenderable {
@@ -147,7 +147,7 @@ export class CoverGrid extends BoxRenderable {
 
   draw() {
     if (!this.shelves || this.width <= 0) return;
-    for (const child of this.getChildren()) { this.remove(child); child.destroyRecursively(); }
+    clearRows(this);
     const columns = this.columns, tileWidth = this.tileWidth, tileHeight = this.tileHeight, gap = this.tileGap;
     // Lay out every block first, then scroll so the selected tile row is whole.
     type Block = { y: number; height: number; draw: (top: number) => void; shelf: number; tiles?: number[] };
@@ -219,7 +219,10 @@ export class CoverGrid extends BoxRenderable {
       flexDirection: "column",
       onMouseDown: event => {
         if (event.button !== 0 && event.button !== 2) return;
-        event.stopPropagation(); this.focus(); this.shelf = shelfIndex; this.tile = index; this.draw(); this.onSelection?.();
+        event.stopPropagation(); this.focus();
+        // The covers can have changed since this one was drawn.
+        if (this.shelves[shelfIndex]?.tiles[index]?.media.id === tile.media.id) { this.shelf = shelfIndex; this.tile = index; }
+        this.draw(); this.onSelection?.();
         if (event.button === 0) this.onActivate?.(tile.media); else this.onMenu?.(tile.media, { x: event.x, y: event.y });
       },
     });

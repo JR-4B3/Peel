@@ -357,3 +357,24 @@ test("album covers name the year only while it is asked for", async () => {
   await app.model.setFilter({ text: "" }); await app.flush();
   expect(covers()).not.toContain(year);
 });
+
+test("a click that comes after a list changed and before the next frame still counts", async () => {
+  const app = await open(undefined, "songs");
+  for (const change of [() => app.shell.ui.tracks.drawRows(), () => { app.shell.ui.tracks.drawRows(); app.shell.ui.tracks.drawRows(); }, () => { app.model.items = [...app.model.items]; app.model.changed(); }]) {
+    const { x, y } = app.find("tracks:row:1"); change();
+    await app.mockMouse.click(x + 2, y, 2); await app.flush();
+    expect(app.captureCharFrame()).toContain("─ Selected song ─");
+    // The menu's own lines are drawn again as well.
+    await app.press("m"); expect(app.find("menu")).toBeUndefined();
+  }
+  // A song that left the list meanwhile is not played, and no other one is in its place.
+  const { x, y } = app.find("tracks:row:1"), before = app.commands.length;
+  app.model.items = app.model.items.filter((_, index) => index !== 1); await app.model.setFilter({});
+  await app.mockMouse.click(x + 2, y); await app.flush();
+  expect(app.commands.slice(before).some(call => call.method === "play")).toBe(false);
+
+  await app.model.open("albums"); await app.flush();
+  const { x: left, y: top } = app.find("grid:tile:albums:0"), id = app.model.items[0]!.id;
+  app.shell.ui.grid.draw(); await app.mockMouse.click(left + 3, top + 2);
+  await waitFor(() => app.model.detail?.id === id);
+});

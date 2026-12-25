@@ -2,7 +2,7 @@ import { BoxRenderable, StyledText, TextRenderable, TextAttributes, type CliRend
 import type { Sort } from "../model";
 import type { Column } from "./look";
 import { colour, icon } from "./theme";
-import { fit, type Row } from "./widgets";
+import { clearRows, fit, type Row } from "./widgets";
 
 // A table's columns: their names, the least cells they need, and the order a click on them gives.
 // Names of artists, albums and genres share the room that is left.
@@ -87,10 +87,14 @@ export class ClickList extends BoxRenderable {
   protected onFocus() { if (this.horizontal) this.drawRows(); }
   protected onBlur() { if (this.horizontal) this.drawRows(); }
 
-  private press(event: MouseEvent, index: number) {
-    const row = this.rows[index]!;
+  // The pressed row can be one from before the list changed, so it is looked up in the list of now.
+  private press(event: MouseEvent, pressed: Row) {
     if (event.button !== 0 && event.button !== 2) return;
-    event.stopPropagation(); this.focus(); this.index = index; this.drawRows(); this.onSelection?.(row);
+    event.stopPropagation();
+    const same = this.rows.findIndex(row => row.id === pressed.id && row.key === pressed.key);
+    const index = same >= 0 || pressed.key === undefined ? same : this.rows.findIndex(row => row.key === pressed.key), row = this.rows[index];
+    if (!row) return;
+    this.focus(); this.index = index; this.drawRows(); this.onSelection?.(row);
     if (event.button === 0) row.activate(); else this.onMenu?.(row, { x: event.x, y: event.y });
   }
   // The ⋯ of the chosen row. The other rows keep its cells free, so nothing moves with the choice.
@@ -103,7 +107,7 @@ export class ClickList extends BoxRenderable {
     if (!this.rows || !this.rowHeight) return;
     // The next page loads while the last screen of rows is still ahead.
     if (this.rows.length && this.index >= this.rows.length - 1 - this.page) this.onNearEnd?.();
-    for (const child of this.getChildren()) { this.remove(child); child.destroyRecursively(); }
+    clearRows(this);
     if (this.columns) return this.drawTable(this.columns);
     if (this.horizontal) return this.drawTabs();
     const visible = Math.max(1, Math.floor(this.height / this.rowHeight));
@@ -119,7 +123,7 @@ export class ClickList extends BoxRenderable {
       const box = new BoxRenderable(this.ctx, {
         id: `${this.id}:row:${row.id}`, position: "absolute", top: position * this.rowHeight, width: "100%", height: this.rowHeight,
         paddingX: 1, flexDirection: "column", backgroundColor: index === this.index ? colour.selected : "transparent",
-        onMouseDown: event => this.press(event, index),
+        onMouseDown: event => this.press(event, row),
       });
       const menu = this.onMenu && row.media ? 2 : 0;
       const inner = Math.max(1, this.width - 2 - menu);
@@ -176,7 +180,7 @@ export class ClickList extends BoxRenderable {
       const { row, index } = tab;
       const box = new BoxRenderable(this.ctx, { id: `${this.id}:row:${row.id}`, position: "absolute", top: 0, left, width: tab.width, height: 1, paddingX: 1, flexDirection: "row", gap: 1,
         backgroundColor: index === this.index && this.focused ? colour.selected : "transparent",
-        onMouseDown: event => this.press(event, index) });
+        onMouseDown: event => this.press(event, row) });
       if (row.lead) box.add(new TextRenderable(this.ctx, { content: row.lead, fg: row.leadColour ?? colour.faint, height: 1, flexShrink: 0, selectable: false }));
       box.add(new TextRenderable(this.ctx, { content: tab.name, fg: row.active ? colour.accent : row.faint ? colour.faint : colour.muted, attributes: row.active ? TextAttributes.UNDERLINE : 0, height: 1, flexShrink: 0, selectable: false }));
       this.add(box);
@@ -217,7 +221,7 @@ export class ClickList extends BoxRenderable {
     this.keepInView(visible);
     this.rows.slice(this.offset, this.offset + visible).forEach((item, position) => {
       const index = this.offset + position;
-      const box = row(position + 1, { id: `${this.id}:row:${item.id}`, backgroundColor: index === this.index ? colour.selected : "transparent", onMouseDown: (event: MouseEvent) => this.press(event, index) });
+      const box = row(position + 1, { id: `${this.id}:row:${item.id}`, backgroundColor: index === this.index ? colour.selected : "transparent", onMouseDown: (event: MouseEvent) => this.press(event, item) });
       box.add(text(padStart(item.lead ?? "", lead), lead, item.leadColour ?? colour.faint));
       if (hearts) box.add(this.heart(item));
       box.add(text(fit(item.name, title), title, item.active ? colour.accent : colour.text));

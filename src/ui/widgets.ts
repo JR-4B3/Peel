@@ -1,4 +1,4 @@
-import { BoxRenderable, TextRenderable, ImageRenderable, RGBA, StyledText, t, fg, bg, type MouseEvent, type OptimizedBuffer, type RenderContext } from "@opentui/core";
+import { BoxRenderable, TextRenderable, ImageRenderable, RGBA, StyledText, t, fg, bg, type MouseEvent, type OptimizedBuffer, type Renderable, type RenderContext } from "@opentui/core";
 import { cover } from "./artwork";
 import { colour, icon, paper } from "./theme";
 import type { Media } from "../types";
@@ -15,6 +15,19 @@ export interface Row {
   // The item behind the row, for its menu.
   media?: Media;
   activate: () => void;
+}
+// Takes a list's old rows out before it draws new ones. The terminal shows the old rows until the
+// next frame, and a click goes to what it shows, so they still answer until then. Without this, a
+// click that comes just after a list changed would do nothing.
+const leaving = new WeakSet<Renderable>();
+export function clearRows(list: Renderable) {
+  const rows = list.getChildren();
+  // Rows drawn since the last frame were never on the screen.
+  if (leaving.has(list)) { for (const row of rows) { list.remove(row); row.destroyRecursively(); } return; }
+  if (!rows.length) return;
+  leaving.add(list);
+  for (const row of rows) { list.remove(row); row.onMouseScroll = event => { if (!list.isDestroyed) list.processMouseEvent(event); }; }
+  list.ctx.once("frame", () => { leaving.delete(list); for (const row of rows) row.destroyRecursively(); });
 }
 export interface Tile { media: Media; caption: string; detail: string; note?: string; noteColour?: string }
 export interface Shelf { id: string; title: string; tiles: Tile[]; empty: string }

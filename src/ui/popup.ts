@@ -1,6 +1,6 @@
 import { BoxRenderable, InputRenderable, StyledText, TextRenderable, fg, bold, type CliRenderer, type MouseEvent, type TextChunk } from "@opentui/core";
 import { border, colour, icon } from "./theme";
-import { ClearBox, fit } from "./widgets";
+import { ClearBox, clearRows, fit } from "./widgets";
 
 // Windows that float over the interface. They never leave the terminal's window: each one takes
 // its size from what it shows, stops at the window's edge, and scrolls what does not fit.
@@ -118,7 +118,7 @@ export class Popup {
     view.left = x; view.top = y; view.width = w; view.height = h;
     view.title = level.title ? ` ${fit(this.levels.length > 1 ? `${icon.left} ${level.title}` : level.title, Math.max(1, w - 6))} ` : undefined;
     view.visible = level.choices.length > 0;
-    for (const child of view.getChildren()) { view.remove(child); child.destroyRecursively(); }
+    clearRows(view);
     this.shown = [];
     lines.slice(this.offset, this.offset + room).forEach((line, row) => {
       if (line === "line") { view.add(new TextRenderable(this.renderer, { content: "─".repeat(Math.max(1, inner - 2)), fg: colour.line, position: "absolute", left: 1, top: row, width: Math.max(1, inner - 2), height: 1, selectable: false })); return; }
@@ -199,7 +199,7 @@ export class TextWindow {
     this.offset = Math.max(0, Math.min(this.offset, tall - room));
     const view = this.view;
     view.width = w; view.height = h; view.left = Math.max(0, Math.floor((across - w) / 2)); view.top = Math.max(0, Math.floor((down - h) / 2));
-    for (const child of view.getChildren()) { view.remove(child); child.destroyRecursively(); }
+    clearRows(view);
     columns.forEach((list, index) => {
       const lines: StyledText[] = [];
       for (const block of list) {
