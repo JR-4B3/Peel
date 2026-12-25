@@ -1,7 +1,7 @@
 import { NativeImage } from "@opentui/core";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { cacheDir } from "./config";
+import { cacheDir } from "../config";
 
 const size = 240;
 // Decoded covers take about 230 KB each. 64 cover a full grid of tiles and the player.

@@ -38,15 +38,23 @@ export function fixture(options: { queueDelay?: number; silentRating?: boolean; 
   const soon = new Date(Date.now() + 9 * 86400000).toISOString().slice(0, 10);
   const recent = new Date(Date.now() - 9 * 86400000).toISOString().slice(0, 10);
   const songs = collection.map(item => ({ id: item.id, type: "library-songs", attributes: { ...item, durationInMillis: item.durationMs } }));
-  const apple = (request: Request, url: URL, path: string) => {
+  const apple = (request: Request, url: URL, path: string, sent: string) => {
     if (request.headers.get("authorization") !== "Bearer dev-token" || request.headers.get("origin") !== "https://music.apple.com") return Response.json({ errors: [] }, { status: 401 });
     if (request.headers.get("music-user-token") !== "user-token") return Response.json({ errors: [] }, { status: 403 });
-    calls.push({ path, method: request.method, body: undefined });
+    calls.push({ path, method: request.method, body: sent ? JSON.parse(sent) : undefined });
     const offset = Number(url.searchParams.get("offset") ?? 0);
     let data: any = { data: [] };
-    if (path === "/v1/me/storefront") data = { data: [{ id: "de", type: "storefronts" }] };
+    if (request.method === "POST" && path === "/v1/me/library/playlists") data = { data: [{ id: "p.new", type: "library-playlists", attributes: { name: "New" } }] };
+    else if (request.method === "POST") return new Response(null, { status: 204 });
+    else if (path === "/v1/catalog/de/search/suggestions") data = { results: { suggestions: [
+      { kind: "terms", searchTerm: "skrillex", displayTerm: "skrillex" }, { kind: "topResults", content: skrillex },
+      { kind: "topResults", content: { id: "123", type: "songs", attributes: { name: "Search result", artistName: "Artist", durationInMillis: 180000 } } },
+    ] } };
+    else if (path === "/v1/me/library/songs/i.soma/albums") data = { data: [{ id: "l.soma", type: "library-albums", attributes: { name: "SOMA", artistName: "Skrillex", trackCount: 3 } }] };
+    else if (path === "/v1/me/library/songs/i.soma/catalog") data = { data: [{ id: "9001", type: "songs", attributes: { url: "https://music.apple.com/de/album/soma/9000?i=9001" } }] };
+    else if (path === "/v1/me/storefront") data = { data: [{ id: "de", type: "storefronts" }] };
     else if (path === "/v1/me/library/playlists") data = { data: [
-      { id: "p.chill", type: "library-playlists", attributes: { name: "Background Chill" } },
+      { id: "p.chill", type: "library-playlists", attributes: { name: "Background Chill", canEdit: true } },
       { id: "p.favourites", type: "library-playlists", attributes: { name: "Lieblingstitel", ...(url.searchParams.get("extend[library-playlists]") === "tags" ? { tags: ["favorited"] } : {}) } },
     ] };
     else if (path === "/v1/me/recent/played") data = offset ? { data: [] } : { data: [
@@ -93,7 +101,7 @@ export function fixture(options: { queueDelay?: number; silentRating?: boolean; 
   };
   const server = Bun.serve({ port: 0, async fetch(request) {
     const url = new URL(request.url);
-    if (url.pathname.startsWith("/v1/")) return apple(request, url, url.pathname);
+    if (url.pathname.startsWith("/v1/")) return apple(request, url, url.pathname, request.method === "POST" ? await request.text() : "");
     return Response.json({ errors: [] }, { status: 404 });
   } });
 

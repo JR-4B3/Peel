@@ -1,144 +1,122 @@
-import { BoxRenderable, TextRenderable, t, fg, bold, type CliRenderer, type MouseEvent } from "@opentui/core";
+import { BoxRenderable, StyledText, TextRenderable, bold, fg, type CliRenderer, type MouseEvent } from "@opentui/core";
 import type { Model } from "../model";
-import { colour, icon } from "../theme";
 import { duration } from "../types";
-import { Cover, fit, tag, type Button } from "./widgets";
+import { Control } from "./controls";
+import type { ControlName, Look } from "./look";
+import { colour, icon, joined } from "./theme";
+import { Button, Cover, fit, tag } from "./widgets";
 
 // What the player's buttons open elsewhere in the interface.
 export interface PlayerActions {
   showCover(art: string | undefined, name: string, detail: string): void;
   toggleLyrics(): void;
-  focusContent(): void;
+  openArtist(): void;
+  openMenu(at: { x: number; y: number }): void;
 }
-type MakeButton = (id: string, glyph: string, hint: string, action: () => void, tint?: string) => Button;
 
-// The player at the bottom: cover, song, progress and the playback buttons.
+const width = (text: string) => Bun.stringWidth(text);
+
+// The player: cover, song, playback buttons, sound and progress. It has three arrangements:
+//   wide     the song at the left, large buttons in the middle of the window, the sound at the right
+//   stacked  large buttons on rows of their own, for tall windows that are not wide enough
+//   small    everything on one row each
+// Every part gets its place in whole cells from what the others leave, so none can overlap.
+type Arrangement = "wide" | "stacked" | "small";
 export class PlayerPanel {
   readonly panel: BoxRenderable;
   readonly cover: Cover;
   readonly lyricsButton: Button;
-  // The playback buttons show no keys beside them. The ? list names their keys.
+  readonly controls: Control[] = [];
+  // The buttons besides the playback ones, for the check that none is cut off.
   readonly buttons: Button[] = [];
+  arrangement: Arrangement = "small";
   private title: TextRenderable;
-  private subtitle: TextRenderable;
-  private indicator: TextRenderable;
+  private artist: TextRenderable;
+  private album: TextRenderable;
   private quality: TextRenderable;
-  private about: BoxRenderable;
-  private sound: BoxRenderable;
-  private controls: BoxRenderable;
-  private left: BoxRenderable;
-  private right: BoxRenderable;
-  private narrow = false;
-  // The cells of the rows beside the cover.
-  private deckWidth = 0;
+  private heart: Button;
+  private more: Button;
+  private quieter: Button;
+  private louder: Button;
+  private level: TextRenderable;
+  private volume: TextRenderable;
   private progress: TextRenderable;
-  private playButton: Button;
-  private favouriteButton: Button;
-  private shuffleButton: Button;
-  private repeatButton: Button;
-  private volumeText: TextRenderable;
+  private columns = 0;
+  private rows = 4;
+  private coverWidth = 0;
+  private seek = { start: 0, cells: 1 };
 
-  // A line above the player sets it apart, without a box around it. Beside the cover: the song and
-  // the stream's quality, the artist and the volume, the playback buttons centred on a row of their
-  // own, and the time.
-  constructor(private ctx: CliRenderer, private model: Model, button: MakeButton, ui: PlayerActions) {
-    const control = (id: string, glyph: string, action: () => void, tint?: string) => {
-      const made = button(id, glyph, "", action, tint);
-      made.flexShrink = 0; this.buttons.push(made);
-      return made;
-    };
+  constructor(private ctx: CliRenderer, private model: Model, private look: Look["player"], ui: PlayerActions) {
     // The mouse wheel anywhere over the player changes the volume in 5% steps. Lists scroll as before.
-    this.panel = new BoxRenderable(ctx, { id: "player-panel", border: ["top"], borderStyle: "single", borderColor: colour.line, paddingX: 1, height: 5, flexShrink: 0, flexDirection: "row", gap: 2,
+    this.panel = new BoxRenderable(ctx, { id: "player-panel", height: 5, flexShrink: 0, border: ["top"], borderStyle: "single", borderColor: colour.line,
       onMouseScroll: event => {
         const direction = event.scroll?.direction;
         if (direction !== "up" && direction !== "down") return;
         event.stopPropagation();
         void model.volume(direction === "up" ? 0.05 : -0.05);
-      } });
+      },
+      onMouseDown: event => { if (event.button === 2) { event.stopPropagation(); ui.openMenu(event); } } });
     // The whole cover shows. Its width follows the terminal's cell shape, so it is about square.
-    this.cover = new Cover(ctx, { id: "player-cover", width: 8, height: 4, glyph: "\u{F075A}", fit: "fit" });
+    this.cover = new Cover(ctx, { id: "player-cover", width: 8, height: 4, glyph: icon.songs, fit: "fit" });
     this.cover.onMouseDown = event => { const song = model.playback.nowPlaying; if (event.button === 0 && song) { event.stopPropagation(); ui.showCover(song.artwork?.url, song.albumName ?? song.name ?? "", song.artistName ?? ""); } };
-    this.panel.add(this.cover);
-    const deck = new BoxRenderable(ctx, { flexDirection: "column", flexGrow: 1, minWidth: 0 });
-    const row = () => new BoxRenderable(ctx, { flexDirection: "row", height: 1, gap: 2, flexShrink: 0 });
-
-    const top = row();
-    // The song's name gives way first, so the heart and the playback state stay in the window.
-    const song = new BoxRenderable(ctx, { flexDirection: "row", height: 1, gap: 2, flexGrow: 1, flexShrink: 1, minWidth: 0 });
-    this.title = new TextRenderable(ctx, { id: "now-playing", fg: colour.text, flexShrink: 1, minWidth: 0, height: 1, truncate: true, selectable: false });
-    this.favouriteButton = control("favourite", icon.heartOutline, () => void model.toggleFavourite(), colour.faint);
-    this.indicator = new TextRenderable(ctx, { id: "playback-indicator", fg: colour.faint, height: 1, flexShrink: 0, selectable: false });
-    song.add(this.title); song.add(this.favouriteButton); song.add(this.indicator);
-    this.quality = new TextRenderable(ctx, { id: "quality", height: 1, flexShrink: 0, selectable: false });
-    top.add(song); top.add(this.quality);
-    deck.add(top);
-
-    const about = this.about = row();
-    this.subtitle = new TextRenderable(ctx, { id: "now-playing-artist", fg: colour.muted, height: 1, flexGrow: 1, minWidth: 0, truncate: true, selectable: false,
-      onMouseDown: event => { const song = model.playing; if (event.button === 0 && song) { event.stopPropagation(); void model.openArtist(song); ui.focusContent(); } } });
-    const sound = this.sound = new BoxRenderable(ctx, { flexDirection: "row", height: 1, gap: 1, flexShrink: 0 });
-    this.lyricsButton = control("lyrics-toggle", icon.lyrics, () => ui.toggleLyrics(), colour.faint);
-    this.lyricsButton.marginRight = 2;
-    this.volumeText = new TextRenderable(ctx, { id: "volume", content: "50%", fg: colour.muted, height: 1, flexShrink: 0, selectable: false });
-    for (const item of [this.lyricsButton, control("volume-down", icon.volumeDown, () => void model.volume(-0.05), colour.muted), this.volumeText, control("volume-up", icon.volumeUp, () => void model.volume(0.05), colour.muted)]) sound.add(item);
-    about.add(this.subtitle); about.add(sound);
-    deck.add(about);
-
-    // The two sides share what is left equally, so the buttons stay in the middle. Narrow windows
-    // move the volume to the right side here, since they have no artist row.
-    const middle = row();
-    const side = { flexDirection: "row" as const, height: 1, flexGrow: 1, flexBasis: 0, minWidth: 0 };
-    this.right = new BoxRenderable(ctx, { ...side, justifyContent: "flex-end" });
-    const controls = this.controls = new BoxRenderable(ctx, { id: "controls", height: 1, flexDirection: "row", gap: 4, flexShrink: 0 });
-    this.shuffleButton = control("shuffle", icon.shuffleOff, () => void model.act("/playback/shuffle/toggle"), colour.faint);
-    this.playButton = control("play-pause", icon.play, () => void model.act("/playback/toggle"));
-    this.repeatButton = control("repeat", icon.repeatOff, () => void model.act("/playback/repeat/toggle"), colour.faint);
-    for (const item of [this.shuffleButton, control("previous", icon.previous, () => void model.skip(-1)), this.playButton, control("next", icon.next, () => void model.skip(1)), this.repeatButton]) controls.add(item);
-    this.left = new BoxRenderable(ctx, side);
-    middle.add(this.left); middle.add(controls); middle.add(this.right);
-    deck.add(middle);
-    this.progress = new TextRenderable(ctx, { id: "seek", content: "", fg: colour.accent, height: 1, width: "100%", selectable: false, onMouseDown: event => this.seekClick(event) });
-    deck.add(this.progress);
-    this.panel.add(deck);
-  }
-
-  // Narrow windows drop the artist row: the artist joins the title, and the volume moves beside the
-  // buttons.
-  layout(width: number, height: number) {
-    const narrow = width < 76;
-    if (narrow !== this.narrow) {
-      (narrow ? this.about : this.right).remove(this.sound);
-      (narrow ? this.right : this.about).add(this.sound);
+    const text = (id: string, clicked?: (event: MouseEvent) => void) => new TextRenderable(ctx, { id, height: 1, truncate: true, wrapMode: "none", selectable: false,
+      onMouseDown: event => { if (event.button === 0 && clicked) { event.stopPropagation(); clicked(event); } } });
+    this.title = text("now-playing");
+    this.artist = text("now-playing-artist", () => { if (model.playing) ui.openArtist(); });
+    this.album = text("now-playing-album");
+    this.quality = text("quality");
+    this.level = text("volume-level", event => void model.volume((event.x - this.level.x + 1) / this.level.width - model.playback.volume));
+    this.volume = text("volume");
+    this.progress = text("seek", event => this.seekClick(event));
+    const button = (id: string, glyph: string, action: (event: MouseEvent) => void, tint: string) => { const made = new Button(ctx, id, glyph, "", action, tint); made.showHint = false; this.buttons.push(made); return made; };
+    this.heart = button("favourite", icon.heartOutline, () => void model.toggleFavourite(), colour.faint);
+    this.more = button("song-menu", icon.more, event => ui.openMenu(event), colour.faint);
+    this.lyricsButton = button("lyrics-toggle", icon.lyrics, () => ui.toggleLyrics(), colour.faint);
+    this.quieter = button("volume-down", icon.volumeDown, () => void model.volume(-0.05), colour.muted);
+    this.louder = button("volume-up", icon.volumeUp, () => void model.volume(0.05), colour.muted);
+    const actions: Record<ControlName, [string, () => void]> = {
+      shuffle: ["shuffle", () => void model.act("/playback/shuffle/toggle")], previous: ["previous", () => void model.skip(-1)], rewind: ["rewind", () => void model.seek(-10)],
+      play: ["play-pause", () => void model.act("/playback/toggle")], forward: ["forward", () => void model.seek(10)], next: ["next", () => void model.skip(1)], repeat: ["repeat", () => void model.act("/playback/repeat/toggle")],
+    };
+    for (const name of look.controls) this.controls.push(new Control(ctx, actions[name][0], name, actions[name][1]));
+    for (const part of [this.cover, this.title, this.heart, this.more, this.artist, this.album, this.quality, this.lyricsButton, this.quieter, this.level, this.louder, this.volume, ...this.controls, this.progress]) {
+      part.position = "absolute"; this.panel.add(part);
     }
-    this.narrow = narrow;
-    this.about.visible = !narrow;
-    this.lyricsButton.visible = !narrow;
-    const gap = narrow ? 2 : 4;
-    this.controls.gap = gap;
-    const rows = narrow ? 3 : 4;
-    this.panel.height = rows + 1;
-    // A cell is about twice as tall as wide. The terminal's pixel size, when it reports one, says
-    // exactly how much, so the cover box is as close to square as whole cells allow.
-    const resolution = this.ctx.resolution;
-    const shape = resolution && width && height ? (resolution.height / height) / (resolution.width / width) : 2;
-    const cover = Math.max(2, Math.round(rows * shape));
-    this.cover.setSize(cover, rows);
-    this.cover.visible = width >= 44;
-    // The window's padding and the panel's, and the cover with the gap after it.
-    this.deckWidth = width - 4 - (this.cover.visible ? cover + 2 : 0);
-    // With the volume at the right, both sides take whole cells. With half a cell each, the volume
-    // could end one cell past the player. An odd cell goes to the left, so the volume ends where
-    // the quality tag above it does.
-    const buttons = this.controls.getChildren().filter(child => child.visible).length;
-    const free = Math.max(0, this.deckWidth - buttons - gap * (buttons - 1) - 2 * 2), right = Math.floor(free / 2);
-    this.left.flexGrow = this.right.flexGrow = narrow ? 0 : 1;
-    this.left.flexBasis = narrow ? free - right : 0;
-    this.right.flexBasis = narrow ? right : 0;
+    this.panel.onSizeChange = () => process.nextTick(() => { if (!this.panel.isDestroyed) for (const control of this.controls) control.paint(); });
   }
 
-  private progressCells(state = this.model.playback) {
-    const width = this.progress.width || this.ctx.terminalWidth - 16;
-    return Math.max(1, width - duration(state.time.currentTime).length - duration(state.time.duration).length - 2);
+  // The buttons that fit in some cells. Shuffle and repeat leave first, then the 10-second ones.
+  private fitting(room: number, large: boolean, gap: number) {
+    let shown = this.controls;
+    const cells = () => shown.reduce((total, control) => total + Control.cells(control.name, large) + gap, -gap);
+    for (const names of [["rewind", "forward"], ["shuffle", "repeat"], ["previous"], ["next"]]) { if (cells() <= room) break; shown = shown.filter(control => !names.includes(control.name)); }
+    return { shown, cells: Math.max(0, cells()) };
+  }
+
+  // Chooses the arrangement for the window and returns the rows the player takes.
+  layout(columns: number, height: number) {
+    this.columns = columns;
+    const room = columns - 4, large = this.fitting(1000, true, 2).cells, wants = this.look.buttons;
+    const shape = this.cellShape(columns, height);
+    const side = (rows: number) => this.look.cover ? Math.max(2, Math.round(rows * shape)) + 2 : 0;
+    this.arrangement = wants === "small" ? "small"
+      : columns >= 84 && room - side(5) - large >= 36 && height >= (wants === "large" ? 18 : 28) ? "wide"
+      : room >= large && height >= (wants === "large" ? 20 : 32) ? "stacked" : "small";
+    this.rows = this.arrangement === "wide" ? 5 : this.arrangement === "stacked" ? 6 : columns < 76 ? 3 : 4;
+    // A stacked player in a narrow window gives the cover's cells to the song.
+    this.coverWidth = this.look.cover && columns >= (this.arrangement === "stacked" ? 60 : 48) ? side(this.rows) - 2 : 0;
+    this.panel.height = this.rows + 1;
+    this.cover.setSize(Math.max(1, this.coverWidth), this.rows);
+    for (const control of this.controls) control.size(this.arrangement !== "small");
+    this.draw();
+    return this.rows + 1;
+  }
+
+  // A cell is about twice as tall as wide. The terminal's pixel size, when it reports one, says
+  // exactly how much, so the cover is as close to square as whole cells allow.
+  private cellShape(columns: number, rows: number) {
+    const resolution = this.ctx.resolution;
+    return resolution && columns && rows ? (resolution.height / rows) / (resolution.width / columns) : 2;
   }
 
   // What the player streams: Apple's lossless ALAC through the hi-res player, at the song's own
@@ -163,58 +141,99 @@ export class PlayerPanel {
     return this.model.player.lossless && !!rate && !!output && output !== rate;
   }
 
+  // Puts a part at a column and row of the player. No cells hides it.
+  private place(part: BoxRenderable | TextRenderable, x: number, y: number, cells: number, content?: StyledText) {
+    part.visible = cells > 0;
+    if (cells <= 0) return;
+    part.left = x; part.top = y;
+    if (part instanceof TextRenderable && !(part instanceof Button)) part.width = cells;
+    if (content && part instanceof TextRenderable) part.content = content;
+  }
+
   draw() {
-    const state = this.model.playback;
-    const connected = this.model.connected;
-    const song = state.nowPlaying;
-    const name = song ? song.name ?? "Untitled" : "Nothing playing";
-    const artist = this.narrow ? song?.artistName : undefined;
-    const target = this.model.target ?? this.model.preferences.remote;
+    if (!this.columns) return;
+    const model = this.model, state = model.playback, song = state.nowPlaying;
+    const target = model.target ?? model.preferences.remote;
     // The device that plays may be out of reach, for example asleep or on another network. Saying so
     // explains why this computer shows nothing.
-    const away = !song && !target ? this.model.devices.find(device => device.output && !device.self && device.paired && !device.online) : undefined;
-    this.subtitle.content = away ? `${away.name} plays the music, but this Peel cannot reach it. Press d to see your devices.`
-      : song ? [song.artistName, song.albumName].filter(Boolean).join("  /  ") : this.model.starting ? "Starting the player..." : "Choose a song to start";
+    const away = !song && !target ? model.devices.find(device => device.output && !device.self && device.paired && !device.online) : undefined;
+    const idle = away ? [`${away.name} is out of reach`, "It still has the music.", "Devices are at the top."] : model.starting ? ["Starting the player..."] : [];
     this.cover.setArt(song?.artwork?.url);
-    const favourite = this.model.favourite;
-    this.favouriteButton.visible = !!song;
-    this.favouriteButton.set(favourite ? icon.heart : icon.heartOutline, "", favourite ? colour.heart : colour.faint);
-    const playing = connected && state.state === "playing";
-    // The play button already says when it plays, so only the other states are written out.
-    const label = !connected ? (this.model.starting ? "Starting" : "Stopped") : playing ? "" : state.state === "paused" ? "Paused" : "Stopped";
-    this.indicator.content = label;
-    this.indicator.visible = !!label;
-    this.playButton.set(playing ? icon.pause : icon.play);
-    this.shuffleButton.set(state.shuffleMode ? icon.shuffle : icon.shuffleOff, "", state.shuffleMode ? colour.accent : colour.faint);
-    this.repeatButton.set(state.repeatMode === "one" ? icon.repeatOne : state.repeatMode === "all" ? icon.repeat : icon.repeatOff, "", state.repeatMode === "none" ? colour.faint : colour.accent);
-    this.volumeText.content = `${Math.round(state.volume * 100)}%`;
-    // The song's name keeps at least 12 cells, or all of it when shorter. A row too narrow for the
-    // quality with its rate shows the short label, or none. Each part after the name takes its own
-    // cells and a gap of two, and the tag's rounded ends take one cell each.
-    const fixed = (song ? 1 + 2 : 0) + (label ? Bun.stringWidth(label) + 2 : 0);
-    const shown = !!song && connected;
-    const tagWidth = (text: string) => shown ? Bun.stringWidth(text) + 2 + 2 : 0;
-    const wanted = Math.min(12, Bun.stringWidth(artist ? `${name}  ${artist}` : name));
-    const quality = this.qualityLabels().find(text => this.deckWidth - fixed - tagWidth(text) >= wanted);
-    this.quality.visible = shown && !!quality;
-    if (quality) this.quality.content = tag(quality, this.model.player.lossless && !this.resampled() ? colour.accent : colour.muted);
-    // A name too long for the room left ends in an ellipsis. The artist after it gets what remains.
-    const room = this.deckWidth - fixed - (quality ? tagWidth(quality) : 0);
-    const title = fit(name, Math.max(1, room));
-    const rest = artist && title === name ? room - Bun.stringWidth(name) - 2 : 0;
-    this.title.content = artist && rest >= 4 ? t`${bold(fg(colour.text)(title))}  ${fg(colour.muted)(fit(artist, rest))}` : t`${bold(fg(colour.text)(title))}`;
-    const cells = this.progressCells(state);
+    const favourite = model.favourite;
+    this.heart.set(favourite ? icon.heart : icon.heartOutline, "", favourite ? colour.heart : colour.faint);
+    const playing = model.connected && state.state === "playing";
+    for (const control of this.controls) {
+      if (control.name === "play-pause") control.set(playing ? "pause" : "play");
+      else if (control.name === "shuffle") control.set("shuffle", state.shuffleMode);
+      else if (control.name === "repeat") control.set(state.repeatMode === "one" ? "repeatOne" : "repeat", state.repeatMode !== "none");
+      // Terminals report their pixel size some time after the start.
+      else control.paint();
+    }
+
+    // The window's padding is one cell, and the player's another. left and right are the cells the
+    // rows beside the cover use, right not included.
+    const left = 1 + (this.coverWidth ? this.coverWidth + 2 : 0), right = this.columns - 3, room = Math.max(0, right - left);
+    this.place(this.cover, 1, 0, this.coverWidth);
+    const wide = this.arrangement === "wide", narrow = this.arrangement === "small" && this.columns < 76, large = this.arrangement !== "small";
+    const gap = narrow ? 1 : 2, name = song ? song.name ?? "Untitled" : idle[0] ?? "Nothing playing";
+    const { shown, cells } = this.fitting(room, large, gap);
+    for (const control of this.controls) if (!shown.includes(control)) control.visible = false;
+    // The middle of the window, unless that leaves too little for the song at the left.
+    const middle = Math.floor((this.columns - cells) / 2) - 1;
+    const start = wide && middle - left >= 20 && right - middle - cells >= 16 ? middle : left + Math.max(0, Math.floor((room - cells) / 2));
+    const controlRow = wide ? 0 : this.arrangement === "stacked" ? 2 : narrow ? 1 : 2;
+    let x = start;
+    for (const control of shown) { const own = Control.cells(control.name, large); this.place(control, x, controlRow, own); x += own + gap; }
+
+    // The song's side and the sound's side. Beside large buttons each has its own columns, and
+    // otherwise they share the row.
+    const songEnd = wide ? start - 3 : right, soundStart = wide ? start + cells + 3 : left;
+
+    // The quality tag shortens before the song and its artist are cut, up to 24 cells of them. It
+    // goes only where the song would have less than 12.
+    const line = narrow && song?.artistName ? `${name}  ${song.artistName}` : name;
+    const marks = song ? 5 : 0;
+    const labels = this.look.quality && song && model.connected ? this.qualityLabels() : [];
+    const fits = (cells: number) => labels.find(label => width(label) + 2 <= (wide ? right - soundStart : room - marks - Math.min(cells, width(line)) - 2));
+    const quality = fits(24) ?? fits(12), tagged = quality ? width(quality) + 2 : 0;
+    this.place(this.quality, right - tagged, 0, tagged, quality ? tag(quality, model.player.lossless && !this.resampled() ? colour.accent : colour.muted) : undefined);
+    const titleRoom = Math.max(1, (wide ? songEnd - left : room - (tagged ? tagged + 2 : 0)) - marks);
+    const title = fit(name, titleRoom), rest = narrow && song?.artistName && title === name ? titleRoom - width(name) - 2 : 0;
+    const artist = rest >= 4 ? fit(song!.artistName!, rest) : "";
+    const titleCells = Math.min(titleRoom, width(title) + (artist ? width(artist) + 2 : 0));
+    this.place(this.title, left, 0, titleCells, new StyledText([bold(fg(song ? colour.text : colour.muted)(title)), ...artist ? [fg(colour.muted)(`  ${artist}`)] : []]));
+    this.place(this.heart, left + titleCells + 1, 0, song && room >= 8 ? 1 : 0);
+    this.place(this.more, left + titleCells + 3, 0, song && room >= 10 ? 1 : 0);
+
+    // The sound: lyrics, quieter, a bar to click where there is room, louder, and the number.
+    const soundRoom = narrow ? right - x : wide ? right - soundStart : room - 14;
+    const bar = soundRoom >= 20 ? 8 : 0, sound = bar ? 17 : 8, volume = this.look.volume && soundRoom >= sound;
+    const lyrics = !narrow && soundRoom >= (volume ? sound + 3 : 1), first = right - sound, loud = Math.round(state.volume * bar);
+    this.place(this.lyricsButton, volume ? first - 3 : right - 1, 1, lyrics ? 1 : 0);
+    this.place(this.quieter, first, 1, volume ? 1 : 0);
+    this.place(this.level, first + 2, 1, volume ? bar : 0, new StyledText([fg(colour.muted)("━".repeat(loud)), fg(colour.line)("━".repeat(bar - loud))]));
+    this.place(this.louder, bar ? first + 11 : right - 1, 1, volume ? 1 : 0);
+    this.place(this.volume, bar ? right - 4 : first + 2, 1, volume ? 4 : 0, new StyledText([fg(colour.muted)(`${Math.round(state.volume * 100)}%`.padStart(4))]));
+
+    // The artist and the album. Beside large buttons each has a row.
+    const soundCells = (volume ? sound + 2 : 0) + (lyrics ? 3 : 0), aboutRoom = Math.max(1, wide ? songEnd - left : room - soundCells);
+    const second = narrow ? "" : song ? wide ? song.artistName ?? "" : joined(song.artistName, song.albumName) : wide ? idle[1] ?? "" : idle.slice(1).join(" ");
+    const third = !wide ? "" : song ? song.albumName ?? "" : idle[2] ?? "";
+    this.place(this.artist, left, 1, Math.min(aboutRoom, width(second)), new StyledText([fg(colour.muted)(fit(second, aboutRoom))]));
+    this.place(this.album, left, 2, Math.min(aboutRoom, width(third)), new StyledText([fg(colour.faint)(fit(third, aboutRoom))]));
+
+    const now = duration(state.time.currentTime), whole = duration(state.time.duration);
+    const track = Math.max(1, room - now.length - whole.length - 2);
     const ratio = state.time.duration > 0 ? Math.min(1, Math.max(0, state.time.currentTime / state.time.duration)) : 0;
-    const filled = Math.floor(ratio * cells);
-    this.progress.content = t`${fg(colour.muted)(duration(state.time.currentTime))} ${fg(colour.accent)("━".repeat(filled))}${fg(colour.faint)("─".repeat(cells - filled))} ${fg(colour.muted)(duration(state.time.duration))}`;
+    const filled = Math.floor(ratio * track);
+    this.seek = { start: now.length + 1, cells: track };
+    this.place(this.progress, left, this.rows - 1, room, new StyledText([fg(colour.muted)(`${now} `), fg(colour.accent)("━".repeat(filled)), fg(colour.line)("━".repeat(track - filled)), fg(colour.muted)(` ${whole}`)]));
   }
 
   private seekClick(event: MouseEvent) {
     const maximum = this.model.playback.time.duration;
-    if (event.button !== 0 || !(maximum > 0)) return;
-    const start = duration(this.model.playback.time.currentTime).length + 1;
-    const cells = this.progressCells();
-    const ratio = Math.max(0, Math.min(1, (event.x - this.progress.x - start) / Math.max(1, cells - 1)));
+    if (!(maximum > 0)) return;
+    const ratio = Math.max(0, Math.min(1, (event.x - this.progress.x - this.seek.start) / Math.max(1, this.seek.cells - 1)));
     void this.model.act("/playback/seek", { position: maximum * ratio });
   }
 }

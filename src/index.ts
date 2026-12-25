@@ -7,7 +7,7 @@ import { Hires, ensureHires, hiresSelected } from "./hires";
 import { DevicePlayer, validHost } from "./remote";
 import { DeviceNetwork } from "./devices";
 import { Model } from "./model";
-import { PeelUI } from "./ui";
+import { openInterface } from "./ui/shell";
 import { memoryUse } from "./memory";
 import { testLabel } from "./try-runs";
 import { checkForUpdate, currentBuild, installCommand, installLauncher, installRoot, readyVersion, restartCommand, type Ready } from "./update";
@@ -40,11 +40,13 @@ try {
     process.exitCode = await installCommand(process.argv.slice(3));
   } else if (process.argv.includes("--install-launcher")) {
     process.exitCode = await installLauncher();
+  } else if (process.argv.includes("--interface")) {
+    process.exitCode = await (await import("./ui/interface-command")).runInterface();
   } else if (process.argv.includes("--version")) {
     const build = await currentBuild();
     console.log(build ? `Peel ${build.version} (${build.channel}, ${build.commit.slice(0, 7)}, built ${build.date})` : "Peel from a source folder");
   } else if (process.argv.includes("--help")) {
-    console.log("Peel, an OpenTUI Apple Music interface\n\npeel --connect   Sign in to Apple Music once\npeel             Open the player\n\nAn Apple Music subscription is required.\nPress d in Peel to choose which device on the network plays.\n\npeel --remote HOST  Control HOST through SSH, keeping its queue there\npeel --local        Control this computer\npeel --stop-host    Stop the playback engine on this computer at once\npeel --install-launcher  Write the peel command and the menu entry again\npeel --try [NUMBER]  Start the code of pull request NUMBER, or of the open pull request changed last\npeel --try main     Start the newest code on main before the nightly release has it\npeel --hires setup  Set up hi-res playback (Linux): Apple Music in 24-bit up to 192 kHz\npeel --hires signin|update|status  Sign in again, update Apple Music, or show the setup\n\nWhere hi-res is set up, Peel plays through it. Set PEEL_PLAYER=web for the web engine.");
+    console.log("Peel, an OpenTUI Apple Music interface\n\npeel --connect   Sign in to Apple Music once\npeel             Open the player\n\nAn Apple Music subscription is required.\nPress ? in Peel to see every key, and d to choose which device on the network plays.\n\npeel --remote HOST  Control HOST through SSH, keeping its queue there\npeel --local        Control this computer\npeel --stop-host    Stop the playback engine on this computer at once\npeel --interface    Create interface.json, which holds the look and the keys, and check it\npeel --install-launcher  Write the peel command and the menu entry again\npeel --try [NUMBER]  Start the code of pull request NUMBER, or of the open pull request changed last\npeel --try main     Start the newest code on main before the nightly release has it\npeel --hires setup  Set up hi-res playback (Linux): Apple Music in 24-bit up to 192 kHz\npeel --hires signin|update|status  Sign in again, update Apple Music, or show the setup\n\nWhere hi-res is set up, Peel plays through it. Set PEEL_PLAYER=web for the web engine.");
   } else if (process.argv.includes("--connect")) {
     const engine = new Engine();
     await ensureEngine(engine, console.log);
@@ -69,7 +71,6 @@ try {
     const wake = (): Promise<void> => player.ensure(startup.signal);
     // A rejected Apple sign-in is renewed from the player once it runs.
     const library = new AppleMusic(signIn.userToken, {
-      storefront: signIn.storefront,
       renewUser: async () => {
         // The hi-res player signs in inside Android and has no token for Peel. This computer's web
         // engine renews it then, also when the player is a hi-res host reached over SSH. An engine
@@ -170,7 +171,7 @@ try {
       process.exit(await child.exited);
     };
     updates(false);
-    // A test build (peel --try) names its pull request and commit in the status line and the
+    // A test build (peel --try) names its pull request and commit above the sidebar and in the
     // terminal's title for as long as it runs.
     const build = await currentBuild().catch(() => undefined);
     model.testBuild = build?.channel === "try" ? testLabel(build.version) : undefined;
@@ -191,7 +192,7 @@ try {
       restartInto = build.version; renderer.destroy();
     }, error => model.fail(error));
     let interval: ReturnType<typeof setInterval> | undefined;
-    const ui = new PeelUI(renderer, model, () => { clearInterval(interval); ui.dispose(); renderer.destroy(); });
+    const ui = await openInterface(renderer, model, () => { clearInterval(interval); ui.dispose(); renderer.destroy(); });
     // q, Ctrl+C, and closing the terminal window all destroy the renderer. The engine stops with it.
     renderer.on("destroy", () => {
       startup.abort(); clearInterval(interval); clearInterval(hiresWatch); ui.dispose();

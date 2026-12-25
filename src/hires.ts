@@ -440,7 +440,7 @@ export async function runHiresHost() {
   const control = new Controller();
   const signIn = await readAppleSignIn();
   // A rejected sign-in is read again from Peel's settings, which the interface renews.
-  const apple = new AppleMusic(signIn.userToken, { storefront: signIn.storefront, renewUser: async () => (await readAppleSignIn()).userToken || undefined });
+  const apple = new AppleMusic(signIn.userToken, { renewUser: async () => (await readAppleSignIn()).userToken || undefined });
   const instance = crypto.randomUUID();
   // version says this is the hi-res host. build says which code it runs (src/build.ts).
   const version = "hires", build = hostBuild();

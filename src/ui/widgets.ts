@@ -1,11 +1,19 @@
-import { BoxRenderable, TextRenderable, ImageRenderable, RGBA, StyledText, t, fg, bg, type OptimizedBuffer, type RenderContext } from "@opentui/core";
-import { cover } from "../artwork";
-import { colour, icon } from "../theme";
+import { BoxRenderable, TextRenderable, ImageRenderable, RGBA, StyledText, t, fg, bg, type MouseEvent, type OptimizedBuffer, type RenderContext } from "@opentui/core";
+import { cover } from "./artwork";
+import { colour, icon, paper } from "./theme";
 import type { Media } from "../types";
 
 // Small parts the screens share: rows, covers, buttons, and text helpers.
-export interface Row { id: string; heading?: boolean; key?: string; lead?: string; leadColour?: string; name: string; loved?: boolean; faint?: boolean; description?: string; artist?: string; album?: string; year?: string; right?: string; active?: boolean; activate: () => void }
-export type Column = "artist" | "album" | "year";
+export interface Row {
+  id: string; heading?: boolean; key?: string; lead?: string; leadColour?: string; name: string; loved?: boolean; faint?: boolean; active?: boolean;
+  // The second line of a two-line row, and the text at its right end. In a table, right is the time.
+  description?: string; right?: string;
+  // The other columns of a table.
+  artist?: string; album?: string; genre?: string; year?: string; added?: string; songs?: string;
+  // The item behind the row, for its menu.
+  media?: Media;
+  activate: () => void;
+}
 export interface Tile { media: Media; caption: string; detail: string; note?: string; noteColour?: string }
 export interface Shelf { id: string; title: string; tiles: Tile[]; empty: string }
 
@@ -54,9 +62,9 @@ export class Cover extends BoxRenderable {
 const unpainted = RGBA.fromValues(0, 0, 0, 0);
 export class ClearBox extends BoxRenderable {
   protected renderSelf(buffer: OptimizedBuffer) {
-    const ink = RGBA.fromHex(colour.text);
+    const ink = RGBA.fromHex(colour.text), ground = paper.fill ? RGBA.fromHex(paper.fill) : unpainted;
     for (let y = Math.max(0, this.y); y < Math.min(buffer.height, this.y + this.height); y++)
-      for (let x = Math.max(0, this.x); x < Math.min(buffer.width, this.x + this.width); x++) buffer.setCell(x, y, " ", ink, unpainted);
+      for (let x = Math.max(0, this.x); x < Math.min(buffer.width, this.x + this.width); x++) buffer.setCell(x, y, " ", ink, ground);
     super.renderSelf(buffer);
   }
 }
@@ -68,10 +76,10 @@ export class Button extends TextRenderable {
   // The hints a narrow row can switch to, longest first. The last is the glyph alone.
   hints?: string[];
 
-  constructor(ctx: RenderContext, id: string, private glyph: string, private hint: string, action: () => void, private tint = colour.accent) {
+  constructor(ctx: RenderContext, id: string, private glyph: string, private hint: string, action: (event: MouseEvent) => void, private tint = colour.accent) {
     super(ctx, {
       id, height: 1, selectable: false,
-      onMouseDown: event => { if (event.button === 0) { event.stopPropagation(); action(); } },
+      onMouseDown: event => { if (event.button === 0) { event.stopPropagation(); action(event); } },
       onMouseOver: () => { this.hovered = true; this.paint(); }, onMouseOut: () => { this.hovered = false; this.paint(); },
     });
     this.paint();
@@ -127,7 +135,7 @@ export class Panel extends BoxRenderable {
     // Each cell is set, spaces too, so the border line does not show between the words.
     const ink = RGBA.fromHex(this.noteColour);
     let x = this.x + this.width - 2 - width;
-    for (const char of note) { buffer.setCell(x, this.y, char, ink, unpainted); x += Bun.stringWidth(char); }
+    for (const char of note) { buffer.setCell(x, this.y, char, ink, paper.fill ? RGBA.fromHex(paper.fill) : unpainted); x += Bun.stringWidth(char); }
   }
 }
 

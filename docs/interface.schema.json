@@ -1,0 +1,1358 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Peel's interface.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "theme": {
+      "description": "The colours everything starts from.",
+      "enum": [
+        "peel",
+        "mocha",
+        "latte",
+        "nord",
+        "gruvbox",
+        "tokyo-night",
+        "rose-pine",
+        "apple"
+      ],
+      "default": "peel"
+    },
+    "background": {
+      "description": "terminal keeps the terminal's own background, theme paints the theme's. auto paints it only when a light theme meets a dark terminal, or the other way round.",
+      "enum": [
+        "auto",
+        "terminal",
+        "theme"
+      ],
+      "default": "auto"
+    },
+    "colours": {
+      "description": "Single colours that replace the theme's.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "background": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "muted": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "faint": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "accent": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "ink": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "selected": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "surface": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "field": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "line": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "heart": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "playing": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "soon": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        }
+      },
+      "default": {}
+    },
+    "icons": {
+      "description": "nerd uses Nerd Font symbols, plain uses characters nearly every font has. auto picks plain only in terminals known to lack them.",
+      "enum": [
+        "auto",
+        "nerd",
+        "plain"
+      ],
+      "default": "auto"
+    },
+    "symbols": {
+      "description": "Single symbols that replace the icon set's, one cell wide each.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "home": {
+          "type": "string",
+          "minLength": 1
+        },
+        "heart": {
+          "type": "string",
+          "minLength": 1
+        },
+        "heartOutline": {
+          "type": "string",
+          "minLength": 1
+        },
+        "playlist": {
+          "type": "string",
+          "minLength": 1
+        },
+        "songs": {
+          "type": "string",
+          "minLength": 1
+        },
+        "album": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1
+        },
+        "queue": {
+          "type": "string",
+          "minLength": 1
+        },
+        "search": {
+          "type": "string",
+          "minLength": 1
+        },
+        "play": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pause": {
+          "type": "string",
+          "minLength": 1
+        },
+        "previous": {
+          "type": "string",
+          "minLength": 1
+        },
+        "next": {
+          "type": "string",
+          "minLength": 1
+        },
+        "shuffle": {
+          "type": "string",
+          "minLength": 1
+        },
+        "shuffleOff": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repeat": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repeatOff": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repeatOne": {
+          "type": "string",
+          "minLength": 1
+        },
+        "volumeDown": {
+          "type": "string",
+          "minLength": 1
+        },
+        "volumeUp": {
+          "type": "string",
+          "minLength": 1
+        },
+        "back": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hidden": {
+          "type": "string",
+          "minLength": 1
+        },
+        "shown": {
+          "type": "string",
+          "minLength": 1
+        },
+        "edit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "done": {
+          "type": "string",
+          "minLength": 1
+        },
+        "filter": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sort": {
+          "type": "string",
+          "minLength": 1
+        },
+        "left": {
+          "type": "string",
+          "minLength": 1
+        },
+        "right": {
+          "type": "string",
+          "minLength": 1
+        },
+        "lyrics": {
+          "type": "string",
+          "minLength": 1
+        },
+        "settings": {
+          "type": "string",
+          "minLength": 1
+        },
+        "quality": {
+          "type": "string",
+          "minLength": 1
+        },
+        "update": {
+          "type": "string",
+          "minLength": 1
+        },
+        "devices": {
+          "type": "string",
+          "minLength": 1
+        },
+        "speaker": {
+          "type": "string",
+          "minLength": 1
+        },
+        "laptop": {
+          "type": "string",
+          "minLength": 1
+        },
+        "link": {
+          "type": "string",
+          "minLength": 1
+        },
+        "console": {
+          "type": "string",
+          "minLength": 1
+        },
+        "memory": {
+          "type": "string",
+          "minLength": 1
+        },
+        "textSize": {
+          "type": "string",
+          "minLength": 1
+        },
+        "capLeft": {
+          "type": "string",
+          "minLength": 1
+        },
+        "capRight": {
+          "type": "string",
+          "minLength": 1
+        },
+        "more": {
+          "type": "string",
+          "minLength": 1
+        },
+        "check": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rewind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "forward": {
+          "type": "string",
+          "minLength": 1
+        },
+        "covers": {
+          "type": "string",
+          "minLength": 1
+        },
+        "list": {
+          "type": "string",
+          "minLength": 1
+        },
+        "palette": {
+          "type": "string",
+          "minLength": 1
+        },
+        "keys": {
+          "type": "string",
+          "minLength": 1
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "default": {}
+    },
+    "separator": {
+      "description": "What stands between names on one line, such as an artist and an album.",
+      "type": "string",
+      "maxLength": 5,
+      "default": " · "
+    },
+    "corners": {
+      "description": "The lines around panels and floating windows.",
+      "enum": [
+        "rounded",
+        "single",
+        "double",
+        "heavy"
+      ],
+      "default": "rounded"
+    },
+    "layout": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "order": {
+          "description": "The parts from top to bottom. Put player first to have it at the top. A part left out is hidden, and the search field then shows while it is in use.",
+          "type": "array",
+          "items": {
+            "enum": [
+              "search",
+              "content",
+              "player"
+            ]
+          },
+          "uniqueItems": true,
+          "default": [
+            "search",
+            "content",
+            "player"
+          ]
+        },
+        "sidebar": {
+          "description": "Where the library and the playlists are. tabs shows them in one row above the content, as narrow windows always do.",
+          "enum": [
+            "left",
+            "right",
+            "tabs"
+          ],
+          "default": "left"
+        },
+        "sidebarWidth": {
+          "description": "The sidebar's width in cells.",
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 48,
+          "default": 24
+        },
+        "lyrics": {
+          "description": "The side of the content that lyrics open on.",
+          "enum": [
+            "right",
+            "left"
+          ],
+          "default": "right"
+        },
+        "hints": {
+          "description": "Shows the keys for what has focus in a line at the bottom. The shortcut window (?) always lists them.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "player": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "buttons": {
+          "description": "large draws the playback buttons three rows tall. auto uses them where the window has room.",
+          "enum": [
+            "auto",
+            "large",
+            "small"
+          ],
+          "default": "auto"
+        },
+        "controls": {
+          "description": "The playback buttons, from left to right.",
+          "type": "array",
+          "items": {
+            "enum": [
+              "shuffle",
+              "previous",
+              "rewind",
+              "play",
+              "forward",
+              "next",
+              "repeat"
+            ]
+          },
+          "uniqueItems": true,
+          "default": [
+            "shuffle",
+            "previous",
+            "play",
+            "next",
+            "repeat"
+          ]
+        },
+        "cover": {
+          "description": "Shows the playing song's cover.",
+          "type": "boolean",
+          "default": true
+        },
+        "quality": {
+          "description": "Shows the stream's quality, such as Lossless · 48 kHz.",
+          "type": "boolean",
+          "default": true
+        },
+        "volume": {
+          "description": "Shows the volume and its buttons. The mouse wheel and the keys work without them.",
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "lists": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "albums": {
+          "description": "How Albums opens. The toggle-view key switches it.",
+          "enum": [
+            "covers",
+            "list"
+          ],
+          "default": "covers"
+        },
+        "artists": {
+          "description": "How Artists opens.",
+          "enum": [
+            "covers",
+            "list"
+          ],
+          "default": "covers"
+        },
+        "covers": {
+          "description": "The size of covers. auto fills the panel best.",
+          "enum": [
+            "auto",
+            "small",
+            "medium",
+            "large"
+          ],
+          "default": "auto"
+        },
+        "rows": {
+          "description": "one-line lists songs as a table, two-line puts the artist under the title. auto uses a table where it fits.",
+          "enum": [
+            "auto",
+            "one-line",
+            "two-line"
+          ],
+          "default": "auto"
+        },
+        "songColumns": {
+          "description": "The columns after the title in song lists. The ones that do not fit are left out, the last ones first, but time and artist stay longest.",
+          "type": "array",
+          "items": {
+            "enum": [
+              "artist",
+              "album",
+              "genre",
+              "year",
+              "added",
+              "songs",
+              "time"
+            ]
+          },
+          "uniqueItems": true,
+          "default": [
+            "artist",
+            "album",
+            "year",
+            "time"
+          ]
+        },
+        "albumColumns": {
+          "description": "The columns after the title when Albums is a list.",
+          "type": "array",
+          "items": {
+            "enum": [
+              "artist",
+              "album",
+              "genre",
+              "year",
+              "added",
+              "songs",
+              "time"
+            ]
+          },
+          "uniqueItems": true,
+          "default": [
+            "artist",
+            "genre",
+            "year",
+            "songs"
+          ]
+        }
+      }
+    },
+    "keys": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The keys of each action. An empty list removes them.",
+      "properties": {
+        "play-pause": {
+          "description": "Play or pause",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "space",
+            "ctrl+p"
+          ]
+        },
+        "next": {
+          "description": "Next song",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "n"
+          ]
+        },
+        "previous": {
+          "description": "Previous song",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "p"
+          ]
+        },
+        "seek-back": {
+          "description": "Back 10 seconds",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "shift+left",
+            "left"
+          ]
+        },
+        "seek-forward": {
+          "description": "Forward 10 seconds",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "shift+right",
+            "right"
+          ]
+        },
+        "volume-up": {
+          "description": "Volume up",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "+",
+            "="
+          ]
+        },
+        "volume-down": {
+          "description": "Volume down",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "-"
+          ]
+        },
+        "shuffle": {
+          "description": "Shuffle",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "s"
+          ]
+        },
+        "repeat": {
+          "description": "Repeat",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "r"
+          ]
+        },
+        "favourite": {
+          "description": "Favourite the playing song",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "f"
+          ]
+        },
+        "menu": {
+          "description": "Open the menu",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "m"
+          ]
+        },
+        "queue-last": {
+          "description": "Add to the queue",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "e"
+          ]
+        },
+        "queue-next": {
+          "description": "Play next",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "shift+e"
+          ]
+        },
+        "favourite-album": {
+          "description": "Favourite the open album",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "l"
+          ]
+        },
+        "filter": {
+          "description": "Filter this list",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "shift+f"
+          ]
+        },
+        "sort": {
+          "description": "Change the order",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "o"
+          ]
+        },
+        "reverse": {
+          "description": "Reverse the order",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "shift+o"
+          ]
+        },
+        "favourites-only": {
+          "description": "Only favourites",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "*"
+          ]
+        },
+        "toggle-view": {
+          "description": "Covers or list",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "v"
+          ]
+        },
+        "search": {
+          "description": "Search Apple Music",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "/",
+            "ctrl+f"
+          ]
+        },
+        "queue": {
+          "description": "Queue",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "u"
+          ]
+        },
+        "devices": {
+          "description": "Devices",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "d"
+          ]
+        },
+        "lyrics": {
+          "description": "Lyrics",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "y"
+          ]
+        },
+        "cover": {
+          "description": "Large cover",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "c"
+          ]
+        },
+        "help": {
+          "description": "Shortcuts",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "?"
+          ]
+        },
+        "settings": {
+          "description": "Settings",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            ","
+          ]
+        },
+        "quit": {
+          "description": "Quit Peel",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "q"
+          ]
+        },
+        "up": {
+          "description": "Up",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "up",
+            "k"
+          ]
+        },
+        "down": {
+          "description": "Down",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "down",
+            "j"
+          ]
+        },
+        "page-up": {
+          "description": "One page up",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "pageup"
+          ]
+        },
+        "page-down": {
+          "description": "One page down",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "pagedown"
+          ]
+        },
+        "first": {
+          "description": "First row",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "home"
+          ]
+        },
+        "last": {
+          "description": "Last row",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "end"
+          ]
+        },
+        "open": {
+          "description": "Open or play",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "return"
+          ]
+        },
+        "back": {
+          "description": "Back",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "escape",
+            "backspace"
+          ]
+        },
+        "next-panel": {
+          "description": "Next panel",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "tab"
+          ]
+        },
+        "previous-panel": {
+          "description": "Previous panel",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "shift+tab"
+          ]
+        },
+        "queue-remove": {
+          "description": "Remove the song",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "x",
+            "delete"
+          ]
+        },
+        "move-up": {
+          "description": "Move up",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "shift+up",
+            "shift+k"
+          ]
+        },
+        "move-down": {
+          "description": "Move down",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "shift+down",
+            "shift+j"
+          ]
+        },
+        "edit-sidebar": {
+          "description": "Arrange the sidebar",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "e"
+          ]
+        },
+        "lyrics-back": {
+          "description": "Previous line",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "h",
+            "left"
+          ]
+        },
+        "lyrics-forward": {
+          "description": "Next line",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "l",
+            "right"
+          ]
+        }
+      }
+    }
+  }
+}

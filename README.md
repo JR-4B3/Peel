@@ -39,7 +39,7 @@ curl -fsSL https://raw.githubusercontent.com/JR-4B3/Peel/main/install.sh | sh -s
 
 In PowerShell, run `$env:PEEL_CHANNEL = 'nightly'` before the installer. You can switch channels in Settings later.
 
-Peel runs in any terminal with a [Nerd Font](https://www.nerdfonts.com). [Ghostty](https://ghostty.org) has one built in and shows album covers as images, and so does kitty. Other terminals show covers as coloured blocks.
+Peel looks best in a terminal that shows images and has [Nerd Font](https://www.nerdfonts.com) symbols built in, such as [Ghostty](https://ghostty.org) or kitty. Other terminals show covers as coloured blocks and the playback buttons in block characters. If symbols show as boxes, choose Plain under Icons in Settings.
 
 | System | Notes |
 | --- | --- |
@@ -52,14 +52,16 @@ To run Peel from a git checkout instead, see [docs/development.md](docs/developm
 ## What it does
 
 - **Your library.** Home shows what you played recently and new releases from artists you marked as favourites. Favourite Songs, your playlists, All songs, Albums and Artists follow in a sidebar you can reorder and trim.
-- **Search.** One field at the top finds songs, albums and artists.
-- **Song lists you can work with.** Filter by words and years (`kanye 2004-2010`, `90s`, `>2018`), sort by title, artist, album, year or length, show favourites only. A filtered list plays in the order you see.
-- **Albums and artists.** Albums and artists are grids of covers. An artist page has Apple's top songs and rows of albums, singles, live albums, compilations and guest appearances.
+- **Search.** One field at the top finds songs, albums and artists. Matches appear while you type.
+- **A menu on everything.** `m`, a right-click or the ⋯ opens what you can do with a song, album, playlist or artist: play it next, add it to a playlist or your library, favourite it, go to its album or artist, see its credits, copy its link.
+- **Lists you can work with.** Every list of songs, albums and artists has a filter: `year 2017-2020`, `artist kanye west`, `genre jazz`, `length <3:00`, or plain words. It suggests what your library has while you type. Sort by title, artist, album, year or length, or show favourites only. A filtered list plays in the order you see. [All fields](docs/interface.md#the-filter).
+- **Albums and artists.** Albums and artists are grids of covers, or lists. `v` switches. An artist page has Apple's top songs and rows of albums, singles, live albums, compilations and guest appearances.
 - **Queue.** `e` adds a song, album or playlist after the songs you already added. Shift+E plays it next. The Queue lists only what you added, and you can reorder or remove it.
-- **Lyrics.** `y` shows time-synced lyrics. Choose a line to play from there.
+- **Lyrics.** `y` shows the lyrics. Each letter takes colour as it is sung where Apple timed the words, and each line where it timed the lines. Choose a line to play from there.
 - **Favourites.** `f` hearts the playing song and `l` the open album.
 - **Devices.** Every Peel on your network is a device, like Spotify Connect. `d` moves the queue, the song and its position to another computer.
 - **Hi-Res Lossless on Linux.** Up to 24-bit/192 kHz, at each song's own sample rate.
+- **Your look.** Themes, the layout, the buttons, the columns and every key are yours to change, in Settings or in one file. [docs/interface.md](docs/interface.md) lists it all.
 - **Updates.** Peel updates itself.
 
 ## Hi-Res Lossless on Linux
@@ -100,7 +102,7 @@ Away from home, install [Tailscale](https://tailscale.com) on both computers, an
 
 ## Keys
 
-Everything also works with the mouse. `?` lists the keys for the current screen, and the bottom row shows the ones for what has focus.
+Everything also works with the mouse. `?` opens a window with every key, first the ones for what you are looking at. Keys at the bottom in Settings shows those in a line below the player. You can [change every key](docs/interface.md#keys).
 
 | Action | Key |
 | --- | --- |
@@ -111,6 +113,7 @@ Everything also works with the mouse. `?` lists the keys for the current screen,
 | Volume | `-`, `+`, or the mouse wheel over the player |
 | Shuffle, repeat | `s`, `r` |
 | Move around | Tab and Shift+Tab, arrow keys, Enter. Page Up, Page Down, Home, End in long lists |
+| Menu | `m`, right-click, or ⋯ |
 | Back | Escape or Backspace |
 | Large cover | `c` |
 | Lyrics | `y` |
@@ -120,8 +123,9 @@ Everything also works with the mouse. `?` lists the keys for the current screen,
 | Move or remove a queued song | Shift+Up, Shift+Down (or `K`, `J`), `x` |
 | Devices | `d` |
 | Filter, sort, reverse, favourites only | Shift+F, `o`, Shift+O, `*` |
-| Edit the sidebar | `e` with the sidebar focused |
-| Load more than 500 songs | `m`, or scroll to the end |
+| Covers or a list | `v` on Albums and Artists |
+| Arrange the sidebar | `e` with the sidebar focused, or right-click |
+| Settings | `,` |
 | Help, quit | `?`, `q` or Ctrl+C |
 
 ## Settings
@@ -131,6 +135,7 @@ The last entry in the sidebar.
 | Setting | Choices |
 | --- | --- |
 | Audio quality | High (256 kbps) or Standard (64 kbps, a quarter of the data). With hi-res, Apple Music's own setting chooses. |
+| Look | The theme, the size of the playback buttons and covers, covers or lists, the sidebar's place, icons for fonts without Nerd Font symbols, and keys at the bottom. Everything else is in `interface.json`, see [docs/interface.md](docs/interface.md). |
 | Updates | Stable or Nightly, and a row that checks now and restarts into a new version. |
 | Hearts in Favourite Songs | Show the heart on every row there, or hide it. |
 | Text size | Ghostty's font size when Peel opens from its menu entry or app, on Linux and macOS. A menu entry installed before 0.1.1 needs `peel --install-launcher` once. |

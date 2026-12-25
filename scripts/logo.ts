@@ -1,5 +1,5 @@
 import { deflateSync } from "node:zlib";
-import { apple, rgba, svg } from "../src/logo";
+import { apple, rgba, svg } from "../src/ui/logo";
 
 // Each logo pixel becomes a square block of the output size.
 function scaled(size: number) {
@@ -42,7 +42,7 @@ function ico(sizes: number[]) {
   return Buffer.concat([header, ...images]);
 }
 
-// Writes the logo files from the pixel grid in src/logo.ts.
+// Writes the logo files from the pixel grid in src/ui/logo.ts.
 await Bun.write("assets/peel.svg", svg(apple, 16));
 await Bun.write("assets/peel.png", png(1024));
 await Bun.write("assets/peel.ico", ico([16, 32, 48, 256]));

@@ -1,14 +1,42 @@
-import { BoxRenderable, TextRenderable, TextAttributes, type CliRenderer, type MouseEvent } from "@opentui/core";
-import { colour } from "../theme";
-import { fit, titled, type Column, type Row } from "./widgets";
+import { BoxRenderable, StyledText, TextRenderable, TextAttributes, type CliRenderer, type MouseEvent } from "@opentui/core";
+import type { Sort } from "../model";
+import type { Column } from "./look";
+import { colour, icon } from "./theme";
+import { fit, titled, type Row } from "./widgets";
+
+// A table's columns: their names, the least cells they need, and the order a click on them gives.
+// Names of artists, albums and genres share the room that is left.
+const table: Record<Column, { name: string; least: number; share?: number; sort?: Sort }> = {
+  artist: { name: "Artist", least: 16, share: 3, sort: "artist" }, album: { name: "Album", least: 16, share: 3, sort: "album" }, genre: { name: "Genre", least: 12, share: 2 },
+  year: { name: "Year", least: 4, sort: "year" }, added: { name: "Added", least: 11, sort: "added" }, songs: { name: "Songs", least: 5 }, time: { name: "Time", least: 5, sort: "length" },
+};
+const titleLeast = 22, gap = 2;
+
+// The columns that fit in some cells, in their order. The last ones leave first, but the time and
+// the artist stay longest.
+export function fitColumns(columns: readonly Column[], cells: number): Column[] {
+  let shown = [...columns];
+  const needed = () => 2 + 3 + titleLeast + gap + shown.reduce((total, column) => total + table[column].least + gap, 0);
+  while (shown.length && needed() > cells) {
+    const drop = shown.findLast(column => column !== "time" && column !== "artist") ?? (shown.includes("artist") ? "artist" : "time");
+    shown = shown.filter(column => column !== drop);
+  }
+  return shown;
+}
 
 // A list of rows to click or move through with the keys: the sidebar, songs, settings and devices.
 export class ClickList extends BoxRenderable {
   rows: Row[] = [];
   index = 0;
   offset = 0;
-  // Wide song lists are tables: one line per song, with these columns between title and time.
+  // Wide song lists are tables: one line per song, with these columns after the title.
   columns?: Column[];
+  // The order the table is in, which its header shows, and the orders a click can give.
+  sorted?: { sort: Sort; descending: boolean };
+  sortable: Sort[] = [];
+  onSort?: (sort: Sort) => void;
+  // Opens a row's menu, from a right-click or from the ⋯ at the end of the chosen row.
+  onMenu?: (row: Row, at: { x: number; y: number }) => void;
   // Narrow windows show the sidebar as one row of tabs.
   horizontal = false;
   onSelection?: (row: Row) => void;
@@ -39,13 +67,32 @@ export class ClickList extends BoxRenderable {
     const index = this.rows.findIndex(row => row.key === key);
     if (index >= 0) { this.index = index; this.drawRows(); }
   }
-  move(delta: number) { this.index = this.choosable(Math.min(Math.max(0, this.rows.length - 1), Math.max(0, this.index + delta)), delta < 0 ? -1 : 1); this.drawRows(); this.onSelection?.(this.rows[this.index]); }
+  move(delta: number) { this.index = this.choosable(Math.min(Math.max(0, this.rows.length - 1), Math.max(0, this.index + delta)), delta < 0 ? -1 : 1); this.drawRows(); this.onSelection?.(this.rows[this.index]!); }
   activate() { this.rows[this.index]?.activate(); }
+  selected(): Row | undefined { return this.rows[this.index]; }
   selectedId() { return this.rows[this.index]?.id; }
+  // Where the chosen row is on screen, for a menu opened with a key.
+  selectedAt() {
+    const row = this.getChildren().find(child => child.id === `${this.id}:row:${this.selectedId()}`) ?? this;
+    return { x: row.x + (this.horizontal ? 0 : Math.min(4, Math.max(0, row.width - 1))), y: row.y };
+  }
   atEnd() { return this.index >= this.rows.length - 1; }
   protected onResize() { if (this.rows) this.drawRows(); }
   protected onFocus() { if (this.horizontal) this.drawRows(); }
   protected onBlur() { if (this.horizontal) this.drawRows(); }
+
+  private press(event: MouseEvent, index: number) {
+    const row = this.rows[index]!;
+    if (event.button !== 0 && event.button !== 2) return;
+    event.stopPropagation(); this.focus(); this.index = index; this.drawRows(); this.onSelection?.(row);
+    if (event.button === 0) row.activate(); else this.onMenu?.(row, { x: event.x, y: event.y });
+  }
+  // The ⋯ of the chosen row. The other rows keep its cells free, so nothing moves with the choice.
+  private menuMark(row: Row, index: number) {
+    return new TextRenderable(this.ctx, { id: `${this.id}:menu:${row.id}`, content: index === this.index && row.media ? icon.more : " ", fg: colour.muted, width: 1, height: 1, flexShrink: 0, selectable: false,
+      onMouseDown: event => { if (event.button === 0 && index === this.index && row.media) { event.stopPropagation(); this.focus(); this.onMenu?.(row, { x: event.x, y: event.y }); } } });
+  }
+
   drawRows() {
     if (!this.rows || !this.rowHeight) return;
     // The next page loads while the last screen of rows is still ahead.
@@ -54,33 +101,31 @@ export class ClickList extends BoxRenderable {
     if (this.columns) return this.drawTable(this.columns);
     if (this.horizontal) return this.drawTabs();
     const visible = Math.max(1, Math.floor(this.height / this.rowHeight));
-    if (this.index < this.offset) this.offset = this.index;
-    if (this.index >= this.offset + visible) this.offset = this.index - visible + 1;
-    this.offset = Math.min(this.offset, Math.max(0, this.rows.length - visible));
+    this.keepInView(visible);
     this.rows.slice(this.offset, this.offset + visible).forEach((row, position) => {
       const index = this.offset + position;
       if (row.heading) {
-        this.add(new TextRenderable(this.ctx, { id: `${this.id}:heading:${row.id}`, content: row.name, fg: colour.faint, position: "absolute", top: position * this.rowHeight, left: 1, width: "100%", height: 1, truncate: true, selectable: false }));
+        // A heading stands directly above its rows.
+        this.add(new TextRenderable(this.ctx, { id: `${this.id}:heading:${row.id}`, content: fit(row.name, Math.max(1, this.width - 2)), fg: colour.faint, position: "absolute", top: (position + 1) * this.rowHeight - 1, left: 1, width: "100%", height: 1, truncate: true, selectable: false }));
         return;
       }
       const box = new BoxRenderable(this.ctx, {
         id: `${this.id}:row:${row.id}`, position: "absolute", top: position * this.rowHeight, width: "100%", height: this.rowHeight,
         paddingX: 1, flexDirection: "column", backgroundColor: index === this.index ? colour.selected : "transparent",
-        onMouseDown: event => {
-          if (event.button !== 0) return;
-          event.stopPropagation(); this.focus(); this.index = index; this.drawRows(); row.activate();
-        },
+        onMouseDown: event => this.press(event, index),
       });
-      const inner = Math.max(1, this.width - 2);
+      const menu = this.onMenu && row.media ? 2 : 0;
+      const inner = Math.max(1, this.width - 2 - menu);
       const leadWidth = row.lead === undefined ? 0 : Bun.stringWidth(row.lead);
       const indent = row.lead === undefined ? 0 : leadWidth + 1;
-      const rightWidth = row.right ? Bun.stringWidth(row.right) : 0;
-      const nameRoom = Math.max(1, inner - indent - (row.right ? rightWidth + 1 : 0));
+      const right = row.right ? fit(row.right, Math.max(1, Math.floor((inner - indent) / 2))) : "", rightWidth = Bun.stringWidth(right);
+      const nameRoom = Math.max(1, inner - indent - (right ? rightWidth + 1 : 0));
       const titleText = this.width > 0 ? fit(row.name, Math.max(1, nameRoom - (row.loved ? 2 : 0))) : row.name;
       const line = new BoxRenderable(this.ctx, { flexDirection: "row", height: 1, width: "100%", gap: 1 });
       if (row.lead !== undefined) line.add(new TextRenderable(this.ctx, { content: row.lead, fg: row.leadColour ?? colour.faint, height: 1, flexShrink: 0, selectable: false }));
       line.add(new TextRenderable(this.ctx, { content: titled(titleText, row.loved, row.active ? colour.accent : row.faint ? colour.faint : colour.text), flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, height: 1, truncate: true, wrapMode: "none", selectable: false }));
-      if (row.right) line.add(new TextRenderable(this.ctx, { content: row.right, fg: colour.muted, height: 1, flexShrink: 0, selectable: false }));
+      if (right) line.add(new TextRenderable(this.ctx, { content: right, fg: colour.muted, height: 1, flexShrink: 0, selectable: false }));
+      if (menu) line.add(this.menuMark(row, index));
       box.add(line);
       if (this.rowHeight > 1) {
         const desc = row.description ?? "";
@@ -89,6 +134,14 @@ export class ClickList extends BoxRenderable {
       }
       this.add(box);
     });
+  }
+
+  private keepInView(visible: number) {
+    if (this.index < this.offset) this.offset = this.index;
+    if (this.index >= this.offset + visible) this.offset = this.index - visible + 1;
+    this.offset = Math.max(0, Math.min(this.offset, this.rows.length - visible));
+    // The first row shows with the heading above it.
+    if (this.offset === 1 && this.rows[0]?.heading && this.index < visible) this.offset = 0;
   }
 
   // One line of names, scrolled so the chosen one shows. The open view is underlined. A name
@@ -110,7 +163,7 @@ export class ClickList extends BoxRenderable {
       const { row, index } = tab;
       const box = new BoxRenderable(this.ctx, { id: `${this.id}:row:${row.id}`, position: "absolute", top: 0, left, width: tab.width, height: 1, paddingX: 1, flexDirection: "row", gap: 1,
         backgroundColor: index === this.index && this.focused ? colour.selected : "transparent",
-        onMouseDown: event => { if (event.button !== 0) return; event.stopPropagation(); this.focus(); this.index = index; this.drawRows(); row.activate(); } });
+        onMouseDown: event => this.press(event, index) });
       if (row.lead) box.add(new TextRenderable(this.ctx, { content: row.lead, fg: row.leadColour ?? colour.faint, height: 1, flexShrink: 0, selectable: false }));
       box.add(new TextRenderable(this.ctx, { content: tab.name, fg: row.active ? colour.accent : row.faint ? colour.faint : colour.muted, attributes: row.active ? TextAttributes.UNDERLINE : 0, height: 1, flexShrink: 0, selectable: false }));
       this.add(box);
@@ -118,42 +171,46 @@ export class ClickList extends BoxRenderable {
     }
   }
 
-  // A header line names the columns. Title, artist, and album share the width 4:3:3. The year
-  // takes four cells and the time at least five (more for hour-long tracks).
-  private drawTable(columns: Column[]) {
-    const lead = this.rows.reduce((max, row) => Math.max(max, Bun.stringWidth(row.lead ?? "")), 1);
-    const timeWidth = this.rows.reduce((max, row) => Math.max(max, Bun.stringWidth(row.right ?? "")), 5);
-    const shared = columns.filter(column => column !== "year") as ("artist" | "album")[];
-    const gap = 2, fixed = columns.includes("year") ? 4 : 0;
-    const free = Math.max(shared.length + 1, this.width - 2 - lead - timeWidth - fixed - gap * (columns.length + 2));
-    const share = Math.floor(free * 3 / (4 + 3 * shared.length));
-    const widths = { name: free - share * shared.length, artist: share, album: share, year: 4 };
-    const line = (top: number, cells: { lead: string; leadColour?: string; name: string; loved?: boolean; nameColour: string; artist?: string; album?: string; year?: string; right: string; tint: string }, options: Record<string, unknown> = {}) => {
-      const box = new BoxRenderable(this.ctx, { position: "absolute", top, width: "100%", height: 1, paddingX: 1, flexDirection: "row", gap, ...options });
-      box.add(new TextRenderable(this.ctx, { content: cells.lead.padStart(lead), fg: cells.leadColour ?? colour.faint, width: lead, height: 1, flexShrink: 0, selectable: false }));
-      box.add(new TextRenderable(this.ctx, { content: titled(fit(cells.name, Math.max(1, widths.name - (cells.loved ? 2 : 0))), cells.loved, cells.nameColour), width: widths.name, height: 1, flexShrink: 0, selectable: false }));
-      for (const column of columns) box.add(new TextRenderable(this.ctx, { content: column === "year" ? (cells.year ?? "").padStart(4) : fit(cells[column] ?? "", widths[column]), fg: cells.tint, width: widths[column], height: 1, flexShrink: 0, selectable: false }));
-      box.add(new TextRenderable(this.ctx, { content: cells.right.padStart(timeWidth), fg: cells.tint, width: timeWidth, height: 1, flexShrink: 0, selectable: false }));
-      this.add(box);
-      return box;
+  // A header line names the columns, and a click on a name sorts by it. The title takes four parts
+  // of the room that is left, an artist or album three, and a genre two.
+  private drawTable(wanted: Column[]) {
+    const most = (text: (row: Row) => string | undefined, least: number) => this.rows.reduce((max, row) => Math.max(max, Bun.stringWidth(text(row) ?? "")), least);
+    const menu = this.onMenu ? 1 + gap : 0, lead = most(row => row.lead, 1);
+    // A window resized a moment ago can be narrower than the columns were chosen for.
+    const columns = fitColumns(wanted, Math.max(this.width - menu, 0) || 200);
+    const cell = (row: Row, column: Column) => column === "time" ? row.right : row[column];
+    const widths = new Map<Column, number>(columns.map(column => [column, table[column].share ? 0 : column === "time" ? most(row => row.right, table.time.least) : table[column].least]));
+    const shares = columns.reduce((total, column) => total + (table[column].share ?? 0), 4);
+    const free = Math.max(1, this.width - 2 - menu - lead - gap - columns.reduce((total, column) => total + widths.get(column)! + gap, 0));
+    let title = free;
+    for (const column of columns) { const share = table[column].share; if (share) { const cells = Math.floor(free * share / shares); widths.set(column, cells); title -= cells; } }
+    title = Math.max(1, title);
+    const numeric = (column: Column) => !table[column].share && column !== "added";
+    const text = (content: string | StyledText, width: number, tint: string, more: Record<string, unknown> = {}) => new TextRenderable(this.ctx, { content, fg: tint, width, height: 1, flexShrink: 0, truncate: true, wrapMode: "none", selectable: false, ...more });
+    const row = (top: number, options: Record<string, unknown> = {}) => { const box = new BoxRenderable(this.ctx, { position: "absolute", top, width: "100%", height: 1, paddingX: 1, flexDirection: "row", gap, ...options }); this.add(box); return box; };
+
+    const header = row(0, { id: `${this.id}:header` });
+    const heading = (id: string, name: string, sort: Sort | undefined, width: number, end = false) => {
+      const active = !!sort && this.sorted?.sort === sort, can = !!sort && this.sortable.includes(sort) && !!this.onSort;
+      const arrow = active ? this.sorted!.descending ? "↓" : "↑" : "", label = arrow && Bun.stringWidth(name) + 2 <= width ? `${name} ${arrow}` : name;
+      return text(end ? label.padStart(width) : label, width, active ? colour.accent : colour.faint, { id: `${this.id}:sort:${id}`, onMouseDown: (event: MouseEvent) => { if (event.button === 0 && can) { event.stopPropagation(); this.onSort!(sort!); } } });
     };
-    line(0, { lead: "#", name: "Title", nameColour: colour.faint, artist: "Artist", album: "Album", year: "Year", right: "Time", tint: colour.faint });
+    header.add(text("#".padStart(lead), lead, colour.faint));
+    header.add(heading("title", "Title", "title", title));
+    for (const column of columns) header.add(heading(column, table[column].name, table[column].sort, widths.get(column)!, numeric(column)));
+
     const visible = Math.max(1, this.height - 1);
-    if (this.index < this.offset) this.offset = this.index;
-    if (this.index >= this.offset + visible) this.offset = this.index - visible + 1;
-    this.offset = Math.min(this.offset, Math.max(0, this.rows.length - visible));
-    this.rows.slice(this.offset, this.offset + visible).forEach((row, position) => {
+    this.keepInView(visible);
+    this.rows.slice(this.offset, this.offset + visible).forEach((item, position) => {
       const index = this.offset + position;
-      line(position + 1, {
-        lead: row.lead ?? "", leadColour: row.leadColour, name: row.name, loved: row.loved, nameColour: row.active ? colour.accent : colour.text,
-        artist: row.artist, album: row.album, year: row.year, right: row.right ?? "", tint: colour.muted,
-      }, {
-        id: `${this.id}:row:${row.id}`, backgroundColor: index === this.index ? colour.selected : "transparent",
-        onMouseDown: (event: MouseEvent) => {
-          if (event.button !== 0) return;
-          event.stopPropagation(); this.focus(); this.index = index; this.drawRows(); row.activate();
-        },
-      });
+      const box = row(position + 1, { id: `${this.id}:row:${item.id}`, backgroundColor: index === this.index ? colour.selected : "transparent", onMouseDown: (event: MouseEvent) => this.press(event, index) });
+      box.add(text((item.lead ?? "").padStart(lead), lead, item.leadColour ?? colour.faint));
+      box.add(text(titled(fit(item.name, Math.max(1, title - (item.loved ? 2 : 0))), item.loved, item.active ? colour.accent : colour.text), title, colour.text));
+      for (const column of columns) {
+        const width = widths.get(column)!, value = fit(cell(item, column) ?? "", width);
+        box.add(text(numeric(column) ? value.padStart(width) : value, width, colour.muted));
+      }
+      if (menu) box.add(this.menuMark(item, index));
     });
   }
 }

@@ -1,6 +1,6 @@
 import { BoxRenderable, TextRenderable, ImageRenderable, type CliRenderer } from "@opentui/core";
-import { cover, largeCover, largeCoverSize } from "../artwork";
-import { colour } from "../theme";
+import { cover, largeCover, largeCoverSize } from "./artwork";
+import { colour } from "./theme";
 
 // The cover fills the window above its name. The cached small cover shows at once and is
 // replaced by one downloaded at the window's pixel size, so it is sharp on large screens.

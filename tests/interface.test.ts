@@ -1,0 +1,280 @@
+// The look from interface.json, the floating windows, live search, and the line between the
+// terminal interface and the core.
+import { afterEach, expect, test } from "bun:test";
+import { createTestRenderer } from "@opentui/core/testing";
+import { existsSync } from "node:fs";
+import { lstat, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { defaults } from "../src/config";
+import { Model } from "../src/model";
+import type { Media } from "../src/types";
+import { runInterface } from "../src/ui/interface-command";
+import { validKey } from "../src/ui/keys";
+import { createLookFile, defaultLook, loadLook, lookFile, lookReference, lookSchema, readLook, saveLook } from "../src/ui/look";
+import { openInterface } from "../src/ui/shell";
+import { applyStyle, colour, icon, paper } from "../src/ui/theme";
+import { fixture } from "./fixture";
+
+const cleanup: (() => unknown)[] = [];
+afterEach(async () => { for (const fn of cleanup.splice(0).reverse()) await fn(); applyStyle(defaultLook); });
+
+async function folder(file?: unknown) {
+  const dir = await mkdtemp(join(tmpdir(), "peel-interface-")); cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  if (file !== undefined) await writeFile(lookFile(dir), typeof file === "string" ? file : JSON.stringify(file));
+  return dir;
+}
+async function waitFor(predicate: () => unknown) {
+  for (let count = 0; count < 200; count++) { if (await predicate()) return; await Bun.sleep(10); }
+  throw new Error("Expected state did not arrive");
+}
+async function open(file?: unknown, view?: string) {
+  const dir = await folder(file), api = fixture(); cleanup.push(() => api.server.stop(true));
+  const app = await createTestRenderer({ width: 120, height: 36 }); cleanup.push(() => app.renderer.destroy());
+  const model = new Model(api.library, api.player, structuredClone(defaults));
+  const shell = await openInterface(app.renderer, model, () => {}, { dir }); cleanup.push(() => shell.dispose());
+  await model.start(); await model.releases;
+  if (view) await model.open(view);
+  await app.flush();
+  const find = (id: string) => app.renderer.root.findDescendantById(id) as any;
+  const click = async (id: string, button: 0 | 2 = 0) => { const target = find(id); if (!target) throw new Error(`Missing ${id}`); await app.mockMouse.click(target.x + 2, target.y, button); await app.flush(); };
+  const press = async (key: string) => { app.mockInput.pressKey(key, /^[A-Z]$/.test(key) ? { shift: true } : undefined); await app.flush(); };
+  return { ...app, ...api, dir, model, shell, find, click, press };
+}
+
+test("a wrong option keeps its default and is named, and the others still count", () => {
+  const { look, problems } = readLook({ theme: "neon", icons: "plain", colours: { accent: "red", heart: "#ff0000", skin: "#000000" }, layout: { sidebarWidth: 900, sidebar: "right", colour: 1 }, player: { controls: ["play", "stop"] }, keys: { quit: "ctrl+q", next: ["n", "nope!"], dance: "x" }, colors: {} });
+  expect(look.theme).toBe("peel"); expect(look.icons).toBe("plain"); expect(look.colours).toEqual({ heart: "#ff0000" });
+  expect(look.layout).toMatchObject({ sidebarWidth: 24, sidebar: "right" });
+  expect(look.player.controls).toEqual(["play"]);
+  expect(look.keys.quit).toEqual(["ctrl+q"]); expect(look.keys.next).toEqual(["n"]);
+  expect(problems.map(problem => problem.split(":")[0]).sort()).toEqual(["colors", "colours.accent", "colours.skin", "keys.dance", "keys.next", "layout.colour", "layout.sidebarWidth", "player.controls", "theme"].sort());
+  expect(readLook([]).look).toEqual(defaultLook);
+  expect(readLook({}).problems).toEqual([]);
+});
+
+test("no two actions share a key in the same place", () => {
+  const { keys } = defaultLook;
+  for (const list of Object.values(keys)) for (const key of list) expect(validKey(key), key).toBe(true);
+  // These work only in one place, where they come before the others.
+  const places = new Set(["queue-remove", "move-up", "move-down", "edit-sidebar", "lyrics-back", "lyrics-forward", "favourite-album"]);
+  const seen = new Map<string, string>();
+  for (const [action, list] of Object.entries(keys)) if (!places.has(action)) for (const key of list) { expect(seen.get(key), `${key} is ${action}`).toBeUndefined(); seen.set(key, action); }
+});
+
+test("saving a change keeps the rest of the file, and a linked file stays a link", async () => {
+  const real = await folder({ theme: "nord", layout: { sidebar: "right" }, keys: { quit: "ctrl+q" } }), dir = await folder();
+  await symlink(lookFile(real), lookFile(dir));
+  await Promise.all([saveLook({ lists: { albums: "list" } }, dir), saveLook({ layout: { hints: true } }, dir)]);
+  expect(JSON.parse(await readFile(lookFile(real), "utf8"))).toEqual({ theme: "nord", layout: { sidebar: "right", hints: true }, keys: { quit: "ctrl+q" }, lists: { albums: "list" } });
+  expect((await lstat(lookFile(dir))).isSymbolicLink()).toBe(true);
+  // A file with a typing mistake is never overwritten.
+  const broken = await folder("{ theme: ");
+  await expect(saveLook({ theme: "nord" }, broken)).rejects.toThrow("not valid JSON");
+  expect(await readFile(lookFile(broken), "utf8")).toBe("{ theme: ");
+});
+
+test("peel --interface creates the file, prints its path, and lists its problems", async () => {
+  const dir = await folder(), said: string[] = [];
+  expect(await runInterface(dir, text => said.push(text))).toBe(0);
+  expect(said[0]).toBe(lookFile(dir));
+  expect((await loadLook(dir)).look).toEqual(defaultLook);
+  expect(await createLookFile(dir)).toBe(false);
+  await writeFile(lookFile(dir), JSON.stringify({ theme: "neon" }));
+  expect(await runInterface(dir, text => said.push(text))).toBe(1);
+  expect(said.at(-1)).toContain("theme");
+});
+
+test("the documented options are the ones Peel has", async () => {
+  // bun scripts/interface-docs.ts writes both again.
+  const docs = join(import.meta.dir, "..", "docs");
+  expect(JSON.parse(await readFile(join(docs, "interface.schema.json"), "utf8"))).toEqual(JSON.parse(JSON.stringify(lookSchema())));
+  expect(await readFile(join(docs, "interface.md"), "utf8")).toContain(lookReference());
+});
+
+test("a saved file changes the open interface at once and keeps the place, and a mistake keeps the old look", async () => {
+  const app = await open({}, "songs");
+  await app.press("j"); await app.press("j"); await app.press("y");
+  const before = app.shell.ui;
+  await writeFile(lookFile(app.dir), JSON.stringify({ theme: "gruvbox", icons: "plain", layout: { sidebar: "right" }, player: { controls: ["previous", "play", "next"] } }));
+  await waitFor(() => app.shell.ui !== before); await app.flush();
+  expect(colour.accent).toBe("#fabd2f"); expect(icon.heart).toBe("♥");
+  expect(app.find("sidebar-panel").x).toBeGreaterThan(app.find("tracks-panel").x);
+  expect(app.find("shuffle")).toBeUndefined();
+  expect(app.shell.ui.tracks.index).toBe(2); expect(app.shell.ui.tracks.focused).toBe(true); expect(app.find("lyrics-panel").visible).toBe(true);
+  const second = app.shell.ui;
+  await writeFile(lookFile(app.dir), "{ oops");
+  await waitFor(() => app.model.status.includes("not valid JSON"));
+  expect(app.shell.ui).toBe(second);
+  await writeFile(lookFile(app.dir), JSON.stringify({ theme: "peel" }));
+  await waitFor(() => app.shell.ui !== second);
+  // Only one interface is ever on the screen.
+  await app.flush(); expect(app.renderer.root.getChildren().filter(child => child.id === "peel")).toHaveLength(1);
+});
+
+test("choosing a theme in Settings saves it and shows it", async () => {
+  const app = await open({ keys: { quit: "ctrl+q" } }, "settings");
+  app.shell.ui.tracks.selectKey("theme"); app.mockInput.pressEnter(); await app.flush();
+  expect(app.captureCharFrame()).toContain("Nord");
+  for (let step = 0; step < 3; step++) app.mockInput.pressArrow("down");
+  app.mockInput.pressEnter();
+  await waitFor(() => colour.accent === "#88c0d0"); await app.flush();
+  expect(JSON.parse(await readFile(lookFile(app.dir), "utf8"))).toMatchObject({ theme: "nord", keys: { quit: "ctrl+q" } });
+  // The chosen row stays chosen.
+  expect(app.shell.ui.tracks.selected()?.key).toBe("theme");
+});
+
+test("v switches albums between covers and a list, keeps the album, and remembers it", async () => {
+  const app = await open({}, "albums");
+  const ui = app.shell.ui;
+  ui.grid.select("l.other");
+  await app.press("v");
+  expect(ui.tracks.focused).toBe(true); expect(ui.tracks.selected()?.media?.id).toBe("l.other");
+  expect(app.captureCharFrame()).toContain("Artist");
+  await waitFor(() => existsSync(lookFile(app.dir)));
+  await waitFor(async () => (await loadLook(app.dir)).look.lists.albums === "list");
+  await Bun.sleep(200); expect(app.shell.ui).toBe(ui);
+  await app.press("v");
+  expect(ui.grid.focused).toBe(true); expect(ui.grid.selected()?.media.id).toBe("l.other");
+});
+
+test("a light theme brings its background to a dark terminal, and only there", () => {
+  const light = readLook({ theme: "latte" }).look;
+  applyStyle(light, "dark"); expect(paper.fill).toBe(colour.background);
+  applyStyle(light, "light"); expect(paper.fill).toBeUndefined();
+  applyStyle(defaultLook, null); expect(paper.fill).toBeUndefined();
+  applyStyle(defaultLook, "light"); expect(paper.fill).toBe(colour.background);
+  applyStyle({ ...defaultLook, background: "terminal" }, "light"); expect(paper.fill).toBeUndefined();
+});
+
+test("m, a right-click and the dots open a song's menu, which queues, opens and adds to playlists", async () => {
+  const app = await open({}, "songs");
+  await app.press("m");
+  let frame = app.captureCharFrame();
+  for (const text of ["Play next", "Add to the queue", "Favourite", "Suggest less like this", "Add to a playlist", "Go to the album", "Go to the artist", "Credits", "Copy the link"]) expect(frame).toContain(text);
+  // Song keys do nothing under the menu, and playback keys still work.
+  await app.press("e"); expect(app.commands.some(call => call.method === "enqueue")).toBe(false);
+  app.mockInput.pressKey(" "); await waitFor(() => app.commands.some(call => call.method === "toggle"));
+  await app.press("m"); expect(app.find("menu")).toBeUndefined();
+
+  await app.click("tracks:row:1", 2);
+  expect(app.captureCharFrame()).toContain("─ Selected song ─");
+  await app.click("menu:queue");
+  await waitFor(() => app.model.status.startsWith("Added to the queue"));
+  expect(app.find("menu")).toBeUndefined();
+
+  // The second level lists the playlists that can be changed.
+  await app.click("tracks:row:0", 2); await app.click("menu:playlist"); await app.flush();
+  frame = app.captureCharFrame();
+  expect(frame).toContain("New playlist..."); expect(frame).toContain("Background Chill");
+  app.mockInput.pressArrow("left"); await app.flush(); expect(app.captureCharFrame()).toContain("Copy the link");
+  await app.click("menu:playlist"); await app.click("menu:playlist:p.chill");
+  await waitFor(() => app.model.status === "Added to Background Chill: Soma");
+  expect(app.calls.find(call => call.method === "POST")).toMatchObject({ path: "/v1/me/library/playlists/p.chill/tracks", body: { data: [{ id: "i.soma", type: "library-songs" }] } });
+
+  await app.click("tracks:row:0", 2); await app.click("menu:playlist"); await app.click("menu:new-playlist");
+  await app.mockInput.typeText("Late q? nights"); app.mockInput.pressEnter();
+  await waitFor(() => app.model.status === "Created Late q? nights with Soma");
+
+  await app.click("tracks:row:0", 2); await app.click("menu:album");
+  await waitFor(() => app.model.detail?.id === "l.soma");
+});
+
+test("typing in the search field lists live matches, and Enter opens the chosen one", async () => {
+  const app = await open();
+  const requests = () => app.calls.filter(call => call.path.endsWith("/search/suggestions")).length;
+  await app.press("/"); await app.mockInput.typeText("skril"); await app.flush();
+  expect(app.captureCharFrame()).toContain("skril  search");
+  // A space changes nothing, and the lookup it follows still runs. One lookup covers the whole word.
+  await app.mockInput.typeText(" ");
+  await waitFor(() => app.model.suggestions.items.length === 2); await app.flush();
+  expect(requests()).toBe(1);
+  let frame = app.captureCharFrame();
+  expect(frame).toContain("Skrillex  Artist"); expect(frame).toContain("Search result  Song · Artist");
+  // The field keeps the keys: letters go into it, and the arrows choose.
+  for (let step = 0; step < 3; step++) app.mockInput.pressArrow("down");
+  app.mockInput.pressEnter();
+  await waitFor(() => app.model.view === "artist:100"); await app.flush();
+  expect(app.find("results")).toBeUndefined(); expect(app.shell.ui.search.focused).toBe(false);
+  // Escape leaves the field in one press, with the list.
+  await app.press("/"); expect(app.find("results")).toBeDefined();
+  app.mockInput.pressEscape(); await waitFor(() => !app.shell.ui.search.focused); await app.flush();
+  expect(app.find("results")).toBeUndefined(); expect(app.model.view).toBe("artist:100");
+});
+
+test.each([[{ layout: { order: ["content", "player"] } }, 36], [{}, 12]] as const)("a hidden search field appears for its key, with its whole list (%j, %i rows)", async (file, height) => {
+  const app = await open(file, "songs");
+  app.resize(90, height); await app.flush();
+  expect(app.find("search-panel").visible).toBe(false);
+  await app.press("/"); await app.mockInput.typeText("skr");
+  await waitFor(() => app.model.suggestions.items.length === 2); await app.flush(); await app.flush();
+  expect(app.find("search-panel").visible).toBe(true);
+  expect(app.captureCharFrame()).toContain("Skrillex  Artist");
+  expect(app.find("results").width).toBeGreaterThan(40);
+  app.mockInput.pressEscape(); await waitFor(() => !app.find("search-panel").visible);
+  expect(app.shell.ui.tracks.focused).toBe(true);
+});
+
+test("the filter of a short list opens for its key, with its suggestions beside it", async () => {
+  const app = await open({}, "songs");
+  expect(app.find("filter-bar").visible).toBe(false);
+  await app.press("F"); await app.flush(); await app.flush();
+  const list = app.find("filter-list"), input = app.find("filter");
+  expect(list.x).toBe(input.x - 2); expect(list.y).toBe(input.y + 1);
+  expect(app.captureCharFrame()).toContain("artist kanye west");
+});
+
+test("the filter suggests fields and values, and works on covers as on lists", async () => {
+  const app = await open({}, "albums");
+  app.model.items = [2016, 2017, 2019, 2021].map((year): Media => ({ id: `l.${year}`, type: "library-albums", name: `From ${year}`, artist: "Artist", album: "", duration: 0, releaseDate: `${year}-01-01` }));
+  await app.model.setFilter({}); await app.flush();
+  await app.press("F"); expect(app.shell.ui.filterInput.focused).toBe(true);
+  await app.mockInput.typeText("year "); await app.flush();
+  expect(app.captureCharFrame()).toMatch(/2021 +1 /);
+  await app.mockInput.typeText("2017"); await app.flush();
+  expect(app.shell.ui.grid.shelves.flatMap(shelf => shelf.tiles.map(tile => tile.media.id))).toEqual(["l.2017"]);
+  await app.mockInput.typeText("-2020"); await app.flush();
+  expect(app.shell.ui.grid.shelves.flatMap(shelf => shelf.tiles.map(tile => tile.media.id))).toEqual(["l.2017", "l.2019"]);
+  expect(app.captureCharFrame()).toContain("2 of 4");
+  app.mockInput.pressEscape(); await waitFor(() => !app.model.filter.text);
+});
+
+test("messages float above the player and leave, and there are no hints until they are asked for", async () => {
+  const app = await open();
+  expect(app.captureCharFrame()).not.toContain("Ready to play");
+  expect(app.find("hints").visible).toBe(false);
+  app.model.status = "Added to the queue: Soma"; app.model.changed(); await app.flush();
+  const toast = app.find("toast"), player = app.find("player-panel");
+  expect(app.captureCharFrame()).toContain("│ Added to the queue: Soma │");
+  expect(toast.y + toast.height).toBeLessThanOrEqual(player.y);
+  // It stands inside the panel and leaves the panel's lines whole, also after the window changed.
+  for (const [width, height] of [[120, 36], [80, 24], [50, 30], [160, 50]] as const) {
+    app.resize(width, height); await app.flush(); await new Promise(resolve => setTimeout(resolve, 5)); await app.flush();
+    const panel = app.find("tracks-panel");
+    expect(toast.visible).toBe(true);
+    expect([toast.x > panel.x, toast.y > panel.y, toast.x + toast.width < panel.x + panel.width, toast.y + toast.height < panel.y + panel.height]).toEqual([true, true, true, true]);
+    expect(app.captureCharFrame()).toContain("│ Added to the queue: Soma │");
+  }
+  await app.click("toast"); expect(app.captureCharFrame()).not.toContain("Added to the queue");
+  await writeFile(lookFile(app.dir), JSON.stringify({ layout: { hints: true } }));
+  await waitFor(() => app.find("hints").visible); await app.flush();
+  expect(app.captureCharFrame().trimEnd().split("\n").at(-1)).toContain("? all keys   q quit");
+});
+
+test("changed keys work, and the shortcut window shows them", async () => {
+  const app = await open({ keys: { next: ["x"], "play-pause": [] } }, "songs");
+  await app.press("x"); await waitFor(() => app.commands.some(call => call.method === "next"));
+  await app.press("n"); expect(app.commands.filter(call => call.method === "next")).toHaveLength(1);
+  await app.press("?");
+  expect(app.captureCharFrame()).toMatch(/Next song +x /); expect(app.captureCharFrame()).not.toContain("Play or pause");
+});
+
+// Another interface, such as a window of its own, can be built on the core as it is.
+test("nothing outside src/ui and the entry point uses the terminal interface", async () => {
+  const src = join(import.meta.dir, "..", "src");
+  for (const name of await readdir(src)) {
+    if (!name.endsWith(".ts") || name === "index.ts") continue;
+    const text = await readFile(join(src, name), "utf8");
+    expect(/from "@opentui|from "\.\/ui|import\("\.\/ui/.test(text), name).toBe(false);
+  }
+});

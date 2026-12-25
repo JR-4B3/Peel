@@ -12,6 +12,12 @@ export interface Media {
   trackCount?: number;
   prerelease?: boolean;
   genre?: string;
+  // Every genre, when Apple names more than one.
+  genres?: string[];
+  // When an album or playlist was added to the library.
+  added?: string;
+  // Whether the listener can change this playlist.
+  editable?: boolean;
   // The catalog song a library song belongs to. Apple keeps favourites on catalog songs.
   catalogId?: string;
   // Another catalog ID for the same recording, set only when it differs from catalogId. Apple can
@@ -55,6 +61,11 @@ export interface Home {
   updated?: number;
 }
 
+// What Apple offers for a search that is still being typed: whole searches, and the best matches.
+export interface Suggestions { terms: string[]; items: Media[] }
+// The people behind a song, by the part Apple names, such as "Production & Engineering".
+export interface CreditGroup { title: string; people: { name: string; roles: string[] }[] }
+
 export interface ArtistShelf { id: string; title: string; items: Media[] }
 export interface ArtistPage { artist: Media; top: Media[]; shelves: ArtistShelf[] }
 
@@ -83,6 +94,18 @@ export interface Library {
   favouriteAlbum(item: Media, value: boolean): Promise<void>;
   // A catalog song's time-synced lyrics as TTML, when the library can read them.
   lyrics?(catalogId: string): Promise<string | undefined>;
+  // The parts below serve menus and live search. An interface leaves out what a library lacks.
+  suggest?(term: string): Promise<Suggestions>;
+  // Marks a song as a favourite (1), asks Apple to suggest less like it (-1), or clears both (0).
+  rate?(song: Media, value: 1 | 0 | -1): Promise<void>;
+  addToLibrary?(item: Media): Promise<void>;
+  addToPlaylist?(playlist: string, songs: Media[]): Promise<void>;
+  createPlaylist?(name: string, songs: Media[]): Promise<Media | undefined>;
+  // The album a song is on.
+  albumOf?(song: Media): Promise<Media | undefined>;
+  // The item's page on music.apple.com, or undefined when only the library has it.
+  link?(item: Media): Promise<string | undefined>;
+  credits?(song: Media): Promise<CreditGroup[]>;
 }
 
 // The playback engine: the player state, the queue, and the playing song's rating.
@@ -113,6 +136,9 @@ export function media(item: Record<string, any>, type = "songs"): Media {
     favourite: attrs.tags?.includes("favorited") ?? false,
     artwork: attrs.artwork?.url, releaseDate: attrs.releaseDate, trackCount: attrs.trackCount,
     prerelease: attrs.isPrerelease, genre: attrs.genreNames?.[0],
+    ...attrs.genreNames?.length > 1 ? { genres: attrs.genreNames.filter((name: unknown) => name !== "Music") } : {},
+    ...attrs.dateAdded ? { added: String(attrs.dateAdded) } : {},
+    ...typeof attrs.canEdit === "boolean" ? { editable: attrs.canEdit } : {},
     catalogId: attrs.playParams?.catalogId ?? (/^\d+$/.test(String(resource.id)) ? String(resource.id) : undefined),
     ...attrs.isrc ? { isrc: String(attrs.isrc) } : {},
     ...attrs.playParams?.reportingId && attrs.playParams.reportingId !== attrs.playParams.catalogId ? { reportingId: String(attrs.playParams.reportingId) } : {},

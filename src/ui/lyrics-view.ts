@@ -1,7 +1,7 @@
-import { BoxRenderable, TextRenderable, StyledText, fg, bold, type CliRenderer, type MouseEvent } from "@opentui/core";
-import { lineAt, nextChange, LyricsSource, type Lyrics, type LyricsSong } from "./lyrics";
-import { colour } from "./theme";
-import type { Playback } from "./types";
+import { BoxRenderable, TextRenderable, StyledText, fg, bold, type CliRenderer, type MouseEvent, type TextChunk } from "@opentui/core";
+import { lineAt, nextChange, nextSung, sungLength, LyricsSource, SongClock, type Lyrics, type LyricsSong } from "../lyrics";
+import { border, colour, joined } from "./theme";
+import type { Playback } from "../types";
 
 export interface Clock { now(): number; set(run: () => void, ms: number): unknown; clear(handle: unknown): void }
 const realClock: Clock = { now: () => performance.now(), set: (run, ms) => setTimeout(run, ms), clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>) };
@@ -12,27 +12,52 @@ function songOf(playback: Playback): LyricsSong | undefined {
   return { catalogId: song.playParams?.catalogId ?? song.playParams?.id, name: song.name, artist: song.artistName, album: song.albumName ?? "", duration: playback.time.duration };
 }
 
-interface Rows { width: number; text: string[]; line: number[]; first: number[] }
+// Each row's text, its lyric line, and where in the line it starts. first is each line's first row.
+interface Rows { width: number; text: string[]; line: number[]; at: number[]; first: number[] }
+// Letters are coloured in this many steps a second while a word is sung.
+const sweepStep = 1000 / 30;
+
+const letters = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+function mix(from: string, to: string, share: number) {
+  const part = (colour: string, at: number) => parseInt(colour.slice(1 + at * 2, 3 + at * 2), 16);
+  return `#${[0, 1, 2].map(at => Math.round(part(from, at) + (part(to, at) - part(from, at)) * share).toString(16).padStart(2, "0")).join("")}`;
+}
+// A row of the line being sung. sung counts its letters sung so far, and the letter being sung
+// changes colour gradually.
+export function sweep(text: string, sung: number): StyledText {
+  let done = "", partly = "", share = 0, ahead = "";
+  for (const { segment, index } of letters.segment(text)) {
+    const part = (sung - index) / segment.length;
+    if (part >= 1) done += segment; else if (part > 0) { partly = segment; share = part; } else ahead += segment;
+  }
+  const chunks: TextChunk[] = [];
+  if (done) chunks.push(bold(fg(colour.accent)(done)));
+  if (partly) chunks.push(bold(fg(mix(colour.muted, colour.accent, share))(partly)));
+  if (ahead) chunks.push(bold(fg(colour.muted)(ahead)));
+  return new StyledText(chunks);
+}
 
 // Word-wraps every lyric line to the pane's width once, with a blank row where the song pauses.
 function wrap(lyrics: Lyrics, width: number): Rows {
-  const rows: Rows = { width, text: [], line: [], first: [] };
-  const push = (text: string, line: number) => { rows.text.push(text); rows.line.push(line); };
+  const rows: Rows = { width, text: [], line: [], at: [], first: [] };
+  const push = (text: string, line: number, at = 0) => { rows.text.push(text); rows.line.push(line); rows.at.push(at); };
   lyrics.lines.forEach((lyric, index) => {
     rows.first[index] = rows.text.length;
-    let row = "";
+    // row starts at start in the line, and at is where the next word starts.
+    let row = "", start = 0, at = 0;
     for (const word of lyric.text.split(" ")) {
       const candidate = row ? `${row} ${word}` : word;
-      if (Bun.stringWidth(candidate) <= width) { row = candidate; continue; }
-      if (row) push(row, index);
-      row = "";
+      if (Bun.stringWidth(candidate) <= width) { if (!row) start = at; row = candidate; at += word.length + 1; continue; }
+      if (row) push(row, index, start);
+      row = ""; start = at;
       // A word wider than the pane is split by characters.
-      for (const char of word) {
-        if (Bun.stringWidth(row + char) > width) { push(row, index); row = ""; }
-        row += char;
+      for (const { segment } of letters.segment(word)) {
+        if (row && Bun.stringWidth(row + segment) > width) { push(row, index, start); start += row.length; row = ""; }
+        row += segment;
       }
+      at += word.length + 1;
     }
-    if (row) push(row, index);
+    if (row) push(row, index, start);
     const next = lyrics.lines[index + 1];
     if (lyrics.synced && next && next.start - lyric.end >= 4) push("", -1);
   });
@@ -40,8 +65,9 @@ function wrap(lyrics: Lyrics, width: number): Rows {
 }
 
 // The lyrics pane. While it is hidden it does nothing: no requests, no timers. While it is shown it
-// redraws only when the sung line changes, using one timer for the next change, and corrects its
-// clock from each playback snapshot (once a second, and after seeks and pauses).
+// redraws only when the sung line changes, or the letters of that line when Apple timed its words,
+// using one timer for the next change. Each playback snapshot corrects its clock (once a second, and
+// after seeks and pauses).
 //
 // Clicking a timed line plays from it. With the pane focused, the arrows and j/k move a highlight
 // through the lines and Enter plays from it; h/l and Left/Right play from the previous or next line.
@@ -62,13 +88,16 @@ export class LyricsView {
   private loading = false;
   private failedAt = -Infinity;
   private request = 0;
-  private anchor = { position: 0, at: 0, playing: false, duration: 0 };
+  private time: SongClock;
+  // The last snapshot, and what it said. The interface shows one snapshot many times.
+  private reported?: { playback: Playback; said: string };
   private timer?: unknown;
   private rows?: Rows;
   private drawn = "";
 
   constructor(private renderer: CliRenderer, private source: LyricsSource, private clock: Clock = realClock) {
-    this.panel = new BoxRenderable(renderer, { id: "lyrics-panel", border: true, borderStyle: "rounded", borderColor: colour.faint, title: "Lyrics",
+    this.time = new SongClock(() => this.clock.now());
+    this.panel = new BoxRenderable(renderer, { id: "lyrics-panel", border: true, borderStyle: border.style, borderColor: colour.faint, title: " Lyrics ",
       titleColor: colour.muted, paddingX: 1, flexDirection: "column", minWidth: 0, minHeight: 0, overflow: "hidden", visible: false, focusable: true,
       onMouseScroll: (event: MouseEvent) => { event.stopPropagation(); this.panel.focus(); this.move(event.scroll?.direction === "up" ? -1 : 1); } } as any);
     // Layout runs inside a render pass, so the redraw for a new size waits for the next tick.
@@ -132,7 +161,7 @@ export class LyricsView {
     if (start === undefined || !Number.isFinite(start)) return false;
     this.browse = undefined;
     // The pane moves at once; the next playback snapshot corrects the time.
-    this.anchor = { ...this.anchor, position: start, at: this.clock.now() };
+    this.time.set(start);
     this.onSeek(start);
     this.draw();
     return true;
@@ -150,10 +179,10 @@ export class LyricsView {
 
   // The line being sung (-1 between lines) and the line the view centres on.
   private follow(lyrics: Lyrics) {
-    const time = this.position(), lines = lyrics.lines;
+    const time = this.time.position(), lines = lyrics.lines;
     if (!lyrics.synced) {
       // Untimed lyrics scroll with the song's progress.
-      const progress = this.anchor.duration > 0 ? time / this.anchor.duration : 0;
+      const progress = this.time.duration > 0 ? time / this.time.duration : 0;
       return { time, current: -1, focus: Math.min(lines.length - 1, Math.floor(progress * lines.length)) };
     }
     const current = lineAt(lines, time);
@@ -177,7 +206,11 @@ export class LyricsView {
   sync(playback: Playback) {
     const song = songOf(playback);
     const key = song ? LyricsSource.key(song) : "";
-    this.anchor = { position: playback.time.currentTime, at: this.clock.now(), playing: playback.state === "playing", duration: playback.time.duration };
+    const { currentTime, duration } = playback.time, said = `${currentTime}/${duration}/${playback.state}`;
+    if (key !== this.key) this.time.playing = false;
+    // A snapshot shown again is older than it was, so only a new one sets the clock.
+    if (key !== this.key || this.reported?.playback !== playback || this.reported.said !== said) this.time.report(currentTime, playback.state === "playing", duration);
+    this.reported = { playback, said };
     if (key !== this.key) {
       this.key = key; this.song = song; this.lyrics = undefined; this.rows = undefined; this.drawn = ""; this.browse = undefined;
       this.loading = false; this.failedAt = -Infinity; this.request++;
@@ -190,12 +223,6 @@ export class LyricsView {
   dispose() { this.stop(); this.shown = false; this.lines = []; }
 
   private stop() { if (this.timer !== undefined) { this.clock.clear(this.timer); this.timer = undefined; } }
-
-  private position() {
-    const { position, at, playing, duration } = this.anchor;
-    const now = playing ? position + (this.clock.now() - at) / 1000 : position;
-    return duration > 0 ? Math.min(now, duration) : now;
-  }
 
   private load() {
     const song = this.song;
@@ -225,8 +252,10 @@ export class LyricsView {
 
   private draw() {
     this.stop();
+    // A signal can destroy the renderer before this pane is disposed.
+    if (this.renderer.isDestroyed) return;
     const lyrics = this.lyrics;
-    this.panel.title = lyrics?.source === "LRCLIB" ? `Lyrics  ${lyrics.synced ? "" : "not synced  "}from LRCLIB` : lyrics && !lyrics.synced ? "Lyrics  not synced" : "Lyrics";
+    this.panel.title = lyrics?.source === "LRCLIB" ? ` ${joined("Lyrics", !lyrics.synced && "not synced", "from LRCLIB")} ` : lyrics && !lyrics.synced ? ` ${joined("Lyrics", "not synced")} ` : " Lyrics ";
     if (!this.song) return this.message("Lyrics appear here when a song plays.");
     if (lyrics === undefined) return this.message(this.loading ? "Looking for lyrics..." : "Lyrics are unavailable right now. Peel tries again in a minute.");
     if (lyrics === null) return this.message("No lyrics for this song.");
@@ -243,7 +272,12 @@ export class LyricsView {
     const third = (rows.first[focus] ?? 0) - Math.floor(height / 3);
     const top = lyrics.synced ? Math.min(third, Math.max(0, rows.text.length - height)) : Math.max(0, Math.min(third, rows.text.length - height));
     const key = `${width}x${height}:${top}:${current}:${this.browse ?? ""}`;
-    if (key !== this.drawn) {
+    const line = current >= 0 ? lines[current]! : undefined, sungTo = line?.words ? sungLength(line, time) : undefined;
+    const sing = (row: number) => sweep(rows.text[row]!, sungTo! - rows.at[row]!);
+    if (key === this.drawn) {
+      // The same rows as before: only the letters of the sung line change.
+      if (sungTo !== undefined) this.lines.forEach((text, index) => { if (this.rowLines[index] === current) text.content = sing(top + index); });
+    } else {
       this.drawn = key;
       const shown: (StyledText | string)[] = [], under: number[] = [];
       for (let row = top; row < top + height; row++) {
@@ -251,14 +285,20 @@ export class LyricsView {
         under.push(text ? rows.line[row]! : -1);
         if (!text) { shown.push(""); continue; }
         const line = rows.line[row]!;
+        if (line === current && sungTo !== undefined) { shown.push(sing(row)); continue; }
         shown.push(new StyledText([!lyrics.synced ? fg(line === this.browse ? colour.text : colour.muted)(text) : line === current ? bold(fg(colour.accent)(text))
           : fg(line === this.browse ? colour.text : line < sung ? colour.faint : colour.muted)(text)]));
       }
       this.paint(shown, height, under);
     }
-    if (!this.anchor.playing) return;
-    // One timer, for the moment the highlighted line changes.
-    const next = lyrics.synced ? nextChange(lines, time) : (sung + 1) / lines.length * this.anchor.duration;
-    if (Number.isFinite(next) && next > time) this.timer = this.clock.set(() => { this.timer = undefined; this.draw(); }, Math.max(20, (next - time) * 1000 + 15));
+    if (!this.time.playing) return;
+    // One timer, for the next letter while a word is sung, else for the next word or line.
+    const change = lyrics.synced ? nextChange(lines, time) : (sung + 1) / lines.length * this.time.duration;
+    const letter = line?.words ? nextSung(line, time) : Infinity;
+    if (letter <= time) this.timer = this.clock.set(() => { this.timer = undefined; this.draw(); }, sweepStep);
+    else {
+      const next = Math.min(change, letter);
+      if (Number.isFinite(next) && next > time) this.timer = this.clock.set(() => { this.timer = undefined; this.draw(); }, Math.max(20, (next - time) * 1000 + 5));
+    }
   }
 }

@@ -1,7 +1,11 @@
 // Lyrics for the playing song: Apple Music's time-synced lyrics, then LRCLIB's, cached per song.
 // Nothing here runs unless the lyrics pane is open.
 
-export interface LyricLine { start: number; end: number; text: string }
+// A word or a syllable with its own time. text holds the space after a word, so the words of a line
+// joined together are its text.
+export interface LyricWord { start: number; end: number; text: string }
+// words is there when the source times every word, as Apple does for most songs.
+export interface LyricLine { start: number; end: number; text: string; words?: LyricWord[] }
 
 export interface Lyrics {
   lines: LyricLine[];
@@ -45,6 +49,27 @@ function withoutBackground(body: string) {
   return out;
 }
 
+const clockIn = (attrs: string, name: "begin" | "end") => parseClock(attrs.match(new RegExp(`\\b${name}="([^"]+)"`))?.[1] ?? "");
+
+// The timed words of one line. Text between two spans, such as a space, belongs to the word before
+// it. Undefined when a word has no time or the words do not add up to the line.
+function wordsOf(body: string, text: string): LyricWord[] | undefined {
+  const words: LyricWord[] = [];
+  for (const match of body.matchAll(/<span\b([^>]*)>([^<]*)<\/span>|([^<]+)|<[^>]*>/g)) {
+    const start = match[1] === undefined ? NaN : clockIn(match[1], "begin"), end = match[1] === undefined ? NaN : clockIn(match[1], "end");
+    let content = decode(match[2] ?? match[3] ?? (match[0].startsWith("<br") ? " " : "")).replace(/\s+/g, " ");
+    const last = words.at(-1);
+    if (content.startsWith(" ") && (!last || last.text.endsWith(" "))) content = content.slice(1);
+    if (!content) continue;
+    if (Number.isFinite(start) && Number.isFinite(end)) words.push({ start, end: Math.max(start, end), text: content });
+    else if (last) last.text += content;
+    else return undefined;
+  }
+  const last = words.at(-1);
+  if (last) last.text = last.text.trimEnd();
+  return words.length && words.map(word => word.text).join("") === text ? words : undefined;
+}
+
 // Apple's TTML: one <p begin end> per line, words in <span>s when timed by syllable, and
 // background vocals in spans with ttm:role="x-bg", which are left out.
 export function parseTtml(ttml: string): Lyrics | undefined {
@@ -55,13 +80,12 @@ export function parseTtml(ttml: string): Lyrics | undefined {
     const body = withoutBackground(match[2] ?? "");
     const text = decode(body.replace(/<br\s*\/?>/g, " ").replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
     if (!text) continue;
-    const start = parseClock(attrs.match(/\bbegin="([^"]+)"/)?.[1] ?? "");
-    const end = parseClock(attrs.match(/\bend="([^"]+)"/)?.[1] ?? "");
-    lines.push({ start, end, text });
+    const words = wordsOf(body, text);
+    lines.push({ start: clockIn(attrs, "begin"), end: clockIn(attrs, "end"), text, ...words ? { words } : {} });
   }
   if (!lines.length) return undefined;
   const synced = timing !== "None" && lines.every(line => Number.isFinite(line.start));
-  return { lines: synced ? finish(lines) : lines.map(line => ({ ...line, start: NaN, end: NaN })), synced, source: "Apple Music" };
+  return { lines: synced ? finish(lines) : lines.map(({ text }) => ({ text, start: NaN, end: NaN })), synced, source: "Apple Music" };
 }
 
 // LRC: "[mm:ss.xx]text", possibly several timestamps per line, and an [offset:±ms] tag.
@@ -103,6 +127,70 @@ export function nextChange(lines: LyricLine[], time: number): number {
   if (index >= 0) return lines[index]!.end;
   for (const line of lines) if (line.start > time) return line.start;
   return Infinity;
+}
+
+// How many characters of a line are sung at time, counting a word's letters evenly over its length.
+// 3.5 means three letters and half of the fourth. A line without word times counts as a whole.
+export function sungLength(line: LyricLine, time: number): number {
+  if (!line.words) return time >= line.start ? line.text.length : 0;
+  let length = 0;
+  for (const word of line.words) {
+    if (time < word.start) return length;
+    const letters = word.text.trimEnd().length;
+    if (time < word.end) return length + letters * (time - word.start) / (word.end - word.start);
+    length += word.text.length;
+  }
+  return line.text.length;
+}
+
+// The next moment sungLength changes after time: time itself while a word is being sung, then the
+// next word's start. Infinity after the last word, or without word times.
+export function nextSung(line: LyricLine, time: number): number {
+  for (const word of line.words ?? []) {
+    if (time < word.start) return word.start;
+    if (time < word.end) return time;
+  }
+  return Infinity;
+}
+
+// Where the song is, from the player's reports about once a second. Lyrics that colour single
+// letters show errors of a tenth of a second, and a report can be late or in whole seconds. So the
+// song's own steady progress carries the clock, and each report only narrows it down.
+export class SongClock {
+  // The song started between these two moments, in the clock's seconds.
+  private from = 0;
+  private to = 0;
+  private at = 0;
+  playing = false;
+  duration = 0;
+  constructor(private now: () => number) {}
+
+  position() {
+    const time = this.playing ? this.now() / 1000 - (this.from + this.to) / 2 : this.at;
+    return Math.max(0, this.duration > 0 ? Math.min(time, this.duration) : time);
+  }
+
+  // Goes to a position known exactly, as after choosing a line.
+  set(position: number) { this.at = position; this.from = this.to = this.now() / 1000 - position; }
+
+  report(position: number, playing: boolean, duration: number) {
+    this.duration = duration;
+    const now = this.now() / 1000, whole = playing && position > 0 && Number.isInteger(position);
+    // A whole second can be any moment up to the next one.
+    const from = now - position - (whole ? 0.999 : 0), to = now - position;
+    if (!playing || !this.playing) { this.playing = playing; this.at = position; this.from = whole ? from : to; this.to = to; return; }
+    if (whole) {
+      const left = Math.max(from, this.from), right = Math.min(to, this.to);
+      if (left <= right) { this.from = left; this.to = right; return; }
+      // Just outside: the report came a little late. Further away, the song has moved.
+      if (left - right < 0.25) { const middle = (left + right) / 2; this.from = this.to = middle; return; }
+      this.from = from; this.to = to; return;
+    }
+    const estimate = (this.from + this.to) / 2, difference = to - estimate;
+    // Reports come late by a few hundredths. Following each one a little keeps the letters smooth.
+    const next = Math.abs(difference) < 0.3 ? estimate + difference * 0.3 : to;
+    this.from = this.to = next;
+  }
 }
 
 const confirmedAbsence = 6 * 60 * 60 * 1000;

@@ -6,43 +6,22 @@ import type { Preferences } from "./config";
 // new version restarts the hi-res host, which stops the music the same way.
 export interface UpdateState { version?: string; channel?: string; installed: boolean; message: string; ready?: string; older?: boolean; newEngine?: boolean; newHires?: boolean; checking?: boolean }
 import { defaults } from "./config";
+import { filterItems, suggestFilters, type Suggestion } from "./filter";
 import type { DeviceView, Pairing } from "./devices";
 import type { MemoryUse } from "./memory";
-import { stopped, type ArtistShelf, type Home, type Library, type Media, type Page, type Playback, type Player } from "./types";
+import { stopped, type ArtistShelf, type CreditGroup, type Home, type Library, type Media, type Page, type Playback, type Player } from "./types";
 
 export interface Navigation { id: string; name: string; media?: Media; hidden?: boolean }
 export interface HomeStore { read(): Promise<Home | undefined>; write(home: Home): Promise<void> }
 // Sections: songs above shelves of covers, on artist pages and in search results.
 type Display = "home" | "grid" | "list" | "sections";
-export type Sort = "playlist" | "title" | "artist" | "album" | "year" | "length" | "shuffled";
-export const sorts: Record<Sort, string> = { playlist: "Playlist order", title: "Title", artist: "Artist", album: "Album", year: "Year", length: "Length", shuffled: "Shuffled" };
-// What a song list shows: matching words and years, an order and its direction, and optionally favourites only.
+export type Sort = "playlist" | "title" | "artist" | "album" | "year" | "added" | "length" | "shuffled";
+export const sorts: Record<Sort, string> = { playlist: "Original order", title: "Title", artist: "Artist", album: "Album", year: "Year", added: "Date added", length: "Length", shuffled: "Shuffled" };
+// What a list shows: matching words and years, an order and its direction, and optionally favourites only.
 export interface Filter { text: string; sort: Sort; descending: boolean; loved: boolean }
 const unfiltered: Filter = { text: "", sort: "playlist", descending: false, loved: false };
 
-// Filter text holds words and release years: "2015-2020", ">2018", "<2000", "2018+", "90s", or "1990s".
-// A bare year such as "2016" matches that release year or the number in a title.
-export function parseFilter(text: string) {
-  const words: string[] = [], years: [number, number][] = [], either: number[] = [];
-  for (const token of text.replace(/(\d{4})\s*(?:-|–|\.\.)\s*(\d{4})/g, "$1-$2").split(/\s+/).filter(Boolean)) {
-    let match: RegExpMatchArray | null;
-    if ((match = token.match(/^(\d{4})-(\d{4})$/))) years.push([Math.min(+match[1]!, +match[2]!), Math.max(+match[1]!, +match[2]!)]);
-    else if ((match = token.match(/^>(=?)(\d{4})$/))) years.push([+match[2]! + (match[1] ? 0 : 1), 9999]);
-    else if ((match = token.match(/^<(=?)(\d{4})$/))) years.push([0, +match[2]! - (match[1] ? 0 : 1)]);
-    else if ((match = token.match(/^(\d{4})\+$/))) years.push([+match[1]!, 9999]);
-    else if ((match = token.match(/^(\d{2}|\d{4})s$/))) {
-      const start = match[1]!.length === 4 ? +match[1]! : (+match[1]! < 30 ? 2000 : 1900) + +match[1]!;
-      years.push([start, start + 9]);
-    }
-    else if (/^\d{4}$/.test(token)) either.push(+token);
-    else words.push(fold(token));
-  }
-  return { words, years, either };
-}
 interface Snapshot { view: string; title: string; items: Media[]; more: boolean; loading: boolean; detail?: Media; shelves: ArtistShelf[]; loader?: (offset: number) => Promise<Page>; collection?: { id: string; type: string }; filter: Filter }
-
-// Case and accents do not matter: "beyonce" finds "Beyoncé".
-const fold = (text: string) => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
 
 // New releases need one request per hundred library artists, so reuse them for a while.
 const releasesFresh = 6 * 60 * 60 * 1000;
@@ -62,6 +41,12 @@ const memoryStore: HomeStore = { read: async () => undefined, write: async () =>
 // Toggles that repeat after this many presses, so presses still waiting can be counted.
 const cycles: Record<string, number> = { "/playback/toggle": 2, "/playback/shuffle/toggle": 2, "/playback/repeat/toggle": 3 };
 
+// Puts a list in a random order, in place.
+function mix<T>(list: T[]) {
+  for (let index = list.length - 1; index > 0; index--) { const other = Math.floor(Math.random() * (index + 1)); [list[index], list[other]] = [list[other]!, list[index]!]; }
+  return list;
+}
+
 // Favourite Songs and the playlists, which the sidebar lists under their own heading.
 export const playlistEntry = (id: string) => id === "favourites" || id.startsWith("playlist:");
 
@@ -72,7 +57,12 @@ export class Model extends EventEmitter {
   starting = false;
   // Counts changes to songs' favourite marks, which change the songs in place.
   lovedRevision = 0;
-  status = "Loading your library...";
+  // The latest message for the listener. statusCount grows with each one, so an interface can show
+  // the same message twice in a row.
+  private message = "Loading your library...";
+  statusCount = 0;
+  get status() { return this.message; }
+  set status(text: string) { this.message = text; this.statusCount++; }
   // "Test build #118 be400a9" while this Peel is a test build (peel --try).
   testBuild?: string;
   playlists: Media[] = [];
@@ -125,8 +115,10 @@ export class Model extends EventEmitter {
   constructor(readonly library: Library, readonly player: Player, public preferences: Preferences = structuredClone(defaults), private save: (value: Preferences) => Promise<void> = async () => {}, private store: HomeStore = memoryStore) { super(); }
   changed() { this.emit("change"); }
 
+  // Views of covers that the interface shows as a table instead: "albums", "artists".
+  asList = new Set<string>();
   get display(): Display {
-    return this.view === "home" ? "home" : this.view === "albums" || this.view === "artists" ? "grid" : this.view.startsWith("artist:") || this.view === "search" ? "sections" : "list";
+    return this.view === "home" ? "home" : (this.view === "albums" || this.view === "artists") && !this.asList.has(this.view) ? "grid" : this.view.startsWith("artist:") || this.view === "search" ? "sections" : "list";
   }
 
   // Home stays first. The sidebar's editing keys arrange the entries after it.
@@ -364,7 +356,7 @@ export class Model extends EventEmitter {
   get playing(): Media | undefined {
     const song = this.playback.nowPlaying;
     if (!song?.artistName) return undefined;
-    return { id: song.playParams?.catalogId ?? song.playParams?.id ?? "", type: "songs", name: song.name ?? "", artist: song.artistName, album: song.albumName ?? "", duration: 0 };
+    return { id: song.playParams?.catalogId ?? song.playParams?.id ?? "", type: "songs", name: song.name ?? "", artist: song.artistName, album: song.albumName ?? "", duration: 0, ...this.favourite === undefined ? {} : { loved: this.favourite } };
   }
 
   back(): Media | undefined {
@@ -385,7 +377,29 @@ export class Model extends EventEmitter {
     return closed;
   }
 
+  // Live results for a search that is still being typed: the listener's own playlists at once, and
+  // Apple's suggestions shortly after the last letter. An answer for an older text is dropped.
+  suggestions: { term: string; terms: string[]; items: Media[]; loading: boolean } = { term: "", terms: [], items: [], loading: false };
+  private suggestTimer?: ReturnType<typeof setTimeout>;
+  suggest(term: string, delay = 180) {
+    term = term.trim();
+    // A space after the word changes nothing, so its lookup goes on.
+    if (term === this.suggestions.term) return;
+    clearTimeout(this.suggestTimer);
+    const playlists = term ? filterItems(this.playlists, `"${term.replaceAll('"', "")}"`).slice(0, 3) : [];
+    if (!term || !this.library.suggest) { this.suggestions = { term, terms: [], items: playlists, loading: false }; this.changed(); return; }
+    // The last answers stay until the new ones arrive, so the list does not blink.
+    const before = this.suggestions.items.filter(item => item.type !== "library-playlists");
+    this.suggestions = { term, terms: this.suggestions.terms, items: [...playlists, ...before], loading: true };
+    this.changed();
+    this.suggestTimer = setTimeout(() => void this.library.suggest!(term).then(found => {
+      if (this.suggestions.term !== term) return;
+      this.suggestions = { term, terms: found.terms, items: [...playlists, ...found.items], loading: false }; this.changed();
+    }, () => { if (this.suggestions.term === term) { this.suggestions = { term, terms: [], items: playlists, loading: false }; this.changed(); } }), delay);
+  }
+
   async search(term: string) {
+    clearTimeout(this.suggestTimer);
     if (!term.trim()) return;
     this.filter = unfiltered;
     this.collection = undefined;
@@ -475,16 +489,10 @@ export class Model extends EventEmitter {
   // The songs as shown: the loaded songs, filtered and sorted.
   get shown(): Media[] {
     const { text, sort, descending, loved } = this.filter;
-    if (!text.trim() && sort === "playlist" && !descending && !loved) return this.items;
+    if (!this.filtering) return this.items;
     const cached = this.filtered;
     if (cached && cached.items === this.items && cached.filter === this.filter && cached.loved === this.lovedRevision) return cached.shown;
-    const { words, years, either } = parseFilter(text);
-    let shown = this.items.filter(item => {
-      if (loved && !item.loved) return false;
-      const haystack = fold(`${item.name} ${item.artist} ${item.album}`), year = Number(item.releaseDate?.slice(0, 4)) || 0;
-      return words.every(word => haystack.includes(word)) && years.every(([from, to]) => year >= from && year <= to)
-        && either.every(value => year === value || haystack.includes(String(value)));
-    });
+    let shown = filterItems(loved ? this.items.filter(item => item.loved) : this.items, text);
     const by = (key: (item: Media) => string | number) => (a: Media, b: Media) => {
       const x = key(a), y = key(b);
       return typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), undefined, { sensitivity: "base", numeric: true });
@@ -493,14 +501,32 @@ export class Model extends EventEmitter {
     else if (sort === "artist") shown = shown.toSorted((a, b) => by(item => item.artist)(a, b) || by(item => item.album)(a, b));
     else if (sort === "album") shown = shown.toSorted((a, b) => by(item => item.album)(a, b) || by(item => item.artist)(a, b));
     else if (sort === "length") shown = shown.toSorted(by(item => item.duration));
+    else if (sort === "added") shown = shown.toSorted(by(item => item.added ?? ""));
     else if (sort === "year") shown = shown.toSorted((a, b) => by(item => item.releaseDate ?? "")(a, b) || by(item => item.album)(a, b));
     else if (sort === "shuffled") {
-      shown = [...shown];
-      for (let index = shown.length - 1; index > 0; index--) { const other = Math.floor(Math.random() * (index + 1)); [shown[index], shown[other]] = [shown[other]!, shown[index]!]; }
+      shown = mix([...shown]);
     }
-    if (descending && sort !== "shuffled") shown = sort === "playlist" ? shown.toReversed() : shown.reverse();
+    if (descending && sort !== "shuffled") shown = shown.toReversed();
     this.filtered = { items: this.items, filter: this.filter, loved: this.lovedRevision, shown };
     return shown;
+  }
+
+  // Shelves of covers follow the filter too, on Home, on artist pages and in search results.
+  matching(items: Media[]) { return filterItems(items, this.filter.text); }
+
+  // Every list can be filtered. The orders depend on what the list holds.
+  get filterable() { return this.view !== "settings"; }
+  get filtering() { return this.filter.text.trim() !== "" || this.filter.sort !== "playlist" || this.filter.descending || this.filter.loved; }
+  get sortable(): Sort[] {
+    if (this.view === "home" || this.view === "queue" || this.view === "search") return [];
+    if (this.view === "artists") return ["playlist", "title", "shuffled"];
+    if (this.view === "albums") return ["playlist", "title", "artist", "year", "added", "shuffled"];
+    return ["playlist", "title", "artist", "album", "year", "length", "shuffled"];
+  }
+  // What the end of the filter's text can become, from the songs and albums in this view.
+  filterSuggestions(limit?: number): Suggestion[] {
+    const shelves = this.view === "home" ? [this.home.recent, this.home.releases] : this.display === "sections" ? this.shelves.map(shelf => shelf.items) : [];
+    return suggestFilters([...this.items, ...shelves.flat()], this.filter.text, limit);
   }
 
   // A song's place in the playlist, which its row shows when the list is filtered.
@@ -515,7 +541,7 @@ export class Model extends EventEmitter {
     this.changed();
     const view = this.view;
     // A load that is already running finishes first, then the rest of the list loads.
-    while (view === this.view && (this.loading || this.more) && (this.filter.text.trim() || this.filter.sort !== "playlist" || this.filter.descending || this.filter.loved)) {
+    while (view === this.view && (this.loading || this.more) && this.filtering) {
       await (this.loading ? this.loads : this.load(true, Infinity));
     }
   }
@@ -562,6 +588,109 @@ export class Model extends EventEmitter {
     await activation.promise;
   }
 
+  // Plays an album or playlist from its start, or its songs in a random order.
+  async playCollection(item: Media, shuffled = false) {
+    const songs = await this.songsIn(item);
+    if (!songs?.length) return;
+    if (shuffled) mix(songs);
+    await this.execute(() => this.player.playCollectionTrack({ id: item.id, type: item.type }, songs, 0));
+  }
+
+  // The songs of an album or playlist, up to the usual list limit, or the song itself.
+  private async songsIn(item: Media): Promise<Media[] | undefined> {
+    if (!/albums|playlists/.test(item.type)) return [item];
+    // The open page has its songs already.
+    if (this.detail?.id === item.id && !this.more && !this.loading) return [...this.items];
+    try {
+      const load = this.songsOf(item), songs: Media[] = [];
+      for (let page: Page | undefined; !page || page.more && songs.length < backgroundLimit;) {
+        page = await load(songs.length);
+        if (!page.items.length) break;
+        songs.push(...page.items);
+      }
+      if (!songs.length) { this.status = `${item.name} has no songs.`; this.changed(); }
+      return songs;
+    } catch (error) { this.fail(error); }
+  }
+
+  // Changes to the listener's library, each with a message once Apple has taken it.
+  private async change(work: () => Promise<string>) {
+    try { this.status = await work(); this.changed(); return true; }
+    catch (error) { this.fail(error); return false; }
+  }
+
+  // Marks any song, playing or not. The playing song also tells the player.
+  async rate(song: Media, value: 1 | 0 | -1) {
+    const key = song.catalogId ?? song.id;
+    if (value >= 0 && this.songKey() && (this.songKey() === key || this.playback.nowPlaying?.playParams?.id === song.id) && this.favourite === !value) return this.toggleFavourite();
+    await this.change(async () => {
+      await this.library.rate!(song, value);
+      this.favouriteEdits++; this.lovedRevision++;
+      for (const items of [this.items, ...[...this.lists.values()].map(entry => entry.items)]) for (const item of items) if (item.id === song.id || !!item.catalogId && item.catalogId === song.catalogId) item.loved = value === 1;
+      if (this.songKey() === key) this.favouriteLookup = undefined;
+      return value === 1 ? `Added to Favourite Songs: ${song.name}` : value ? `Apple Music will suggest less like ${song.name}` : `Removed from Favourite Songs: ${song.name}`;
+    });
+  }
+
+  addToLibrary(item: Media) {
+    return this.change(async () => {
+      await this.library.addToLibrary!(item);
+      // The library's own lists are read again on the next visit.
+      for (const view of ["songs", "albums", "artists"]) this.lists.delete(view);
+      return `Added to your library: ${item.name}`;
+    });
+  }
+
+  // The playlists songs can be added to.
+  get editablePlaylists() { return this.playlists.filter(playlist => playlist.editable !== false && !playlist.favourite); }
+
+  async addToPlaylist(playlist: Media, item: Media) {
+    const songs = await this.songsIn(item);
+    if (songs?.length) await this.change(async () => {
+      await this.library.addToPlaylist!(playlist.id, songs);
+      this.lists.delete(`playlist:${playlist.id}`);
+      if (this.view === `playlist:${playlist.id}`) void this.load(false);
+      return `Added to ${playlist.name}: ${item.name}`;
+    });
+  }
+
+  async createPlaylist(name: string, item?: Media) {
+    name = name.trim();
+    if (!name) return;
+    const songs = item ? await this.songsIn(item) : [];
+    if (songs) await this.change(async () => {
+      const made = await this.library.createPlaylist!(name, songs);
+      if (made) this.playlists = [...this.playlists, made];
+      return item ? `Created ${name} with ${item.name}` : `Created ${name}`;
+    });
+  }
+
+  async openAlbumOf(song: Media) {
+    const generation = this.generation;
+    try {
+      const album = await this.library.albumOf?.(song);
+      if (generation !== this.generation) return;
+      if (album) await this.openCollection(album);
+      else { this.status = `Apple Music has no album page for ${song.name}.`; this.changed(); }
+    } catch (error) { this.fail(error); }
+  }
+
+  async linkTo(item: Media) {
+    try {
+      const link = await this.library.link?.(item);
+      if (!link) { this.status = `${item.name} is only in your library, so it has no link.`; this.changed(); }
+      return link;
+    } catch (error) { this.fail(error); }
+  }
+
+  async creditsOf(song: Media): Promise<CreditGroup[] | undefined> {
+    try {
+      const credits = await this.library.credits?.(song);
+      if (!credits?.length) { this.status = `Apple Music has no credits for ${song.name}.`; this.changed(); return undefined; }
+      return credits;
+    } catch (error) { this.fail(error); }
+  }
+
   // Reads the open queue again without clearing it first. Edits still on their way to the
   // player would be undone on screen, so the last edit reads it.
   private async requeue() {
@@ -580,20 +709,8 @@ export class Model extends EventEmitter {
   // already added, before the rest of the playing collection.
   async enqueue(item: Media, next: boolean) {
     if (item.type.includes("artists")) { this.status = "Artists cannot be queued. Open the artist and queue a song or album."; this.changed(); return; }
-    let songs = [item];
-    // An album or playlist is queued as its songs, up to the usual list limit.
-    if (/albums|playlists/.test(item.type)) {
-      try {
-        const load = this.songsOf(item);
-        songs = [];
-        for (let page: Page | undefined; !page || page.more && songs.length < backgroundLimit;) {
-          page = await load(songs.length);
-          if (!page.items.length) break;
-          songs.push(...page.items);
-        }
-      } catch (error) { this.fail(error); return; }
-      if (!songs.length) { this.status = `${item.name} has no songs to queue.`; this.changed(); return; }
-    }
+    const songs = await this.songsIn(item);
+    if (!songs?.length) return;
     if (!await this.execute(() => this.player.enqueue(songs, next))) return;
     // An open queue reads its songs again.
     if (this.view === "queue") await this.requeue();
