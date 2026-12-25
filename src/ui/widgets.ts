@@ -16,6 +16,15 @@ export interface Row {
   media?: Media;
   activate: () => void;
 }
+// The pixels of one cell, or undefined while the terminal never told. After the window changes, the
+// size of the window is unknown until the terminal answers again. The cells keep theirs, so the
+// last one counts until then, and nothing drawn in pixels changes its look for a moment.
+const cells = new WeakMap<RenderContext, { width: number; height: number }>();
+export function cellPixels(terminal: RenderContext) {
+  const { resolution, terminalWidth: columns, terminalHeight: rows } = terminal;
+  if (resolution && columns && rows) cells.set(terminal, { width: resolution.width / columns, height: resolution.height / rows });
+  return cells.get(terminal);
+}
 // Takes a list's old rows out before it draws new ones. The terminal shows the old rows until the
 // next frame, and a click goes to what it shows, so they still answer until then. Without this, a
 // click that comes just after a list changed would do nothing.

@@ -1,5 +1,6 @@
 import { BoxRenderable, ImageRenderable, NativeImage, StyledText, TextRenderable, bg, fg, resolveImageRenderProtocol, type CliRenderer } from "@opentui/core";
 import { colour, icon, paper, type IconName } from "./theme";
+import { cellPixels } from "./widgets";
 
 // The playback buttons. Large ones are three rows tall, and medium ones are drawn two rows tall in
 // the middle of the same three rows, which all answer a click. Terminals that show images get them drawn
@@ -112,9 +113,9 @@ export class Control extends BoxRenderable {
   paint() {
     if (this.isDestroyed) return;
     const tint = this.main ? colour.accent : this.hovered ? colour.text : this.toggle && this.lit ? colour.accent : colour.muted;
-    const terminal = this.terminal, resolution = terminal.resolution, cells = Control.cells(this.name, this.shown), scale = this.shown === "medium" ? scales.medium : scales.large;
-    const drawn = this.large && !!resolution && resolveImageRenderProtocol("auto", terminal.capabilities, true) === "kitty";
-    const w = drawn ? Math.max(1, Math.round(cells * resolution!.width / terminal.terminalWidth)) : 0, h = drawn ? Math.max(1, Math.round(3 * resolution!.height / terminal.terminalHeight)) : 0;
+    const terminal = this.terminal, cell = cellPixels(terminal), cells = Control.cells(this.name, this.shown), scale = this.shown === "medium" ? scales.medium : scales.large;
+    const drawn = this.large && !!cell && resolveImageRenderProtocol("auto", terminal.capabilities, true) === "kitty";
+    const w = drawn ? Math.max(1, Math.round(cells * cell!.width)) : 0, h = drawn ? Math.max(1, Math.round(3 * cell!.height)) : 0;
     const key = [this.shape, this.lit, tint, this.shown, w, h, this.main && this.hovered].join();
     if (key === this.painted) return;
     this.painted = key;

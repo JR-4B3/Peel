@@ -4,7 +4,7 @@ import { duration } from "../types";
 import { Control, type Size } from "./controls";
 import type { ControlName, Look } from "./look";
 import { colour, icon, joined } from "./theme";
-import { Button, Cover, fit, tag } from "./widgets";
+import { Button, cellPixels, Cover, fit, tag } from "./widgets";
 
 // What the player's buttons open elsewhere in the interface.
 export interface PlayerActions {
@@ -97,7 +97,7 @@ export class PlayerPanel {
     this.columns = columns;
     const wants = this.look.buttons, tall: Size = wants === "large" ? "large" : "medium";
     const room = columns - 4, own = this.fitting(1000, tall, tall === "large" ? 2 : 1).cells, always = wants === "large" || wants === "medium";
-    const shape = this.cellShape(columns, height);
+    const shape = this.cellShape();
     const side = (rows: number) => this.look.cover ? Math.max(2, Math.round(rows * shape)) + 2 : 0;
     this.arrangement = wants === "small" ? "small"
       : columns >= 84 && room - side(5) - own >= 36 && height >= (always ? 18 : 28) ? "wide"
@@ -114,9 +114,9 @@ export class PlayerPanel {
 
   // A cell is about twice as tall as wide. The terminal's pixel size, when it reports one, says
   // exactly how much, so the cover is as close to square as whole cells allow.
-  private cellShape(columns: number, rows: number) {
-    const resolution = this.ctx.resolution;
-    return resolution && columns && rows ? (resolution.height / rows) / (resolution.width / columns) : 2;
+  private cellShape() {
+    const cell = cellPixels(this.ctx);
+    return cell ? cell.height / cell.width : 2;
   }
 
   // What the player streams: Apple's lossless ALAC through the hi-res player, at the song's own

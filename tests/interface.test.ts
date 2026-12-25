@@ -1,6 +1,7 @@
 // The look from interface.json, the floating windows, live search, and the line between the
 // terminal interface and the core.
 import { afterEach, expect, test } from "bun:test";
+import { ImageRenderable } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
 import { existsSync } from "node:fs";
 import { lstat, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
@@ -377,4 +378,16 @@ test("a click that comes after a list changed and before the next frame still co
   const { x: left, y: top } = app.find("grid:tile:albums:0"), id = app.model.items[0]!.id;
   app.shell.ui.grid.draw(); await app.mockMouse.click(left + 3, top + 2);
   await waitFor(() => app.model.detail?.id === id);
+});
+
+test("the drawn playback buttons stay while the window changes its size", async () => {
+  const app = await open(), names = ["previous", "play-pause", "next"];
+  const drawn = () => names.map(name => app.find(name).getChildren().some((child: any) => child instanceof ImageRenderable));
+  let known = true;
+  Object.defineProperty(app.renderer, "capabilities", { get: () => ({ kitty_graphics: true }) });
+  Object.defineProperty(app.renderer, "resolution", { get: () => known ? { width: app.renderer.terminalWidth * 10, height: app.renderer.terminalHeight * 20 } : null });
+  app.renderer.emit("capabilities", {}); expect(drawn()).toEqual([true, true, true]);
+  // OpenTUI does not know the window's pixels from a resize until the terminal answers.
+  known = false;
+  app.resize(185, 46); await app.flush(); expect(drawn()).toEqual([true, true, true]);
 });
