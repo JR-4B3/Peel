@@ -88,7 +88,18 @@ export class AppleMusic implements Library {
     if (options.storefront) this.storefront = Promise.resolve(options.storefront);
   }
 
+  // A request that only reads, or that sets a value, is sent once more after a short failure, such
+  // as a dropped connection or Apple's 502. Adding something could then happen twice, so it is not.
   private async fetch(path: string, developer: string, init: RequestInit = {}, base = this.base) {
+    const began = Date.now(), repeatable = init.method !== "POST";
+    const again = () => repeatable && Date.now() - began < 5000;
+    const response = await this.fetchOnce(path, developer, init, base).catch(error => { if (!again()) throw error; });
+    if (response && !(response.status >= 502 && response.status <= 504 && again())) return response;
+    await response?.body?.cancel();
+    await Bun.sleep(300);
+    return this.fetchOnce(path, developer, init, base);
+  }
+  private async fetchOnce(path: string, developer: string, init: RequestInit, base: string) {
     try {
       return await fetch(`${base.replace(/\/$/, "")}/${path}`, {
         ...init,

@@ -32,6 +32,9 @@ const android = {
   seekDelay: 0,
   // The next play starts buffering, then Apple pauses by itself.
   undoPlay: false, ignoreLists: 0,
+  // The next additions Apple Music drops because its request for the songs failed, and the next
+  // ones it takes only after lateBy milliseconds, because that request was slow.
+  ignoreAdds: 0, lateAdds: 0, lateBy: 0,
   // Like Apple Music, the controller ignores a list or addition of more songs than limit, and its
   // queue answer lists only the playing entry and the next view - 1. The host's window is the
   // same size in these tests.
@@ -84,7 +87,7 @@ const silence = (times: number) => {
 };
 function reset() {
   // Queue IDs keep counting, as Apple's do: a new queue never reuses an old entry's ID.
-  Object.assign(android, { selected: 0, position: 0, state: 2, volume: 1, queue: [], partialAdd: false, splitAt: undefined, commands: [], stall: 0, restarts: 0, seekDelay: 0, undoPlay: false, ignoreLists: 0, noSessionUntil: 0,
+  Object.assign(android, { selected: 0, position: 0, state: 2, volume: 1, queue: [], partialAdd: false, splitAt: undefined, commands: [], stall: 0, restarts: 0, seekDelay: 0, undoPlay: false, ignoreLists: 0, ignoreAdds: 0, lateAdds: 0, lateBy: 0, noSessionUntil: 0,
     repeat: 0, shuffle: false, unshuffled: undefined, error: undefined, songRate: undefined, rateItem: undefined });
   silence(0); streamRate(96000); muteStream(false); noStream(false); oldStream();
   android.ignore.clear(); android.fail.clear(); android.dropAfter.clear(); android.drops.clear(); android.gone.clear();
@@ -118,11 +121,14 @@ function apply(name: string, args: string[]): unknown {
     case "add": {
       let ids = args[1]!.split(",");
       if (ids.length > android.limit) return undefined;
+      if (android.ignoreAdds > 0) { android.ignoreAdds--; return undefined; }
+      if (android.lateAdds > 0) { android.lateAdds--; setTimeout(() => apply(name, args), android.lateBy); return undefined; }
       if (android.partialAdd) ids = ids.slice(0, 1);
       android.queue.splice(args[0] === "end" ? android.queue.length : android.selected + 1, 0, ...batchOf(ids));
       break;
     }
     case "remove": {
+      if (android.lateBy && args[1] !== "now") { setTimeout(() => apply(name, [args[0]!, "now"]), 300); break; }
       const at = android.queue.findIndex(item => item.queueId === Number(args[0]));
       if (at >= 0) { android.queue.splice(at, 1); if (at < android.selected) android.selected--; }
       break;
@@ -253,7 +259,7 @@ beforeAll(async () => {
   hostErrors = openSync(join(temporary, "host.log"), "a");
   host = Bun.spawn([process.execPath, new URL("../src/hires.ts", import.meta.url).pathname, "--hires-host"], {
     env: { ...process.env, PEEL_HIRES_HOME: home, PEEL_HIRES_PORT: String(port), PEEL_HIRES_COMMAND: command,
-      PEEL_CONFIG_DIR: join(temporary, "config"), PEEL_CACHE_DIR: cache, APPLE_MUSIC_USER_TOKEN: "offline", PEEL_HIRES_STALL_MS: "300", PEEL_HIRES_SILENCE_MS: "300", PEEL_HIRES_WINDOW: "20", PEEL_HIRES_AGAIN_MS: "600",
+      PEEL_CONFIG_DIR: join(temporary, "config"), PEEL_CACHE_DIR: cache, APPLE_MUSIC_USER_TOKEN: "offline", PEEL_HIRES_STALL_MS: "300", PEEL_HIRES_SILENCE_MS: "300", PEEL_HIRES_WINDOW: "20", PEEL_HIRES_AGAIN_MS: "600", PEEL_HIRES_VIEW: "8",
       PEEL_HIRES_SILENCE_AGAIN_MS: "4000", PEEL_HIRES_NOTE_MS: "3000", XDG_STATE_HOME: join(temporary, "state"),
       APPLE_MUSIC_API_BASE: api.url.toString(), PEEL_OWNER: String(process.pid), PATH: join(temporary, "bin") },
     stdout: "ignore", stderr: hostErrors,
@@ -316,6 +322,76 @@ test.skipIf(!supported)("an addition the controller ignores or applies only in p
   expect(complete.status).toBe(200);
   expect(android.queue.map(item => item.id)).toContain("107");
 }, 20000);
+
+const fresh = async (...list: string[]) => { await call("importPlayback", { items: list.map(id => song(id)), playing: true }); android.commands = []; };
+const names = () => android.queue.map(item => item.id);
+const until = async (done: () => boolean) => { for (const end = Date.now() + 5000; !done() && Date.now() < end;) { await send("/state"); await Bun.sleep(40); } };
+
+test.skipIf(!supported)("an addition Apple Music drops is sent again, once or twice, and appears once", async () => {
+  for (const lost of [1, 2]) for (const next of [true, false]) {
+    await fresh("101", "102", "103");
+    android.ignoreAdds = lost;
+    expect((await call("enqueue", [song("104")], next)).status).toBe(200);
+    expect(names()).toEqual(["101", "104", "102", "103"]);
+    expect(android.commands.filter(command => command.startsWith("add "))).toHaveLength(lost + 1);
+  }
+}, 20000);
+
+test.skipIf(!supported)("an addition that arrives late, after it was sent again, does not stay twice", async () => {
+  await fresh("101", "102", "103");
+  Object.assign(android, { lateAdds: 1, lateBy: 1200 });
+  expect((await call("enqueue", [song("104"), song("105")], true)).status).toBe(200);
+  expect(names()).toEqual(["101", "104", "105", "102", "103"]);
+  await until(() => android.queue.length === 7); await until(() => android.queue.length === 5);
+  expect(names()).toEqual(["101", "104", "105", "102", "103"]);
+  expect(ids((await call("queue")).body.items)).toEqual(["101", "104", "105", "102", "103"]);
+  // The same song added on purpose afterwards stays.
+  expect((await call("enqueue", [song("104")], true)).status).toBe(200);
+  await until(() => false);
+  expect(names()).toEqual(["101", "104", "104", "105", "102", "103"]);
+}, 30000);
+
+test.skipIf(!supported)("songs that arrive after Peel gave up leave again", async () => {
+  await fresh("101", "102");
+  Object.assign(android, { lateAdds: 3, lateBy: 2400 });
+  const failed = await call("enqueue", [song("104")], true);
+  expect(failed.status).toBe(500); expect(failed.body.error).toContain("after three tries");
+  await until(() => android.queue.length === 5); await until(() => android.queue.length === 2);
+  expect(names()).toEqual(["101", "102"]);
+}, 30000);
+
+test.skipIf(!supported)("more songs than Apple Music lists or takes at once are all added, in order", async () => {
+  const many = Array.from({ length: 45 }, (_, at) => String(600 + at)), list = many.map(id => song(id));
+  for (const next of [true, false]) {
+    await fresh("101", "102", "103");
+    expect((await call("enqueue", [song("104"), song("105")], false)).status).toBe(200);
+    expect((await call("enqueue", list, next)).status).toBe(200);
+    const wanted = next ? ["101", ...many, "104", "105", "102", "103"] : ["101", "104", "105", ...many, "102", "103"];
+    expect(names()).toEqual(wanted);
+    // Peel shows the same order, also for the songs Apple does not list.
+    expect(ids((await call("queue")).body.items)).toEqual(wanted);
+    const added = (await call("added", 0, 100)).body.items;
+    expect(added).toHaveLength(47); expect(added.at(-1).queueIndex).toBe(47);
+    // A song chosen now keeps them queued after it.
+    expect((await call("play", [song("201"), song("202")], 0)).status).toBe(200);
+    expect(names()).toEqual(["201", ...wanted.slice(1, -2), "202"]);
+  }
+}, 40000);
+
+test.skipIf(!supported)("a part of a long list that arrives with an added song does not make it fail", async () => {
+  await fresh("999");
+  Object.assign(android, { lateAdds: 1, lateBy: 5300 });
+  expect((await call("play", longList.map(id => song(id)), 0)).status).toBe(200);
+  // With few songs left, Apple Music gets the next part, which arrives while the song is on its way.
+  expect((await call("jump", 10)).status).toBe(200);
+  await until(() => android.commands.some(command => command.startsWith("add end ")));
+  Object.assign(android, { lateAdds: 1, lateBy: 500 });
+  expect((await call("enqueue", [song("104")], true)).status).toBe(200);
+  await until(() => android.queue.length > 13);
+  expect(android.queue.length).toBeGreaterThan(13);
+  expect(names().filter(id => id === "104")).toHaveLength(1);
+  expect(names()[android.selected + 1]).toBe("104");
+}, 30000);
 
 const longList = Array.from({ length: 60 }, (_, at) => String(1000 + at));
 
