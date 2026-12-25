@@ -38,6 +38,9 @@ const favouriteSettle = 5 * 60 * 1000;
 // Apple returns a hundred items per request. Lists load backgroundLimit items without scrolling.
 const pageSize = 100;
 export const backgroundLimit = 500;
+// Apple's Favourite Songs can take a while to follow a change made here. Until it does, or for this
+// long, Peel puts the change into the list itself.
+const favouriteFollows = 5 * 60 * 1000;
 const keptLists = 40;
 const prefetchedLists = 12;
 const memoryStore: HomeStore = { read: async () => undefined, write: async () => {} };
@@ -427,6 +430,7 @@ export class Model extends EventEmitter {
   private show(previous: Snapshot) {
     this.generation++; this.loading = false;
     ({ view: this.view, title: this.title, items: this.items, more: this.more, detail: this.detail, shelves: this.shelves, loader: this.loader, collection: this.collection, filter: this.filter } = previous);
+    this.items = this.withFavourites(this.items);
     this.changed();
     // Opening the page stopped this list's loading. A list that was empty or was being refreshed
     // from the cache loads again, with its kept songs on screen meanwhile. A list already longer
@@ -494,27 +498,32 @@ export class Model extends EventEmitter {
     if (!this.loader || append && this.loading) return this.loads ?? Promise.resolve();
     const generation = ++this.generation, loader = this.loader, key = this.listKey();
     const cached = append || !key ? undefined : this.lists.get(key);
-    if (!append) { this.items = cached?.items ?? []; this.more = cached?.more ?? false; }
+    if (!append) { this.items = this.withFavourites(cached?.items ?? []); this.more = cached?.more ?? false; }
     const target = Math.max(until, cached?.items.length ?? 0);
     this.loading = true; this.changed();
     const loads = this.loads = (async () => {
       // A list shown from the cache stays until the new answer has as many songs. From then on
       // the new songs show as they arrive, as in a list opened for the first time.
-      let items = cached ? [] : this.items, more = cached ? false : this.more, live = !cached;
+      const favourites = this.view === "favourites";
+      let items = cached || favourites && !append ? [] : this.items, more = cached ? false : this.more, live = !cached;
       try {
         do {
           // The first page of a new list comes alone so the list shows at once. A list already on
           // screen first asks for as many pages as it shows. Later pages arrive four at a time.
           const count = Math.max(1, Math.min(4, Math.ceil((items.length ? target - items.length : cached?.items.length ?? 0) / pageSize)));
-          const results = await Promise.all(Array.from({ length: count }, (_, index) => loader(items.length + index * pageSize)));
+          // Favourite Songs can have songs on top that Apple does not list yet.
+          const from = items.length - (favourites ? items.filter(item => this.ahead.has(item)).length : 0);
+          const results = await Promise.all(Array.from({ length: count }, (_, index) => loader(from + index * pageSize)));
           if (generation !== this.generation) return;
           for (const result of results) {
-            items = [...items, ...result.items];
+            const listed = favourites ? this.favouritesListed(result.items) : undefined;
+            items = [...listed?.size ? items.filter(item => !listed.has(item)) : items, ...result.items];
             more = result.more;
             if (live) void this.markLoved(result.items);
             // A short page means the offsets after it are off. The next round starts from here.
             if (!result.more || result.items.length < pageSize) break;
           }
+          if (favourites) items = this.withFavourites(items);
           if (cached && !live && (!more || items.length >= cached.items.length)) {
             live = true;
             // Songs still in the list show their earlier favourite marks until Apple answers, so
@@ -529,6 +538,41 @@ export class Model extends EventEmitter {
       finally { if (generation === this.generation) { this.loading = false; this.changed(); } }
     })();
     return loads;
+  }
+
+  // Changes to favourites that Apple's Favourite Songs may not have yet, by the song's catalog id.
+  private favouriteChanges = new Map<string, { song: Media; value: boolean; at: number }>();
+  private changeFavourite(song: Media, value: boolean) {
+    const key = song.catalogId ?? song.id;
+    this.favouriteChanges.delete(key);
+    this.favouriteChanges.set(key, { song, value, at: Date.now() });
+  }
+  private favouriteChange(item: Media) {
+    const change = this.favouriteChanges.get(item.catalogId ?? item.id) ?? [...this.favouriteChanges.values()].find(({ song }) => song.id === item.id);
+    return change && Date.now() - change.at < favouriteFollows ? change : undefined;
+  }
+  // The songs Peel put into Favourite Songs before Apple did.
+  private ahead = new WeakSet<Media>();
+  // Apple lists these songs now, so a song that was put in ahead gives way to Apple's own entry.
+  private favouritesListed(items: Media[]) {
+    const listed = new Set<Media>();
+    for (const item of items) { const change = this.favouriteChange(item); if (change?.value) { listed.add(change.song); this.favouriteChanges.delete(change.song.catalogId ?? change.song.id); } }
+    return listed;
+  }
+  // Favourite Songs with the changes made here: new favourites on top, and without the removed ones.
+  private withFavourites(items: Media[]) {
+    if (this.view !== "favourites" || !this.favouriteChanges.size) return items;
+    const kept = items.filter(item => this.favouriteChange(item)?.value !== false);
+    const added = [...this.favouriteChanges.values()].filter(({ song, value }) => value && this.favouriteChange(song) && !kept.some(item => item.id === song.id || !!item.catalogId && item.catalogId === song.catalogId));
+    for (const { song } of added) this.ahead.add(song);
+    // The pages of a list shortened here overlap, so a song can come twice.
+    return [...new Map([...added.reverse().map(({ song }) => song), ...kept].map(item => [item.id, item])).values()];
+  }
+  // The song's row where a list has one, which knows more than the player does.
+  private rowOf(song: Media): Media {
+    const same = (item: Media) => /songs/.test(item.type) && (item.id === song.id || !!song.catalogId && item.catalogId === song.catalogId);
+    for (const items of [this.items, ...this.pages.map(page => page.items), ...[...this.lists.values()].map(list => list.items)]) { const row = items.find(same); if (row) return row; }
+    return song;
   }
 
   // Lists shown before, by view, so switching back to one shows it at once. The queue follows
@@ -698,17 +742,24 @@ export class Model extends EventEmitter {
     catch (error) { this.fail(error); return false; }
   }
 
+  private restoreChange(key: string, before?: { song: Media; value: boolean; at: number }) {
+    if (before) this.favouriteChanges.set(key, before); else this.favouriteChanges.delete(key);
+  }
+
   // Marks any song, playing or not. The playing song also tells the player.
   async rate(song: Media, value: 1 | 0 | -1) {
     const key = song.catalogId ?? song.id;
     if (value >= 0 && this.songKey() && (this.songKey() === key || this.playback.nowPlaying?.playParams?.id === song.id) && this.favourite === !value) return this.toggleFavourite();
-    await this.change(async () => {
+    const before = this.favouriteChanges.get(key);
+    this.changeFavourite({ ...song, loved: value === 1 }, value === 1);
+    const done = await this.change(async () => {
       await this.library.rate!(song, value);
       this.favouriteEdits++; this.lovedRevision++;
       for (const items of [this.items, ...[...this.lists.values()].map(entry => entry.items)]) for (const item of items) if (item.id === song.id || !!item.catalogId && item.catalogId === song.catalogId) item.loved = value === 1;
       if (this.songKey() === key) this.favouriteLookup = undefined;
       return value === 1 ? `Added to Favourite Songs: ${song.name}` : value ? `Apple Music will suggest less like ${song.name}` : `Removed from Favourite Songs: ${song.name}`;
     });
+    if (!done) this.restoreChange(key, before);
   }
 
   addToLibrary(item: Media) {
@@ -1023,6 +1074,9 @@ export class Model extends EventEmitter {
     const song = this.playback.nowPlaying;
     const id = song?.playParams?.id;
     this.loved = { key, value, local: true }; this.changed();
+    const row = this.playing && { ...this.rowOf({ ...this.playing, id: id ?? key, catalogId: song?.playParams?.catalogId ?? (/^\d+$/.test(id ?? key) ? id ?? key : undefined), artwork: song?.artwork?.url, duration: Math.max(0, this.playback.time.duration) || 0 }), loved: value, queueIndex: undefined };
+    const listed = row && (row.catalogId ?? row.id), before = listed ? this.favouriteChanges.get(listed) : undefined;
+    if (row) this.changeFavourite(row, value);
     // The player rates whatever plays when the command runs. A command queued before this one,
     // such as starting another song, can change that, so the song is checked first.
     let moved = false;
@@ -1033,6 +1087,7 @@ export class Model extends EventEmitter {
         : this.player.command("/library/now-playing/rating", { id }, "DELETE"));
     });
     if (moved) {
+      if (listed) this.restoreChange(listed, before);
       if (this.loved?.key === key) this.loved = undefined;
       this.status = "The song changed before the favourite was saved. Nothing was changed.";
       this.changed();
@@ -1056,6 +1111,8 @@ export class Model extends EventEmitter {
       } catch { forgotten = false; }
     }
     this.library.favouritesChanged?.();
+    // A song that changed meanwhile leaves the answer open, and then the player's yes counts.
+    if (listed && saved !== value && !(done && this.songKey() !== key)) this.restoreChange(listed, before);
     if (this.songKey() !== key) return;
     this.loved = { key, value: saved, local: true };
     // The song's row shows its heart too.

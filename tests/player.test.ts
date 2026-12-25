@@ -652,6 +652,20 @@ test("filtering loads the rest of the list first", async () => {
     await waitFor(() => model.favourite === false);
   });
 
+  test("a playing song that gets a heart is in Favourite Songs when it opens, and gone after the heart is taken away", async () => {
+    const app = await setup(120, 36, "favourites");
+    app.playback.nowPlaying = { name: "Brand New", artistName: "Someone", playParams: { id: "999", catalogId: "999" } };
+    await app.model.refresh(); await waitFor(() => app.model.favourite === false);
+    const before = app.model.items.map(item => item.id);
+    await app.model.open("albums"); const saving = app.model.toggleFavourite();
+    // The tab can open before Apple has confirmed the heart.
+    const opening = app.model.open("favourites");
+    expect(app.model.items.map(item => item.id)).toEqual(["999", ...before]);
+    await Promise.all([saving, opening]); expect(app.model.items.map(item => item.id)).toEqual(["999", ...before]);
+    await app.model.open("albums"); await app.model.toggleFavourite(); await app.model.open("favourites");
+    expect(app.model.items.map(item => item.id)).toEqual(before);
+  });
+
   test("an open album's heart favourites it through its catalog album, and l removes it", async () => {
     const app = await setup(120, 36, "albums");
     await click(app, "grid:tile:albums:0");
