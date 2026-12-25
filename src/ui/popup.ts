@@ -1,4 +1,5 @@
 import { BoxRenderable, InputRenderable, StyledText, TextRenderable, fg, bold, type CliRenderer, type MouseEvent, type TextChunk } from "@opentui/core";
+import { Wheel } from "./mouse";
 import { border, colour, icon } from "./theme";
 import { ClearBox, clearRows, fit } from "./widgets";
 
@@ -33,6 +34,7 @@ export class Popup {
   private backdrop?: BoxRenderable;
   private levels: { title?: string; choices: Choice[]; index: number }[] = [];
   private offset = 0;
+  private wheel = new Wheel();
   private shown: { box: BoxRenderable; index: number }[] = [];
   private isOpen = true;
 
@@ -44,7 +46,7 @@ export class Popup {
     }
     this.view = new ClearBox(renderer, { id: options.id, position: "absolute", zIndex: 120, border: true, borderStyle: border.style, borderColor: options.modal ? colour.accent : colour.faint, titleColor: colour.text, overflow: "hidden",
       onMouseDown: event => { event.stopPropagation(); event.preventDefault(); },
-      onMouseScroll: event => { event.stopPropagation(); this.scroll(event.scroll?.direction === "up" ? -1 : 1); } });
+      onMouseScroll: event => { event.stopPropagation(); this.wheel.turn(event, to => this.scroll(to)); } });
     renderer.root.add(this.view);
     this.levels = [{ title: options.title, choices, index: -1 }];
     this.level.index = index < 0 ? -1 : this.choosable(index, 1);
@@ -166,6 +168,7 @@ export class TextWindow {
   private view: ClearBox;
   private backdrop: BoxRenderable;
   private offset = 0;
+  private wheel = new Wheel();
   private isOpen = true;
 
   constructor(private renderer: CliRenderer, private options: { id: string; title: string; blocks: Block[]; column: number; columns: number; closed?: () => void }) {
@@ -173,7 +176,7 @@ export class TextWindow {
       onMouseDown: event => { event.stopPropagation(); event.preventDefault(); this.close(); }, onMouseScroll: event => event.stopPropagation() });
     this.view = new ClearBox(renderer, { id: options.id, position: "absolute", zIndex: 120, border: true, borderStyle: border.style, borderColor: colour.accent, title: ` ${options.title} `, titleColor: colour.text, overflow: "hidden",
       onMouseDown: (event: MouseEvent) => { event.stopPropagation(); event.preventDefault(); },
-      onMouseScroll: event => { event.stopPropagation(); this.move(event.scroll?.direction === "up" ? -3 : 3); } });
+      onMouseScroll: event => { event.stopPropagation(); this.wheel.turn(event, (to, rows) => this.move(to * rows)); } });
     renderer.root.add(this.backdrop); renderer.root.add(this.view);
     this.draw();
   }

@@ -1,6 +1,7 @@
 import { BoxRenderable, StyledText, TextRenderable, TextAttributes, type CliRenderer, type MouseEvent } from "@opentui/core";
 import type { Sort } from "../model";
 import type { Column } from "./look";
+import { Wheel } from "./mouse";
 import { colour, icon } from "./theme";
 import { clearRows, fit, type Row } from "./widgets";
 
@@ -33,6 +34,7 @@ export class ClickList extends BoxRenderable {
   rows: Row[] = [];
   index = 0;
   offset = 0;
+  private wheel = new Wheel();
   // Wide song lists are tables: one line per song, with these columns after the title.
   columns?: Column[];
   // The columns that stay longest in a narrow list.
@@ -50,7 +52,7 @@ export class ClickList extends BoxRenderable {
 
   constructor(renderer: CliRenderer, id: string, public rowHeight = 2) {
     super(renderer, { id, flexGrow: 1, minHeight: 0, width: "100%", overflow: "hidden", focusable: true,
-      onMouseScroll: event => { event.stopPropagation(); const to = event.scroll?.direction; if (this.horizontal) this.move(to === "up" || to === "left" ? -1 : 1); else if (to !== "left" && to !== "right") this.move(to === "up" ? -3 : 3); },
+      onMouseScroll: event => { event.stopPropagation(); this.wheel.turn(event, (to, rows, sideways) => { if (this.horizontal) this.move(to); else if (!sideways) this.move(to * rows); }); },
     });
   }
 

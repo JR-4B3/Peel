@@ -113,7 +113,7 @@ Everything also works with the mouse. `?` opens a window with every key, first t
 | Volume | `-`, `+`, or the mouse wheel over the player |
 | Shuffle, repeat | `s`, `r` |
 | Back and forward | Alt+Left, Alt+Right, or the thumb buttons of a mouse |
-| Move around | Tab and Shift+Tab, arrow keys, Enter. Page Up, Page Down, Home, End in long lists |
+| Move around | Tab and Shift+Tab, arrow keys, Enter. Page Up, Page Down, Home, End in long lists. The mouse wheel goes one row a click, and further when turned fast |
 | Menu | `m`, right-click, or ⋯ |
 | Back | Escape or Backspace |
 | Large cover | `c` |

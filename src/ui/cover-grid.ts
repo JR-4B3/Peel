@@ -1,5 +1,6 @@
 import { BoxRenderable, TextRenderable, t, fg, bold, type CliRenderer } from "@opentui/core";
 import type { Look } from "./look";
+import { Wheel } from "./mouse";
 import { border, colour, icon } from "./theme";
 import type { Media } from "../types";
 import { Button, clearRows, Cover, fit, glyph, type Shelf, type Tile } from "./widgets";
@@ -12,6 +13,7 @@ export class CoverGrid extends BoxRenderable {
   tile = 0;
   private starts = new Map<string, number>();
   private scrollTop = 0;
+  private wheel = new Wheel();
   onActivate?: (media: Media) => void;
   onSelection?: () => void;
   // Opens a cover's menu, from a right-click or from the ⋯ on the chosen cover's frame.
@@ -20,7 +22,7 @@ export class CoverGrid extends BoxRenderable {
 
   constructor(renderer: CliRenderer, id: string, private size: Look["lists"]["covers"] = "auto") {
     super(renderer, { id, flexGrow: 1, minHeight: 0, width: "100%", overflow: "hidden", focusable: true,
-      onMouseScroll: event => { event.stopPropagation(); const to = event.scroll?.direction; if (to === "left" || to === "right") this.move(to === "left" ? -1 : 1, 0); else this.move(0, to === "up" ? -1 : 1); },
+      onMouseScroll: event => { event.stopPropagation(); this.wheel.turn(event, (to, _, sideways) => sideways ? this.move(to, 0) : this.move(0, to)); },
     });
     // The chosen cover's frame takes the accent colour only while the grid has focus.
     // OpenTUI reports focus changes as events, not through methods on the renderable.

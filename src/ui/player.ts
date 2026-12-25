@@ -3,6 +3,7 @@ import type { Model } from "../model";
 import { duration } from "../types";
 import { Control, type Size } from "./controls";
 import type { ControlName, Look } from "./look";
+import { Wheel } from "./mouse";
 import { colour, icon, joined } from "./theme";
 import { Button, cellPixels, Cover, fit, tag } from "./widgets";
 
@@ -44,6 +45,7 @@ export class PlayerPanel {
   private columns = 0;
   private rows = 4;
   private coverWidth = 0;
+  private wheel = new Wheel();
   private seek = { start: 0, cells: 1 };
 
   constructor(private ctx: CliRenderer, private model: Model, private look: Look["player"], ui: PlayerActions) {
@@ -53,7 +55,7 @@ export class PlayerPanel {
         const direction = event.scroll?.direction;
         if (direction !== "up" && direction !== "down") return;
         event.stopPropagation();
-        void model.volume(direction === "up" ? 0.05 : -0.05);
+        this.wheel.turn(event, to => void model.volume(to * -0.05));
       },
       onMouseDown: event => { if (event.button === 2) { event.stopPropagation(); ui.openMenu(event); } } });
     // The whole cover shows. Its width follows the terminal's cell shape, so it is about square.

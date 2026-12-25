@@ -448,3 +448,24 @@ test("tabs show every part of the library while there is room, and arrows lead t
   // A wider window shows them all again.
   await resize(140); expect(tab("home")).toBeDefined(); expect(app.find("sidebar:before")).toBeUndefined();
 });
+
+test("one click of the wheel is one row, however often the terminal reports it, and a fast wheel goes further", async () => {
+  const app = await open(undefined, "songs"), list = app.shell.ui.tracks;
+  app.model.items = Array.from({ length: 300 }, (_, index): Media => ({ id: `s${index}`, type: "library-songs", name: `Song ${index}`, artist: "Someone", album: "", duration: 100, loved: false }));
+  await app.model.setFilter({}); await app.flush();
+  const { x, y } = app.find("tracks");
+  // One click of the wheel, as terminals send it: every report in one piece.
+  const turn = (reports: number, down = true) => app.renderer.stdin.emit("data", Buffer.from(`\x1b[<${down ? 65 : 64};${x + 5};${y + 5}M`.repeat(reports)));
+  turn(3); expect(list.index).toBe(1);
+  await Bun.sleep(150); turn(1); expect(list.index).toBe(2);
+  // A change of direction counts at once.
+  turn(3, false); expect(list.index).toBe(1);
+  await Bun.sleep(150);
+  for (let click = 0; click < 20; click++) { turn(3); await Bun.sleep(8); }
+  // Twenty single steps would end at 21.
+  expect(list.index).toBeGreaterThan(30);
+  // Covers go one row a click.
+  await app.model.open("albums"); app.model.items = Array.from({ length: 90 }, (_, index): Media => ({ id: `a${index}`, type: "library-albums", name: `Album ${index}`, artist: "Someone", album: "", duration: 0 }));
+  await app.model.setFilter({}); await app.flush(); await Bun.sleep(150);
+  const grid = app.shell.ui.grid; grid.select("a0"); turn(3); expect(grid.tile).toBe(grid.columns);
+});

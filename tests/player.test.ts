@@ -243,7 +243,7 @@ describe("the rendered player", () => {
     const volume = app.renderer.root.findDescendantById("volume")!;
     await app.mockMouse.scroll(volume.x, volume.y, "up"); await waitFor(() => Math.abs(app.model.playback.volume - 0.55) < 0.001);
     const title = app.renderer.root.findDescendantById("now-playing")!;
-    await app.mockMouse.scroll(title.x, title.y, "down"); await app.mockMouse.scroll(title.x, title.y, "down");
+    await app.mockMouse.scroll(title.x, title.y, "down"); await Bun.sleep(20); await app.mockMouse.scroll(title.x, title.y, "down");
     await waitFor(() => Math.abs(app.model.playback.volume - 0.45) < 0.001);
     expect(called(app, "volume").at(-1)!.args).toEqual([0.45]);
     // Sideways scrolling leaves it alone, and the song list under the wheel scrolls instead.
