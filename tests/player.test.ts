@@ -3,12 +3,13 @@ import { ImageRenderable, RGBA, type TextRenderable } from "@opentui/core";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
 import { AppleMusic } from "../src/apple";
 import { Engine } from "../src/engine";
-import { Model, parseFilter } from "../src/model";
+import { Model } from "../src/model";
+import { menuFor } from "../src/menu";
 import { PeelUI } from "../src/ui";
 import { ClickList } from "../src/ui/click-list";
 import { type Home, type Media } from "../src/types";
-import { colour, icon } from "../src/theme";
-import { allowArtworkOrigin, artworkUrl } from "../src/artwork";
+import { colour, icon } from "../src/ui/theme";
+import { allowArtworkOrigin, artworkUrl } from "../src/ui/artwork";
 import { defaults, readPreferences, saveJson } from "../src/config";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -61,17 +62,18 @@ describe("the rendered player", () => {
     const sidebar = frame.split("\n").map(line => line.slice(0, 30)).join("\n");
     expect(sidebar.indexOf("Home")).toBeLessThan(sidebar.indexOf("Favourite Songs"));
     expect(sidebar.indexOf("Favourite Songs")).toBeLessThan(sidebar.indexOf("Background Chill"));
-    expect(frame).toContain(icon.previous); expect(frame).toContain("Soma");
+    expect(app.renderer.root.findDescendantById("previous")!.visible).toBe(true); expect(frame).toContain("Soma");
     expect(app.model.items[0].type).toBe("library-songs");
   });
 
   test("mouse and keyboard both change the observed playback state", async () => {
     const app = await setup();
     await click(app, "play-pause"); await waitFor(() => app.model.playback.state === "playing");
-    // The player's buttons show no keys beside them. The ? list names them.
-    await app.flush(); expect((app.renderer.root.findDescendantById("play-pause") as any).content.chunks.map((chunk: any) => chunk.text).join("")).toBe(icon.pause);
+    // The button says what a press does. The ? window names the keys.
+    const shape = () => (app.renderer.root.findDescendantById("play-pause") as any).shape;
+    await app.flush(); expect(shape()).toBe("pause");
     app.mockInput.pressKey(" "); await waitFor(() => app.model.playback.state === "paused");
-    await app.flush(); expect(app.captureCharFrame()).toContain("Paused");
+    await app.flush(); expect(shape()).toBe("play");
     for (const [id, method, key] of [["previous", "previous", "p"], ["next", "next", "n"], ["shuffle", "toggleShuffle", "s"], ["repeat", "toggleRepeat", "r"]]) {
       const before = called(app, method).length;
       await click(app, id); app.mockInput.pressKey(key);
@@ -113,7 +115,10 @@ describe("the rendered player", () => {
     await app.player.enqueue(queued, false);
     await app.model.open("queue"); await app.flush();
     await waitFor(() => app.model.view === "queue" && app.model.items.length === 3);
-    expect(app.captureCharFrame()).toContain("⇧↑↓ move");
+    app.mockInput.pressKey("?"); await app.flush();
+    expect(app.captureCharFrame()).toMatch(/Move up +⇧↑/); expect(app.captureCharFrame()).toMatch(/Remove the song +x/);
+    app.mockInput.pressKey("?"); await app.flush();
+    expect(app.captureCharFrame()).not.toContain("Move up");
     app.mockInput.pressArrow("down", { shift: true });
     await waitFor(() => called(app, "move").length === 1);
     expect(called(app, "move")[0]!.args).toEqual([1, 2, "q.one", "q.two"]);
@@ -238,7 +243,7 @@ describe("the rendered player", () => {
     const volume = app.renderer.root.findDescendantById("volume")!;
     await app.mockMouse.scroll(volume.x, volume.y, "up"); await waitFor(() => Math.abs(app.model.playback.volume - 0.55) < 0.001);
     const title = app.renderer.root.findDescendantById("now-playing")!;
-    await app.mockMouse.scroll(title.x, title.y, "down"); await app.mockMouse.scroll(title.x, title.y, "down");
+    await app.mockMouse.scroll(title.x, title.y, "down"); await Bun.sleep(20); await app.mockMouse.scroll(title.x, title.y, "down");
     await waitFor(() => Math.abs(app.model.playback.volume - 0.45) < 0.001);
     expect(called(app, "volume").at(-1)!.args).toEqual([0.45]);
     // Sideways scrolling leaves it alone, and the song list under the wheel scrolls instead.
@@ -284,7 +289,7 @@ describe("the rendered player", () => {
     expect(app.captureCharFrame()).toContain("Albums");
     expect(app.captureCharFrame()).toContain("show or hide");
     app.ui.sidebar.selectKey("favourites");
-    app.mockInput.pressArrow("down", { shift: true }); await waitFor(() => app.model.entries()[0].id === "playlist:p.chill");
+    app.mockInput.pressArrow("down", { shift: true }); await waitFor(() => app.model.entries()[1]!.id === "playlist:p.chill");
     await app.flush();
     expect(app.captureCharFrame().indexOf("Background Chill")).toBeLessThan(app.captureCharFrame().indexOf("Favourite Songs"));
     expect(app.ui.sidebar.selectedId()).toBe("favourites");
@@ -302,19 +307,23 @@ describe("the rendered player", () => {
     expect(app.captureCharFrame()).not.toContain("show or hide");
   });
 
-  test("the mouse edits the sidebar through Edit and Done, and editing ends when focus moves on", async () => {
+  test("the mouse arranges the sidebar through its menu, and that ends when focus moves on", async () => {
     const app = await setup();
-    await click(app, "sidebar-edit"); await app.flush();
+    const arrange = async () => {
+      const row = app.renderer.root.findDescendantById("sidebar:row:home")!;
+      await app.mockMouse.click(row.x + 2, row.y, 2); await app.flush();
+      await click(app, "menu:arrange"); await app.flush();
+    };
+    await arrange();
     expect(app.ui.sidebar.focused).toBe(true);
-    expect(app.captureCharFrame()).toContain("Done");
+    expect(app.captureCharFrame()).toContain("show or hide");
     await click(app, "sidebar:row:favourites"); await waitFor(() => !app.model.navigation().some(row => row.id === "favourites"));
     expect(app.model.view).toBe("home");
     await click(app, "sidebar:row:favourites"); await waitFor(() => app.model.navigation().some(row => row.id === "favourites"));
-    await click(app, "sidebar-edit"); await app.flush();
-    expect(app.captureCharFrame()).toContain("Edit");
+    app.mockInput.pressEscape(); await waitFor(() => !(app.ui as any).editingSidebar); await app.flush();
     await click(app, "sidebar:row:favourites"); await waitFor(() => app.model.view === "favourites");
     // Leaving the sidebar ends editing.
-    await click(app, "sidebar-edit"); await app.model.hide("albums"); await app.flush();
+    await arrange(); await app.model.hide("albums"); await app.flush();
     expect(app.captureCharFrame()).toContain("Albums");
     app.ui.tracks.focus(); await app.flush();
     expect(app.captureCharFrame()).not.toContain("Albums");
@@ -364,13 +373,13 @@ describe("the rendered player", () => {
     const visible = (node: any) => { for (let n = node; n; n = n.parent) if (n.visible === false) return false; return true; };
     const check = async (page: string) => {
       await app.flush();
-      const buttons = [...(app.ui as any).buttons, (app.ui as any).topBar.devicesButton].filter(button => visible(button) && button.width > 0);
+      const buttons = [...(app.ui as any).player.buttons, ...(app.ui as any).player.controls, ...(app.ui as any).collectionButtons, ...(app.ui as any).filterBar.buttons, (app.ui as any).topBar.devicesButton].filter(button => visible(button) && button.width > 0);
       expect(buttons.some(button => button.id === "favourite") && buttons.some(button => button.id === "devices")).toBe(true);
       expect(buttons.length).toBeGreaterThan(5);
       for (const button of buttons) {
         const where = `${button.id} on ${page} at ${width} columns`;
         // The whole label fits in the button's own width.
-        expect(Bun.stringWidth(button.plainText), where).toBeLessThanOrEqual(button.width);
+        expect(Bun.stringWidth(button.plainText ?? ""), where).toBeLessThanOrEqual(button.width);
         // Every box around it contains it, so nothing hides part of it.
         for (let box = button.parent; box && box !== app.renderer.root; box = box.parent) {
           expect(button.x >= box.x && button.x + button.width <= box.x + box.width, `${where}: sideways in ${box.id}`).toBe(true);
@@ -414,7 +423,6 @@ describe("the rendered player", () => {
     const ui = new PeelUI(setup.renderer, model); cleanup.push(() => ui.dispose());
     await model.start(); await setup.flush();
     expect(model.playlists.map(item => item.name)).toContain("Background Chill");
-    expect(setup.captureCharFrame()).toContain("Stopped");
     await click(setup, "play-pause");
     await waitFor(() => model.status.includes("engine is not running"));
     expect(model.connected).toBe(false);
@@ -493,16 +501,18 @@ describe("home, albums, and favourites", () => {
   test("home shows recently played collections and recent releases from favourite artists", async () => {
     const app = await setup();
     const frame = app.captureCharFrame();
-    expect(frame).toContain("Recently played"); expect(frame).toContain("New from your favourite artists");
+    expect(frame).toContain("Recently played"); expect(frame).not.toContain("From your favourite artists");
+    await app.model.open("new"); await app.flush();
+    expect(app.captureCharFrame()).toContain("From your favourite artists");
     expect(app.model.home.recent.map(item => item.id)).toEqual(["a.soma", "pl.mix"]);
     expect(app.model.home.releases.map(item => item.id)).toEqual(["a.soon", "a.new"]);
-    expect(frame).toContain("Out ");
+    expect(app.captureCharFrame()).toContain("Out ");
     expect(app.stored.at(-1)?.releases).toHaveLength(2);
   });
 
   test("a fresh cached home is shown without scanning artists again", async () => {
     const cached: Home = { recent: [], releases: [{ id: "a.cached", type: "albums", name: "Cached Album", artist: "Someone", album: "", duration: 0, releaseDate: "2026-01-01" }], updated: Date.now() };
-    const app = await setup(120, 36, undefined, cached);
+    const app = await setup(120, 36, "new", cached);
     expect(app.captureCharFrame()).toContain("Cached");
     expect(app.model.home.releases.map(item => item.id)).toEqual(["a.cached"]);
     // The sidebar's Artists list is read ahead, so the scan shows as its catalog request.
@@ -510,7 +520,7 @@ describe("home, albums, and favourites", () => {
     expect(app.model.home.recent.map(item => item.id)).toEqual(["a.soma", "pl.mix"]);
   });
 
-  test("favourite songs show a heart after their title, and every song in Favourite Songs does", async () => {
+  test("favourite songs show a heart in a column of its own, and every song in Favourite Songs does", async () => {
     const app = await setup(120, 36, "songs");
     await waitFor(() => app.model.items.every(item => item.loved !== undefined)); await app.flush();
     expect(app.model.items.map(item => [item.id, item.loved])).toEqual([["i.soma", false], ["i.selected", true], ["i.last", false]]);
@@ -520,9 +530,11 @@ describe("home, albums, and favourites", () => {
     await app.model.open("favourites"); await app.flush();
     expect(app.model.items.every(item => item.loved)).toBe(true);
     // Every song there is a favourite, so the rows show no heart unless the preference asks for them.
-    expect(app.captureCharFrame()).not.toContain("Selected song " + icon.heart);
+    const hearts = () => app.captureCharFrame().split("\n").filter(line => /Soma|Selected song|Last song/.test(line) && line.includes("Skrillex")).flatMap(line => { const at = Array.from(line).lastIndexOf(icon.heart); return at < 0 ? [] : [at]; }).filter(at => at > 24);
+    expect(hearts()).toEqual([]);
     app.model.preferences = { ...app.model.preferences, heartsInFavourites: true }; app.model.changed(); await app.flush();
-    expect(app.captureCharFrame()).toContain("Selected song " + icon.heart);
+    // The hearts line up, whatever the length of the titles.
+    expect(hearts().length).toBeGreaterThan(1); expect(new Set(hearts()).size).toBe(1);
     expect(app.calls.filter(call => call.path.startsWith("/v1/me/ratings/")).length).toBe(1);
   });
 
@@ -541,18 +553,15 @@ describe("home, albums, and favourites", () => {
     await waitFor(() => called(app, "play").length === 1);
     expect(started(app)).toEqual({ id: "i.last", type: "library-songs", queued: 1 });
     app.mockInput.pressEscape(); await waitFor(() => app.model.shown.length === 3);
+    // o opens the orders. The first after the list's own is the title.
     app.mockInput.pressKey("o"); await app.flush();
+    expect(app.captureCharFrame()).toContain("Original order");
+    app.mockInput.pressArrow("down"); app.mockInput.pressEnter(); await app.flush();
     expect(app.model.filter.sort).toBe("title");
     expect(app.model.shown.map(item => item.name)).toEqual(["Last song", "Selected song", "Soma"]);
     app.mockInput.pressKey("*"); await app.flush();
     expect(app.model.shown.map(item => item.name)).toEqual(["Selected song"]);
   });
-
-  test("filter text understands year ranges, decades, and bounds", () => {
-  expect(parseFilter("kanye 2004 - 2010")).toEqual({ words: ["kanye"], years: [[2004, 2010]], either: [] });
-  expect(parseFilter(">2018 <=2020 90s 1980s 2015+ 2016").years).toEqual([[2019, 9999], [0, 2020], [1990, 1999], [1980, 1989], [2015, 9999]]);
-  expect(parseFilter("2016").either).toEqual([2016]);
-});
 
 test("year filters, year sorting, and reversed order work on the loaded songs", async () => {
   const api = fixture(); cleanup.push(() => api.server.stop(true));
@@ -612,8 +621,8 @@ test("filtering loads the rest of the list first", async () => {
     const app = await setup();
     app.mockInput.pressArrow("right"); await app.flush();
     expect(app.ui.grid.selected()?.media.id).toBe("pl.mix");
-    app.mockInput.pressArrow("down"); await app.flush();
-    expect(app.ui.grid.selected()?.media.id).toBe("a.new");
+    app.mockInput.pressArrow("left"); await app.flush();
+    expect(app.ui.grid.selected()?.media.id).toBe("a.soma");
     expect(called(app, "seek")).toHaveLength(0);
     app.mockInput.pressArrow("right", { shift: true });
     await waitFor(() => called(app, "seek").length > 0);
@@ -643,11 +652,25 @@ test("filtering loads the rest of the list first", async () => {
     await waitFor(() => model.favourite === false);
   });
 
+  test("a playing song that gets a heart is in Favourite Songs when it opens, and gone after the heart is taken away", async () => {
+    const app = await setup(120, 36, "favourites");
+    app.playback.nowPlaying = { name: "Brand New", artistName: "Someone", playParams: { id: "999", catalogId: "999" } };
+    await app.model.refresh(); await waitFor(() => app.model.favourite === false);
+    const before = app.model.items.map(item => item.id);
+    await app.model.open("albums"); const saving = app.model.toggleFavourite();
+    // The tab can open before Apple has confirmed the heart.
+    const opening = app.model.open("favourites");
+    expect(app.model.items.map(item => item.id)).toEqual(["999", ...before]);
+    await Promise.all([saving, opening]); expect(app.model.items.map(item => item.id)).toEqual(["999", ...before]);
+    await app.model.open("albums"); await app.model.toggleFavourite(); await app.model.open("favourites");
+    expect(app.model.items.map(item => item.id)).toEqual(before);
+  });
+
   test("an open album's heart favourites it through its catalog album, and l removes it", async () => {
     const app = await setup(120, 36, "albums");
     await click(app, "grid:tile:albums:0");
     await waitFor(() => app.model.albumFavourite === false); await app.flush();
-    expect(app.captureCharFrame()).toContain("Favourite  l");
+    expect(app.captureCharFrame()).toContain(`${icon.heartOutline} Favourite   ${icon.more} More`);
     await click(app, "favourite-album");
     await waitFor(() => app.model.status === "Added SOMA to favourite albums");
     expect([...app.lovedAlbums]).toEqual(["1440"]);
@@ -661,6 +684,8 @@ test("filtering loads the rest of the list first", async () => {
 
 describe("the enlarged cover", () => {
   // A valid 2 by 2 PNG exercises decoding and image ownership.
+  // Each run and each test has its own address, because an earlier one on the same port left its covers on the disk.
+  const folder = crypto.randomUUID();
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOUi1rAwMDAxMDAwMDAAAAMyAEcmM2rsQAAAABJRU5ErkJggg==", "base64");
 
   test("growing the window requests a sharper cover and restores the full caption", async () => {
@@ -674,15 +699,15 @@ describe("the enlarged cover", () => {
     await waitFor(() => app.model.detail?.id === "l.soma");
     const name = "An album with a title longer than the narrow window can display in one line";
     app.model.detail!.name = name;
-    app.model.detail!.artwork = `http://127.0.0.1:${art.port}/resize/{w}x{h}bb.{f}`;
+    app.model.detail!.artwork = `http://127.0.0.1:${art.port}/${folder}/{w}x{h}bb.{f}`;
     app.model.changed(); await app.flush();
     await click(app, "collection-cover"); await app.flush();
     const image = app.renderer.root.findDescendantById("cover-view-image") as ImageRenderable;
-    await waitFor(() => requested.includes("/resize/600x600bb.jpg") && image.image?.width === 2 && !image.loading);
+    await waitFor(() => requested.includes(`/${folder}/600x600bb.jpg`) && image.image?.width === 2 && !image.loading);
     expect(image.loadError).toBeNull();
     expect(app.captureCharFrame()).not.toContain(name);
     app.resize(120, 60); await app.flush();
-    await waitFor(() => requested.includes("/resize/1100x1100bb.jpg"));
+    await waitFor(() => requested.includes(`/${folder}/1100x1100bb.jpg`));
     await waitFor(() => !image.loading);
     expect(image.image?.width).toBe(2);
     expect(app.captureCharFrame()).toContain(name);
@@ -700,7 +725,7 @@ describe("the enlarged cover", () => {
     cleanup.push(() => { release(); art.stop(true); });
     const app = await setup(60, 36);
     Object.defineProperty(app.renderer, "resolution", { get: () => ({ width: app.renderer.terminalWidth * 10, height: app.renderer.terminalHeight * 20 }) });
-    app.model.playback.nowPlaying!.artwork = { url: `http://127.0.0.1:${art.port}/slow/{w}x{h}bb.{f}` };
+    app.model.playback.nowPlaying!.artwork = { url: `http://127.0.0.1:${art.port}/${folder}-slow/{w}x{h}bb.{f}` };
     app.model.changed(); await app.flush();
     const listeners = app.renderer.listenerCount("resize");
     await click(app, "player-cover"); await app.flush();
@@ -804,6 +829,55 @@ describe("artists", () => {
     app.mockInput.pressEscape(); await waitFor(() => app.model.view === "artists");
   });
 
+  test("an artist page's heart favourites the artist, l removes it, and Home reads new releases again", async () => {
+    const app = await setup(120, 36, "home", undefined, { lovedArtists: [] });
+    await waitFor(() => !!app.model.home.updated);
+    await app.model.openArtist({ id: "100", type: "artists", name: "Skrillex", artist: "", album: "", duration: 0 }); await app.flush();
+    const button = () => (app.renderer.root.findDescendantById("favourite-album") as any).plainText as string;
+    expect(app.model.openFavourite).toBe(false); expect(button()).toContain(icon.heartOutline);
+    await click(app, "favourite-album");
+    await waitFor(() => app.model.status === "Added Skrillex to favourite artists");
+    expect([...app.lovedArtists]).toEqual(["100"]);
+    await app.flush(); expect(button()).toContain(icon.heart);
+    await app.model.open("home"); await app.model.releases;
+    expect(app.model.home.releases.map(item => item.name)).toContain("Fresh Album");
+    await app.model.openArtist({ id: "100", type: "artists", name: "Skrillex", artist: "", album: "", duration: 0 }); await app.flush();
+    app.mockInput.pressKey("l");
+    await waitFor(() => app.model.status === "Removed Skrillex from favourite artists");
+    expect(app.lovedArtists.size).toBe(0); expect(app.model.openFavourite).toBe(false);
+  });
+
+  test("a favourite artist that Apple refuses loses its heart again", async () => {
+    const app = await setup(120, 36, "artists", undefined, { lovedArtists: [], failFavourites: true });
+    const artist = app.model.items[0]!;
+    const saving = app.model.favouriteArtist(artist, true);
+    expect(artist.loved).toBe(true);
+    await saving;
+    expect(artist.loved).toBe(false); expect(app.model.status).toContain("404");
+  });
+
+  test("quick presses on an artist's heart reach Apple in order", async () => {
+    const app = await setup(120, 36, "artists", undefined, { lovedArtists: [] });
+    const artist = app.model.items[0]!;
+    await Promise.all([true, false, true].map(value => app.model.favouriteArtist(artist, value)));
+    expect(app.calls.filter(call => call.path === "/v1/me/favorites").map(call => call.method)).toEqual(["POST", "DELETE", "POST"]);
+    expect([...app.lovedArtists]).toEqual(["100"]); expect(artist.loved).toBe(true);
+  });
+
+  test("the artists list and search know favourite artists, and their menu changes the mark", async () => {
+    const app = await setup(120, 36, "artists");
+    expect(app.model.items.map(item => item.loved)).toEqual([true, false]);
+    await app.model.setFilter({ loved: true });
+    expect(app.model.shown.map(item => item.name)).toEqual(["Skrillex"]);
+    await app.model.search("Skrillex");
+    const artist = app.model.shelves.find(shelf => shelf.id === "artists")!.items[0]!;
+    await waitFor(() => artist.loved === true);
+    const entry = () => menuFor(app.model, artist, { copy() {}, showCredits() {}, nameList() {}, opened() {} }).find(item => item.id === "favourite")!;
+    expect(entry().label).toBe("Remove from favourites");
+    await entry().run!();
+    expect(app.lovedArtists.size).toBe(0); expect(entry().label).toBe("Favourite");
+  });
+
   test("an artist page fits the minimum terminal size", async () => {
     const app = await setup(48, 24);
     await app.model.openArtist({ id: "100", type: "artists", name: "Skrillex", artist: "", album: "", duration: 0 }); await app.flush();
@@ -826,7 +900,7 @@ describe("the compact player", () => {
   const widths = [40, 44, 48, 60, 76, 80, 120];
 
   // Before, the song's box did not shrink: the heart, the state and the quality went past the window.
-  test.each(widths)("a long title ends in an ellipsis and leaves the heart, the state and the quality whole at %i columns", async width => {
+  test.each(widths)("a long title ends in an ellipsis and leaves the heart and the quality whole at %i columns", async width => {
     const app = await setup(width, 24);
     app.playback.nowPlaying = { name: longTitle, artistName: "Skrillex" };
     await app.model.refresh(); await app.flush();
@@ -834,14 +908,13 @@ describe("the compact player", () => {
     const line = cells(app)[title.y]!.join("");
     expect(line).toContain("…");
     expect(title.width).toBeGreaterThanOrEqual(12);
-    for (const id of ["favourite", "playback-indicator", "quality"]) {
+    for (const id of ["favourite", "quality"]) {
       const part = app.renderer.root.findDescendantById(id)!;
       if (id === "quality" && !part.visible) continue;
       expect(part.visible, id).toBe(true);
       expect(part.x + part.width, id).toBeLessThanOrEqual(width - 1);
       expect(part.x, id).toBeGreaterThanOrEqual(title.x + title.width);
     }
-    expect(line).toContain("Stopped");
     // The heart answers a click at every width.
     await click(app, "favourite");
     await waitFor(() => app.model.status === "Added to Favourite Songs");
@@ -849,7 +922,7 @@ describe("the compact player", () => {
 
   // Narrow windows join the artist to the title. The quality tag then drops its rate, with both
   // rounded ends showing, so the name keeps room.
-  test.each([[40, "AAC"], [48, "AAC"], [60, "AAC · 256 kbps"], [80, "AAC · 256 kbps"]] as const)("the quality tag fits beside the song at %i columns", async (width, label) => {
+  test.each([[34, "AAC"], [40, "AAC · 256 kbps"], [60, "AAC · 256 kbps"], [80, "AAC · 256 kbps"]] as const)("the quality tag fits beside the song at %i columns", async (width, label) => {
     const app = await setup(width, 24);
     const quality = app.renderer.root.findDescendantById("quality")!;
     expect(quality.visible).toBe(true);
@@ -866,7 +939,7 @@ describe("the compact player", () => {
     ["a hi-res song Android resamples", "hires", 96000, 48000, "Hi-Res Lossless · 96 kHz resampled to 48 kHz"],
     ["the web engine", undefined, undefined, undefined, "AAC · 256 kbps"],
   ] as const)("the quality tag names %s", async (_, version, rate, output, label) => {
-    const app = await setup(120, 30, undefined, undefined, { version });
+    const app = await setup(160, 30, undefined, undefined, { version });
     if (rate || output) { app.playback.sampleRate = rate; app.playback.outputRate = output; await app.model.refresh(); await app.flush(); }
     const quality = app.renderer.root.findDescendantById("quality")!;
     expect(cells(app)[quality.y]!.join("")).toContain(`${icon.capLeft}${label}${icon.capRight}`);
@@ -887,13 +960,13 @@ describe("the compact player", () => {
   test.each(widths)("a long device name ends in an ellipsis and its button stays in the window at %i columns", async width => {
     const app = await setup(width, 24);
     app.model.target = longDevice; app.ui.drawPlayback(); await app.flush();
-    const button = app.renderer.root.findDescendantById("devices")!, field = app.renderer.root.findDescendantById("search-panel")!;
-    expect(button.x + button.width).toBeLessThanOrEqual(width);
+    const button = app.renderer.root.findDescendantById("devices")!, field = app.renderer.root.findDescendantById("search")!, panel = app.renderer.root.findDescendantById("search-panel")!;
+    expect(button.x + button.width).toBeLessThan(panel.x + panel.width);
     expect(field.width).toBeGreaterThanOrEqual(12);
     expect(field.x + field.width).toBeLessThanOrEqual(button.x);
     const line = cells(app)[button.y]!.join("");
     expect(line).toContain("Living room");
-    expect(line.includes(longDevice)).toBe(width >= 48);
+    expect(line.includes(longDevice)).toBe(width >= 60);
     // The button still answers a click. The test model has no devices, so it says they are off.
     await click(app, "devices");
     await waitFor(() => app.model.status.startsWith("Devices are off"));
@@ -903,16 +976,16 @@ describe("the compact player", () => {
     const app = await setup(60, 24);
     expect(app.renderer.root.findDescendantById("tabs")!.visible).toBe(true);
     expect(app.renderer.root.findDescendantById("sidebar-panel")!.visible).toBe(false);
-    for (const view of ["songs", "albums", "home"]) {
+    for (const view of ["new", "songs", "albums", "home"]) {
       await click(app, `sidebar:row:${view}`);
       await waitFor(() => app.model.view === view);
     }
     // Left and right move between the tabs while they have focus, and Enter opens one.
     app.ui.sidebar.focus(); await app.flush();
     app.mockInput.pressArrow("right"); app.mockInput.pressArrow("right"); app.mockInput.pressArrow("left");
-    expect(app.ui.sidebar.selectedId()).toBe("songs");
+    expect(app.ui.sidebar.selectedId()).toBe("new");
     app.mockInput.pressEnter();
-    await waitFor(() => app.model.view === "songs");
+    await waitFor(() => app.model.view === "new");
   });
 
   // Names wider than the tab row are cut with an ellipsis, so the chosen tab still shows and opens.
@@ -963,15 +1036,15 @@ describe("the compact player", () => {
   test("the sidebar lists the library and the playlists apart, and editing moves an entry only within its group", async () => {
     const app = await setup(120, 36);
     const sidebar = app.renderer.root.findDescendantById("sidebar-panel")! as any;
-    expect(sidebar.title).toBe("Library");
+    expect(sidebar.title).toBe(" peel ");
     const column = () => cells(app).map(line => line.slice(sidebar.x, sidebar.x + sidebar.width).join("")).join("\n");
     expect(column().indexOf("Settings")).toBeLessThan(column().indexOf("PLAYLISTS"));
     expect(column().indexOf("PLAYLISTS")).toBeLessThan(column().indexOf("Favourite Songs"));
     const order = () => app.model.entries(true).map(item => item.id);
     const before = order();
     app.ui.sidebar.focus(); app.mockInput.pressKey("e"); await app.flush();
-    // All songs is the first library entry: Shift+Up does not move it among the playlists.
-    app.ui.sidebar.selectKey("songs");
+    // New releases is the first library entry: Shift+Up does not move it among the playlists.
+    app.ui.sidebar.selectKey("new");
     app.mockInput.pressArrow("up", { shift: true }); await Bun.sleep(50);
     expect(order()).toEqual(before);
     // Background Chill is the last playlist: Shift+Down does not move it into the library.
@@ -980,17 +1053,20 @@ describe("the compact player", () => {
     expect(order()).toEqual(before);
     // Within a group, an entry moves.
     app.mockInput.pressArrow("up", { shift: true });
-    await waitFor(() => order()[0] === "playlist:p.chill");
+    await waitFor(() => order()[1] === "playlist:p.chill");
     app.ui.sidebar.selectKey("songs");
     app.mockInput.pressArrow("down", { shift: true });
     await waitFor(() => order().indexOf("songs") > order().indexOf("albums"));
   });
 
-  test("wide song lists show the year, blank for a song without one, and the panel counts the songs", async () => {
+  test("a song list shows the year once it is asked for, blank for a song without one, and the panel counts the songs", async () => {
     const app = await setup(160, 30, "songs");
     // Only the first song has a release date.
     app.model.items = app.model.items.map((item, index) => index ? item : { ...item, releaseDate: "2016-05-01" });
     await app.model.setFilter({}); await app.flush();
+    expect(app.captureCharFrame()).not.toContain("Year");
+    // Naming the field is enough, so the years show before one is typed.
+    await app.model.setFilter({ text: "year" }); await app.flush();
     const panel = app.renderer.root.findDescendantById("tracks-panel")!;
     const frame = cells(app);
     expect(frame[panel.y]!.join("")).toContain(" 3 songs ");
@@ -1036,7 +1112,7 @@ describe("the chosen cover", () => {
 
       const check = async (chosen: number) => {
         await waitForImages(); await app.flush();
-        const lines = app.captureCharFrame().split("\n");
+        const lines = app.captureCharFrame().split("\n").map(line => Array.from(line));
         const { frame, cover, captions } = layout()[chosen]!;
         const right = frame.x + frame.width - 1, bottom = frame.y + frame.height - 1;
         expect([lines[frame.y]![frame.x], lines[frame.y]![right], lines[bottom]![frame.x], lines[bottom]![right]], where).toEqual(["╭", "╮", "╰", "╯"]);

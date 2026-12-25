@@ -241,3 +241,53 @@ test("a favourite changed while a list's marks are asked again keeps its heart",
   await Bun.sleep(0);
   expect(model.items.map(item => item.loved)).toEqual([true, false]);
 });
+
+test("a song favourited or removed here changes Favourite Songs at once, before Apple's list follows", async () => {
+  const { model, library } = setup(), page = (names: string[]) => async (_id?: string, offset = 0): Promise<Page> => ({ items: names.slice(offset, offset + 100).map(song), more: names.length > offset + 100 });
+  library.playlists = async () => [{ ...song("p"), type: "library-playlists", favourite: true }];
+  library.rate = async () => {};
+  await model.start();
+  const old = Array.from({ length: 250 }, (_, index) => `s${index}`);
+  library.songs = page(old);
+  await model.open("favourites"); await model.open("albums");
+
+  await model.rate(song("new"), 1); await model.rate(song("s1"), 0);
+  const wanted = ["new", ...old.filter(id => id !== "s1")];
+  const opening = model.open("favourites");
+  // Right away, and the same after Apple's old answer: no song is missing or listed twice.
+  expect(ids(model)).toEqual(wanted); await opening; expect(ids(model)).toEqual(wanted);
+  expect(model.items[0]!.loved).toBe(true);
+  // Apple follows. Its own entry takes the place, and nothing moves.
+  await model.open("albums"); library.songs = page(wanted);
+  const again = model.open("favourites"); expect(ids(model)).toEqual(wanted); await again; expect(ids(model)).toEqual(wanted);
+  // From then on Apple's list counts, such as when the song is removed on a phone.
+  await model.open("albums"); library.songs = page(wanted.slice(1));
+  await model.open("favourites"); expect(ids(model)).toEqual(wanted.slice(1));
+
+  // A removed song stays in the open list, so a wrong click can be undone. Undone, it stays for good.
+  await model.rate(song("s5"), 0); expect(ids(model)).toContain("s5");
+  await model.rate(song("s5"), 1); await model.open("albums"); await model.open("favourites");
+  expect(ids(model).filter(id => id === "s5")).toHaveLength(1); expect(ids(model).indexOf("s5")).toBe(4);
+  // A change that Apple refuses leaves the list as it was.
+  library.rate = async () => { throw new Error("refused"); };
+  await model.rate(song("no"), 1); await model.rate(song("s6"), 0); await model.open("albums"); await model.open("favourites");
+  expect(ids(model)).toEqual(wanted.slice(1));
+});
+
+test("a new favourite that Apple lists further down shows once, and no song is skipped below it", async () => {
+  const { model, library } = setup(), old = Array.from({ length: 900 }, (_, index) => `s${index}`);
+  let names = old;
+  library.songs = async (_id, offset = 0) => ({ items: names.slice(offset, offset + 100).map(song), more: names.length > offset + 100 });
+  library.playlists = async () => [{ ...song("p"), type: "library-playlists", favourite: true }];
+  library.rate = async () => {};
+  await model.start();
+  await model.rate({ ...song("i.new"), catalogId: "new" }, 1);
+  await model.open("favourites"); expect(ids(model)[0]).toBe("i.new");
+  // Loading the rest continues at the right song, however long ago the change was.
+  const now = Date.now; Date.now = () => now() + 10 * 60 * 1000;
+  try { await model.load(true, Infinity); } finally { Date.now = now; }
+  expect(ids(model)).toEqual(["i.new", ...old]);
+  names = [...old.slice(0, 250), "new", ...old.slice(250)];
+  await model.open("albums"); await model.open("favourites"); await model.load(true, Infinity);
+  expect(ids(model)).toEqual(names);
+});

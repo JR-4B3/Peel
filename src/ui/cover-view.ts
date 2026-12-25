@@ -1,6 +1,7 @@
 import { BoxRenderable, TextRenderable, ImageRenderable, type CliRenderer } from "@opentui/core";
-import { cover, largeCover, largeCoverSize } from "../artwork";
-import { colour } from "../theme";
+import { cover, largeCover, largeCoverSize } from "./artwork";
+import { colour } from "./theme";
+import { cellPixels } from "./widgets";
 
 // The cover fills the window above its name. The cached small cover shows at once and is
 // replaced by one downloaded at the window's pixel size, so it is sharp on large screens.
@@ -30,8 +31,8 @@ export class CoverView {
     void cover(art)?.then(small => { if (small && !loaded && this.view === view) image.source = small; });
     const sharpen = () => {
       // The image fits the height left after the four text rows and the padding.
-      const resolution = ctx.resolution;
-      const pixels = resolution ? Math.min((ctx.terminalHeight - 6) * resolution.height / ctx.terminalHeight, (ctx.terminalWidth - 4) * resolution.width / ctx.terminalWidth) : 1500;
+      const cell = cellPixels(ctx);
+      const pixels = cell ? Math.min((ctx.terminalHeight - 6) * cell.height, (ctx.terminalWidth - 4) * cell.width) : 1500;
       const size = largeCoverSize(pixels);
       if (size <= requested) return;
       requested = size;

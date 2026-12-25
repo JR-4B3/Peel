@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createTestRenderer } from "@opentui/core/testing";
-import { lineAt, nextChange, parseClock, parseLrc, parseTtml, LyricsSource, type LyricsSong } from "../src/lyrics";
-import { LyricsView, type Clock } from "../src/lyrics-view";
+import { lineAt, nextChange, nextSung, parseClock, parseLrc, parseTtml, sungLength, LyricsSource, SongClock, type LyricsSong } from "../src/lyrics";
+import { RGBA } from "@opentui/core";
+import { LyricsView, type Clock } from "../src/ui/lyrics-view";
+import { colour } from "../src/ui/theme";
 import { Model } from "../src/model";
 import { PeelUI } from "../src/ui";
 import { defaults } from "../src/config";
@@ -363,5 +365,65 @@ describe("lyrics in the player", () => {
     // Tab leaves the lyrics; the arrows then belong to the list again.
     await a.mockInput.pressTab(); await a.flush();
     expect(a.renderer.root.findDescendantById("lyrics-panel")?.focused).toBe(false);
+  });
+});
+
+// Apple's timing for single words and syllables, as in Apple Music's own lyrics.
+describe("word by word", () => {
+  const sung = `<tt itunes:timing="Word"><body><div><p begin="10" end="14"><span begin="10" end="11">Hold</span> <span begin="11" end="11.5">on</span><span begin="11.5" end="12">ly</span> <span begin="13" end="14">me</span></p><p begin="15" end="16">No words timed</p></div></body></tt>`;
+
+  test("keeps each word's time, joins syllables, and leaves a line with an untimed start whole", () => {
+    const [line, plain] = parseTtml(sung)!.lines;
+    expect(line!.text).toBe("Hold only me");
+    expect(line!.words).toEqual([{ start: 10, end: 11, text: "Hold " }, { start: 11, end: 11.5, text: "on" }, { start: 11.5, end: 12, text: "ly " }, { start: 13, end: 14, text: "me" }]);
+    expect(plain!.words).toBeUndefined();
+  });
+
+  test("counts the letters sung, and rests between words", () => {
+    const line = parseTtml(sung)!.lines[0]!;
+    expect([9, 10, 10.5, 11, 11.25, 12, 12.5, 13.5, 14].map(time => sungLength(line, time))).toEqual([0, 0, 2, 5, 6, 10, 10, 11, 12]);
+    expect([9, 10.5, 12.5, 14].map(time => nextSung(line, time))).toEqual([10, 10.5, 13, Infinity]);
+  });
+
+  test("the song's clock finds the time between reports in whole seconds", () => {
+    let now = 0;
+    const clock = new SongClock(() => now);
+    // The song started at 0.4 s, and the player reports whole seconds at uneven moments.
+    for (const at of [1500, 2450, 3600, 4390, 5700, 6395, 7410]) { now = at; clock.report(Math.floor(at / 1000 - 0.4), true, 200); }
+    expect(Math.abs(clock.position() - 7.01)).toBeLessThan(0.08);
+    // A seek far away counts at once, and a pause stands still.
+    now = 8000; clock.report(90, true, 200); expect(clock.position()).toBeGreaterThanOrEqual(90); expect(clock.position()).toBeLessThan(91);
+    now = 9000; clock.report(91, false, 200); now = 20000; expect(clock.position()).toBe(91);
+  });
+
+  test("a late report in fractions moves the clock a little, never a jump", () => {
+    let now = 1000;
+    const clock = new SongClock(() => now);
+    clock.report(10.01, true, 200);
+    now = 2000; clock.report(10.91, true, 200);
+    expect(clock.position()).toBeGreaterThan(10.95); expect(clock.position()).toBeLessThan(11.01);
+    let before = clock.position();
+    for (; now < 6000; now += 33) { expect(clock.position()).toBeGreaterThanOrEqual(before); before = clock.position(); }
+  });
+
+  test("the pane colours the letters as they are sung", async () => {
+    const setup = await createTestRenderer({ width: 40, height: 12 }); cleanup.push(() => setup.renderer.destroy());
+    let now = 0; const timers: { run: () => void; at: number }[] = [];
+    const clock = { now: () => now, set: (run: () => void, wait: number) => { const timer = { run, at: now + wait }; timers.push(timer); return timer; }, clear: (timer: any) => { const index = timers.indexOf(timer); if (index >= 0) timers.splice(index, 1); } } as unknown as Clock;
+    const pane = new LyricsView(setup.renderer, new LyricsSource({ apple: async () => sung }), clock);
+    setup.renderer.root.add(pane.panel); cleanup.push(() => pane.dispose());
+    const playback: Playback = { state: "playing", nowPlaying: { name: "Song", artistName: "Artist", playParams: { id: "1", catalogId: "1" } } as any, time: { currentTime: 10.001, duration: 100 }, volume: 1, repeatMode: "none", shuffleMode: false };
+    pane.show(true); pane.sync(playback); await Bun.sleep(20); await setup.flush();
+    const lit = () => {
+      const line = setup.captureSpans().lines.find(line => line.spans.some(span => span.text.includes("H")))!;
+      return line.spans.filter(span => span.fg.equals(RGBA.fromHex(colour.accent))).map(span => span.text).join("").trimEnd();
+    };
+    const runTo = async (time: number) => { while (timers.length) { const next = timers[0]!; if (next.at > time) break; timers.shift(); now = next.at; next.run(); } now = time; await setup.flush(); };
+    await runTo(520); expect("Hold").toStartWith(lit()); expect(lit().length).toBe(2);
+    await runTo(1300); expect(lit()).toBe("Hold o");
+    await runTo(2500); expect(lit()).toBe("Hold only");
+    // Nothing is drawn while nobody sings: one timer waits for the next word.
+    expect(timers).toHaveLength(1); expect(timers[0]!.at).toBeGreaterThan(2900);
+    await runTo(3990); expect(lit()).toStartWith("Hold only m");
   });
 });

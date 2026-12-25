@@ -284,7 +284,15 @@ interface Cause { item?: number; position?: number; rate?: number }
 // of Apple's queue in parts of partSize once fewer than partAt songs are left.
 const windowSize = Number(process.env.PEEL_HIRES_WINDOW) || 500;
 const windowBefore = Math.floor(windowSize / 5), partSize = windowSize - windowBefore, partAt = Math.ceil(windowSize / 8);
+// A song the listener chooses goes to Apple in a short list first, since Apple Music switches to a
+// short list sooner: measured on a cold start, a list of 500 songs took 3.2 to 8.6 seconds to the
+// first sound, and one of 5 to 20 songs 1.9 to 3 seconds. The host adds the rest once the song plays.
+const firstSize = Math.min(windowSize, Number(process.env.PEEL_HIRES_FIRST) || 12), firstBefore = Math.min(windowBefore, 3);
+// How long Apple Music has to switch to that list before it gets the list again.
+const againAfter = Number(process.env.PEEL_HIRES_AGAIN_MS) || 4000;
 // Apple numbers each batch of songs it queues. An entry's ID is its batch times 2^32 plus its index.
+// Apple Music's queue answer lists the playing song and about this many after it.
+const viewSize = Number(process.env.PEEL_HIRES_VIEW) || 100;
 const batchOf = (id: number) => Math.floor(id / 2 ** 32);
 
 // A command that changes the queue or the playing song, sent when the connection closed or the
@@ -426,8 +434,12 @@ function catalogOf(song: Media) {
 // Recoveries from a stall or from silence write one line per event to stderr, which reaches the
 // journal of the host's unit. Normal playback writes nothing.
 const say = (text: string) => { process.stderr.write(`hires-recovery: ${text}\n`); };
+// Each chosen song also writes how long each step took until the music played, so a slow start
+// shows which step was slow.
+const sayTiming = (text: string) => { process.stderr.write(`hires-timing: ${text}\n`); };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`;
+const seconds = (ms: number) => `${(ms / 1000).toFixed(2)} s`;
 const clock = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
 
 // A queue as exportPlayback describes it and importPlayback takes it.
@@ -440,7 +452,7 @@ export async function runHiresHost() {
   const control = new Controller();
   const signIn = await readAppleSignIn();
   // A rejected sign-in is read again from Peel's settings, which the interface renews.
-  const apple = new AppleMusic(signIn.userToken, { storefront: signIn.storefront, renewUser: async () => (await readAppleSignIn()).userToken || undefined });
+  const apple = new AppleMusic(signIn.userToken, { renewUser: async () => (await readAppleSignIn()).userToken || undefined });
   const instance = crypto.randomUUID();
   // version says this is the hi-res host. build says which code it runs (src/build.ts).
   const version = "hires", build = hostBuild();
@@ -487,10 +499,10 @@ export async function runHiresHost() {
     const queue: { queueId: number; id: string; title: string }[] = (await control.request("queue")).queue ?? [];
     // An empty queue means Apple has nothing queued any more, so Peel's mirror empties too. Songs
     // of a long list not sent yet stay, so the list continues.
-    if (!queue.length) { order = []; entries.clear(); sent.clear(); removed.clear(); links.clear(); regroup([]); synced = Date.now(); return; }
+    if (!queue.length) { order = []; entries.clear(); sent.clear(); removed.clear(); links.clear(); regroup([]); planned.clear(); answered = 0; synced = Date.now(); return; }
     for (const item of queue) align(item);
     order = [...history(queue.map(item => item.queueId)), ...queue.map(item => item.queueId)];
-    widest = Math.max(widest, queue.length);
+    answered = queue.length; widest = Math.max(widest, answered);
     // Every entry in order has its own record: one the host sent has its song, and one Apple added
     // by itself has what Apple's answer names.
     const listed = new Map(queue.map(item => [item.queueId, item]));
@@ -510,7 +522,7 @@ export async function runHiresHost() {
   }
   // The most entries one of Apple's queue answers listed. Apple lists as many as it has, up to its
   // limit, so an answer with fewer lists the end of its queue.
-  let synced = 0, widest = 0;
+  let synced = 0, widest = 0, answered = 0;
 
   // The entries before the playing one, which is the first in Apple's answer listed. With shuffle
   // off, Apple keeps the order the host sent, so the entries the host saw before the playing one
@@ -684,13 +696,19 @@ export async function runHiresHost() {
     watchStall();
     watchStreams();
     watchNote();
-    if (rest.length && !extending && Date.now() >= extendAfter && upcoming() < partAt) {
+    // The rest of a short first list waits while its song starts, unless the listener moved on.
+    const holding = !!starting && Date.now() < holdParts;
+    if (rest.length && !extending && !holding && Date.now() >= extendAfter && upcoming() < partAt) {
       extending = true;
       void call("extend").catch(() => {}).finally(() => { extending = false; });
     }
+    if (late.length && !dropping && late.some(entry => lateBatch(entry) !== undefined)) {
+      dropping = true;
+      void call("dropLate").catch(() => {}).finally(() => { dropping = false; });
+    }
     return current;
   }
-  let busy = 0;
+  let busy = 0, dropping = false;
 
   // Apple went back to the start by itself after the last song played: nothing ran a command, the
   // song before was the last one and played, repeat is off, and Apple now waits paused at the
@@ -711,7 +729,11 @@ export async function runHiresHost() {
   let starting: { item: number; until: number } | undefined;
   function watchStart() {
     if (!starting) return;
-    if (Date.now() > starting.until || !wanted || current.item !== starting.item || current.state === PLAYING && (current.position ?? 0) > 0) { starting = undefined; return; }
+    if (current.state === PLAYING && (current.position ?? 0) > 0 && current.item === starting.item && timing) {
+      sayTiming(`first sound ${seconds(Date.now() - timing.start)} after the choice (${timing.steps.join(", ")})`);
+      timing = undefined;
+    }
+    if (Date.now() > starting.until || !wanted || current.item !== starting.item || current.state === PLAYING && (current.position ?? 0) > 0) { starting = undefined; timing = undefined; return; }
     if (busy || current.state !== PAUSED) return;
     starting = undefined;
     say(`Apple Music paused the new queue by itself, so it plays again: ${spot()}`);
@@ -919,12 +941,28 @@ export async function runHiresHost() {
     }
   }
 
-  // Waits until Apple Music plays the first song of a new queue: a new, valid entry at the start
-  // index of its batch, or the requested song. Android reports -1 while it has no entry.
-  async function settle(previous: number | undefined, start: number, id: string) {
-    const started = (state: Control) => state.item !== undefined && state.item >= 0 && state.item !== previous && (state.id === id || state.item % 2 ** 32 === start);
-    if (!await until(started, 8000)) throw new Error("Apple Music did not start the song.");
+  // Sends a new queue and waits until Apple Music plays its first song: a new, valid entry at the
+  // start index of its batch, or the requested song. Android reports -1 while it has no entry.
+  // Apple Music asks Apple about the songs of every queue and addition before it takes them. When
+  // that one request fails, it drops the songs and says so only inside the app, so the host sends
+  // them again. A chosen song's queue is short, so it is sent again sooner than a full one.
+  async function start(at: number, ids: string[], quick: boolean, ticket?: number) {
+    const previous = current.item, id = ids[at]!;
+    const started = (state: Control) => state.item !== undefined && state.item >= 0 && state.item !== previous && (state.id === id || state.item % 2 ** 32 === at);
+    const waits = quick ? [againAfter, againAfter, 6000] : [10000, 10000];
+    for (const [attempt, within] of waits.entries()) {
+      if (attempt) say(`Apple Music did nothing with a new queue for ${seconds(waits[attempt - 1]!)}, so it gets the queue again (${attempt + 1} of ${waits.length})`);
+      await control.request(`list ${at} ${ids.join(",")}`).catch(unless);
+      if (await until(state => started(state) || replaced(ticket), within)) { still(ticket); return; }
+    }
+    throw new Error("Apple Music did not start the song.");
   }
+  // A song the listener chooses while an earlier choice still starts takes its place, so the
+  // earlier one ends without an error. choices numbers them.
+  let choices = 0;
+  class Replaced extends Error {}
+  const replaced = (ticket?: number) => ticket !== undefined && ticket !== choices;
+  function still(ticket?: number) { if (replaced(ticket)) throw new Replaced("The listener chose another song."); }
 
   // Runs a command that changes the playing entry or position, and waits for it to show. A
   // change Apple never makes is an error, so a device that moves the music away knows.
@@ -997,7 +1035,26 @@ export async function runHiresHost() {
   // app then drops the song from a queue without a word, and every later song moves up one place,
   // so the host asks the catalog first, 300 IDs at a time, and keeps the answers for its life. A
   // song the catalog lost is matched like one that never had an ID. A failed request trusts the IDs.
+  // Songs the catalog had stay known for a week in catalog.json, so the first song after Peel
+  // opens usually needs no catalog request. A song the catalog lost since then is dropped by Apple
+  // Music, which a new queue handles as above.
   const inCatalog = new Map<string, boolean>();
+  const catalogWeek = 7 * 86400000;
+  const foundAt = (() => {
+    try {
+      const saved: Record<string, number> = JSON.parse(readFileSync(join(hiresHome, "catalog.json"), "utf8"));
+      return new Map(Object.entries(saved).filter(([, at]) => typeof at === "number" && Date.now() - at < catalogWeek));
+    } catch { return new Map<string, number>(); }
+  })();
+  for (const id of foundAt.keys()) inCatalog.set(id, true);
+  let catalogSave: ReturnType<typeof setTimeout> | undefined;
+  const saveCatalog = () => {
+    catalogSave ??= setTimeout(() => {
+      catalogSave = undefined;
+      const newest = [...foundAt].sort((a, b) => b[1] - a[1]).slice(0, 20000);
+      void writeJson("catalog.json", Object.fromEntries(newest)).catch(() => {});
+    }, 2000);
+  };
   async function checkCatalog(ids: string[]) {
     const unknown = [...new Set(ids.filter(id => !inCatalog.has(id)))];
     await Promise.all(Array.from({ length: Math.ceil(unknown.length / 300) }, async (_, part) => {
@@ -1009,14 +1066,19 @@ export async function runHiresHost() {
         // refusal, which would leave a whole list out. It is trusted like a failed request.
         if (!found.size && asked.length >= 10) return;
         for (const id of asked) inCatalog.set(id, found.has(id));
+        for (const id of found) foundAt.set(id as string, Date.now());
+        if (found.size) saveCatalog();
       } catch {}
     }));
   }
   // A song that needs a match and that now says nothing waits on is left out this time and matched
   // later, so a long list starts without a search for each such song. A library song whose catalog
   // ID is gone often still plays under its second ID, which needs no search.
-  async function playableSongs(songs: Media[], now: (at: number) => boolean = () => true) {
-    await checkCatalog(songs.flatMap(song => [catalogOf(song), song.reportingId]).filter((id): id is string => !!id));
+  // The catalog has at most `within` milliseconds to answer. Without an answer the IDs are trusted,
+  // since a song the listener chose should not wait for it.
+  async function playableSongs(songs: Media[], now: (at: number) => boolean = () => true, within?: number) {
+    const checked = checkCatalog(songs.flatMap(song => [catalogOf(song), song.reportingId]).filter((id): id is string => !!id));
+    await (within ? Promise.race([checked, sleep(within)]) : checked);
     const later: Media[] = [];
     const playable = await Promise.all(songs.map(async (song, at) => {
       const id = catalogOf(song);
@@ -1034,40 +1096,51 @@ export async function runHiresHost() {
   // out, and the next one plays instead. Returns the index in listed of the song that plays. Apple
   // gets at most windowSize songs, and the rest of a longer list waits in rest. Songs before the
   // window are left out, as if they had played before this queue.
-  async function playList(listed: Media[], index: number, marks: Set<number> = new Set()) {
-    const from = Math.max(0, Math.min(index - windowBefore, listed.length - windowSize)), to = from + windowSize;
-    const songs = await playableSongs(listed.slice(from, to), at => from + at === index);
+  // ticket is the number of the choice this list starts, when the listener chose a song.
+  async function playList(listed: Media[], index: number, marks: Set<number> = new Set(), quick = false, ticket?: number) {
+    const size = quick ? firstSize : windowSize, before = quick ? firstBefore : windowBefore;
+    const from = Math.max(0, Math.min(index - before, listed.length - size)), to = from + size;
+    const began = Date.now(), steps: string[] = [];
+    let mark = began;
+    const took = (what: string) => { steps.push(`${what} ${seconds(Date.now() - mark)}`); mark = Date.now(); };
+    const songs = await playableSongs(listed.slice(from, to), at => from + at === index, quick ? 1500 : undefined);
+    still(ticket);
+    took("catalog");
     let playable = songs.map((song, at) => ({ song, at: from + at, id: catalogOf(song) })).filter(entry => entry.id);
     if (!playable.length) {
-      if (to < listed.length) return playList(listed, to, marks);
+      if (to < listed.length) return playList(listed, to, marks, quick, ticket);
       throw new Error("Apple's catalog no longer has these songs, so hi-res cannot play them.");
     }
-    let start = playable.findIndex(entry => entry.at >= index);
-    if (start < 0) start = playable.length - 1;
-    let previous = current.item;
-    await control.request(`list ${start} ${playable.map(entry => entry.id).join(",")}`).catch(unless);
-    await settle(previous, start, playable[start]!.id!);
+    let first = playable.findIndex(entry => entry.at >= index);
+    if (first < 0) first = playable.length - 1;
+    await start(first, playable.map(entry => entry.id!), quick, ticket);
+    took(`switch to ${playable.length} songs`);
     // Apple dropped a song before the chosen one that the catalog check let through, so its entry
-    // at start is a later song. The list starts again at the chosen song, without the songs before.
-    if (current.id && current.id !== playable[start]!.id) {
-      playable = playable.slice(start); start = 0; previous = current.item;
-      await control.request(`list 0 ${playable.map(entry => entry.id).join(",")}`).catch(unless);
-      await settle(previous, 0, playable[0]!.id!);
+    // at first is a later song. The list starts again at the chosen song, without the songs before.
+    if (current.id && current.id !== playable[first]!.id) {
+      playable = playable.slice(first); first = 0;
+      await start(0, playable.map(entry => entry.id!), quick, ticket);
     }
     // A new queue usually starts by itself, but not always after a pause.
     const running = (state: Control) => state.state === PLAYING || state.state === BUFFERING || state.state === CONNECTING;
-    if (!running(current)) await step("play", running, "Apple Music did not start the song.");
+    const begin = () => step("play", state => running(state) || replaced(ticket), "Apple Music did not start the song.");
+    if (!running(current)) await (quick ? begin().catch(begin) : begin());
+    still(ticket);
+    took("play");
     starting = { item: current.item!, until: Date.now() + 10000 };
-    const base = current.item! - start;
+    timing = { start: began, steps };
+    // The rest of a short first list waits until the song plays, so adding it does not slow the start.
+    holdParts = quick && to < listed.length ? Date.now() + 10000 : 0;
+    const base = current.item! - first;
     order = playable.map((_, at) => base + at);
     playable.forEach((entry, at) => entries.set(base + at, { queueId: base + at, song: entry.song, added: marks.has(entry.at) }));
-    sent.clear(); removed.clear();
+    sent.clear(); removed.clear(); planned.clear();
     sent.set(batchOf(base), playable.map(entry => ({ song: entry.song, added: marks.has(entry.at) })));
     rest = listed.slice(to).map((song, at) => ({ song, added: marks.has(to + at), at: to + at }));
     if (shuffle) { mix(rest); unmixed(); }
     extendAfter = 0; part = undefined;
     await sync();
-    return playable[start]!.at;
+    return playable[first]!.at;
   }
 
   // The songs Apple has queued after the playing one, also those its answer does not list yet.
@@ -1079,15 +1152,22 @@ export async function runHiresHost() {
   function hidden() {
     const listed = new Set(order), ids: number[] = [];
     for (const [batch, songs] of sent) songs.forEach((_, index) => { const id = batch * 2 ** 32 + index; if (!listed.has(id) && !removed.has(id)) ids.push(id); });
-    return shuffle && groups.length ? arrange(ids, order.at(-1)) : ids;
+    if (shuffle && groups.length) return arrange(ids, order.at(-1));
+    return planned.size ? ids.sort((a, b) => (planned.get(a) ?? Infinity) - (planned.get(b) ?? Infinity) || 0) : ids;
   }
+  // The place of each entry the host knew after its last change to the queue. Songs added in the
+  // middle push others out of Apple's answer, and these keep their order here.
+  const planned = new Map<number, number>();
+  const plan = (ids: number[]) => { planned.clear(); ids.forEach((id, at) => planned.set(id, at)); };
   const mix = (list: Listed[]) => { for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j]!, list[i]!]; } };
 
   // Sends the next part of rest to the end of Apple's queue. Apple names the part in a new batch,
   // found in its queue afterwards by its songs. A part Apple ignored is sent again after a while,
   // unless it shows up then. Apple's queue that ended meanwhile starts again with the rest.
-  let extending = false, extendAfter = 0;
-  let part: { after: number; songs: Listed[] } | undefined;
+  let extending = false, extendAfter = 0, holdParts = 0;
+  // How long each step of the last chosen song took, until its first sound.
+  let timing: { start: number; steps: string[] } | undefined;
+  let part: { after: number; songs: Listed[]; sends: number } | undefined;
   async function extend() {
     if (!rest.length || upcoming() >= partAt || !order.length && !wanted) return;
     if (wanted && (!order.length || upcoming() === 0 && stopped(current))) {
@@ -1108,6 +1188,7 @@ export async function runHiresHost() {
       sent.set(batch, part.songs.map(entry => ({ song: entry.song, added: entry.added })));
       for (const id of order) if (batchOf(id) === batch) entries.set(id, { queueId: id, ...sent.get(batch)![id % 2 ** 32]! });
       rest = rest.filter(entry => !part!.songs.includes(entry));
+      if (part.sends > 1) expectLate(ids as string[], part.after, part.sends - 1);
       part = undefined;
       return true;
     };
@@ -1119,65 +1200,123 @@ export async function runHiresHost() {
       if (!playable.length) { rest = rest.slice(next.length); return; }
       // Songs left out of a part are gone from rest with it.
       rest = [...playable, ...rest.slice(next.length)];
-      part = { after: Math.max(...sent.keys(), ...order.map(batchOf)), songs: playable };
+      part = { after: Math.max(...sent.keys(), ...order.map(batchOf)), songs: playable, sends: 0 };
     }
+    if (part.sends++) say(`Apple Music did nothing with the next ${part.songs.length} songs of the list, so it gets them again`);
     await control.request(`add end ${part.songs.map(entry => catalogOf(entry.song)).join(",")}`).catch(unless);
     for (const end = Date.now() + 5000; Date.now() < end; await sleep(100)) {
       await sync();
       if (adopt()) return;
     }
-    extendAfter = Date.now() + 30000;
+    // With only a few songs left, the next try comes sooner.
+    extendAfter = Date.now() + (upcoming() > firstSize ? 30000 : 5000);
+  }
+
+  // An addition sent again can still arrive a second time, when Apple's answer to the first request
+  // was only late. after is the last batch before it was sent, and left how many may still come.
+  let late: { ids: string[]; after: number; left: number; until: number }[] = [];
+  const expectLate = (ids: string[], after: number, left: number) => { late.push({ ids, after, left, until: Date.now() + 60000 }); };
+  const reported = (id: number) => entries.get(id)?.song.catalogId;
+  // A batch Apple lists that the host did not take yet. Apple lists one in dropped until it has
+  // removed its songs.
+  const dropped = new Set<number>();
+  const newBatches = (after: number) => [...new Set(order.map(batchOf))].filter(batch => batch > after && !sent.has(batch) && !dropped.has(batch));
+  const entriesOf = (batch: number) => order.filter(id => batchOf(id) === batch);
+  const lateBatch = ({ ids, after }: { ids: string[]; after: number }) => newBatches(after).find(batch => entriesOf(batch).every(id => reported(id) === ids[id % 2 ** 32]));
+  // Takes the songs of a late addition out again, unless one of them plays already.
+  async function dropLate() {
+    await sync();
+    for (const entry of late) {
+      const batch = lateBatch(entry);
+      if (batch === undefined) continue;
+      entry.left--; dropped.add(batch);
+      say(`an addition arrived twice, so its ${entry.ids.length === 1 ? "second copy goes" : `${entry.ids.length} second copies go`}`);
+      for (const id of entry.ids.map((_, at) => batch * 2 ** 32 + at)) {
+        if (id === current.item) continue;
+        removed.add(id); forget([id]);
+        await control.request(`remove ${id}`).catch(unless);
+      }
+    }
+    late = late.filter(entry => entry.left > 0 && Date.now() < entry.until);
+  }
+
+  // Sends songs to the place after the playing one, and again while Apple Music does nothing with
+  // them. Returns their entries once its queue shows them. Songs it left out are missing there.
+  async function place(songs: Media[]): Promise<number[]> {
+    const ids = songs.map(song => catalogOf(song)!), after = Math.max(-1, ...sent.keys(), ...order.map(batchOf));
+    const waits = [againAfter, againAfter, againAfter];
+    for (const [attempt, within] of waits.entries()) {
+      if (attempt) say(`Apple Music did nothing with ${ids.length === 1 ? "an added song" : `${ids.length} added songs`} for ${seconds(within)}, so it gets ${ids.length === 1 ? "it" : "them"} again (${attempt + 1} of ${waits.length})`);
+      await control.request(`add next ${ids.join(",")}`).catch(unless);
+      for (const until = Date.now() + within; ; await sleep(60)) {
+        await sync();
+        const batch = arrived(ids, after);
+        if (batch !== undefined) {
+          if (attempt) expectLate(ids, after, attempt);
+          return adoptAdded(batch, songs);
+        }
+        if (Date.now() > until) break;
+      }
+    }
+    expectLate(ids, after, waits.length);
+    return [];
+  }
+  // The batch with these songs. Apple may name a song by an equivalent catalog ID, so a batch of
+  // the same size counts too, unless a part of the list or a late addition is still on its way.
+  function arrived(ids: string[], after: number) {
+    const batches = newBatches(after);
+    return batches.find(batch => { const listed = entriesOf(batch); return listed.filter(id => ids.includes(reported(id) ?? "")).length * 2 >= listed.length; })
+      ?? (part || late.length ? undefined : batches.find(batch => entriesOf(batch).length === ids.length));
+  }
+  function adoptAdded(batch: number, songs: Media[]) {
+    const listed = entriesOf(batch);
+    // Apple's answer ended within the batch, so the songs after it are there too.
+    const cut = answered >= viewSize && order.at(-1) === listed.at(-1);
+    let from = 0;
+    const taken = cut || listed.length >= songs.length ? songs : listed.map(id => {
+      const at = songs.findIndex((song, index) => index >= from && catalogOf(song) === reported(id));
+      if (at >= 0) from = at + 1;
+      return at >= 0 ? songs[at]! : entries.get(id)!.song;
+    });
+    sent.set(batch, taken.map(song => ({ song, added: true })));
+    for (const id of listed) if (taken[id % 2 ** 32]) entries.set(id, { queueId: id, song: taken[id % 2 ** 32]!, added: true });
+    return taken.map((_, at) => batch * 2 ** 32 + at);
   }
 
   // Adds songs after the playing one (next) or after the songs added before. Succeeds only once
-  // Apple's queue shows every song, each matched to its own new entry.
+  // Apple's queue has every song.
   async function insert(songs: Media[], next: boolean) {
-    const playable = (await playableSongs(songs)).filter(catalogOf);
+    const playable = (await playableSongs(songs, undefined, 1500)).filter(catalogOf);
     if (!playable.length) throw new Error(`Apple's catalog no longer has ${songs.length === 1 ? "this song" : "these songs"}, so hi-res cannot queue ${songs.length === 1 ? "it" : "them"}.`);
-    const known = new Set(order);
-    let target: number | undefined;
-    if (!next) {
-      const at = order.indexOf(current.item!);
-      let last = at;
-      while (last + 1 < order.length && entries.get(order[last + 1]!)?.added) last++;
-      if (last > at) target = order[last];
-    }
-    await control.request(`add next ${playable.map(catalogOf).join(",")}`).catch(unless);
-    // Apple names the inserted entries in a new batch. They are found in its queue afterwards.
+    const upcomingIds = () => { const ids = [...order, ...hidden()]; return ids.slice(ids.indexOf(current.item!) + 1); };
+    const isAdded = (id: number) => !!known(id)?.added;
+    let earlier: number[] = [];
+    if (!next) { const ids = upcomingIds(), end = ids.findIndex(id => !isAdded(id)); earlier = end < 0 ? ids : ids.slice(0, end); }
+    // Apple takes a limited number of songs at once. Each part goes right after the playing song,
+    // so the last part is sent first.
     let fresh: number[] = [];
-    for (const until = Date.now() + 5000; ; await sleep(100)) {
-      await sync();
-      // A song of the list that Apple lists only now, because the playing song changed, is not new.
-      fresh = order.filter(id => !known.has(id) && !sent.has(batchOf(id)));
-      if (fresh.length >= playable.length || Date.now() > until) break;
+    for (let end = playable.length; end > 0; end -= partSize) {
+      const before = [...order, ...hidden()], part = await place(playable.slice(Math.max(0, end - partSize), end));
+      if (!part.length) break;
+      fresh = [...part, ...fresh];
+      if (!shuffle) plan(before.toSpliced(before.indexOf(current.item!) + 1, 0, ...part));
     }
-    // Apple may name a song by an equivalent catalog ID. Exactly as many new entries as songs
-    // pair in order. Otherwise each song needs a new entry with its own ID, and the rest of the
-    // new entries, which another Peel may have added, keep the queue's own names.
-    const reported = (id: number) => entries.get(id)?.song.catalogId;
-    let pairs: [number, Media][] = [];
-    if (fresh.length === playable.length) pairs = fresh.map((id, at) => [id, playable[at]!]);
-    else {
-      const free = [...fresh];
-      for (const song of playable) {
-        const at = free.findIndex(id => reported(id) === catalogOf(song));
-        if (at >= 0) pairs.push([free.splice(at, 1)[0]!, song]);
-      }
+    // Play later: the new songs belong behind the songs added before them. The fewer ones move.
+    if (earlier.length && fresh.length) {
+      const move = async (id: number, beside: number, after: boolean) => {
+        unlink(id);
+        await control.request(`move ${id} ${beside} ${after ? 1 : 2}`).catch(unless);
+        // Behind the last entry Apple lists, the moved one is not listed any more.
+        await syncUntil(() => { const at = order.indexOf(beside); return at < 0 || after && at === order.length - 1 ? !order.includes(id) : order.indexOf(id) === at + (after ? 1 : -1); }, "Apple Music did not move the added songs.");
+      };
+      if (fresh.length <= earlier.length) { let last = earlier.at(-1)!; for (const id of fresh) { await move(id, last, true); last = id; } }
+      else for (const id of earlier) await move(id, fresh[0]!, false);
+      const moved = new Set([...earlier, ...fresh]), ids = [...order, ...hidden()].filter(id => !moved.has(id));
+      if (!shuffle) plan(ids.toSpliced(ids.indexOf(current.item!) + 1, 0, ...earlier, ...fresh));
     }
-    for (const [id, song] of pairs) entries.set(id, { queueId: id, song, added: true });
-    if (pairs.length < playable.length) {
-      throw new Error(pairs.length ? `Apple Music queued ${pairs.length} of ${playable.length} songs. Try again for the rest.`
-        : `Apple Music did not queue ${playable.length === 1 ? "the song" : "the songs"}. Try again.`);
-    }
-    // Play later: the new songs move behind the songs added before them, in order.
-    if (target !== undefined) {
-      let after = target;
-      for (const [id] of pairs) {
-        const behind = after;
-        await control.request(`move ${id} ${behind} 1`).catch(unless);
-        await syncUntil(() => order.indexOf(id) === order.indexOf(behind) + 1, "Apple Music did not move the added songs.");
-        after = id;
-      }
+    if (fresh.length < playable.length) {
+      throw new Error(fresh.length ? `Apple Music queued ${fresh.length} of ${playable.length} songs. Try again for the rest.`
+        : `Apple Music did not take ${playable.length === 1 ? "the song" : "the songs"} after three tries. Check the network, then try again.`);
     }
   }
 
@@ -1430,10 +1569,13 @@ export async function runHiresHost() {
     toggleShuffle: () => setShuffle(!shuffle),
     toggleRepeat: async () => { repeat = (repeat + 1) % 3; await control.request(`repeat ${repeat}`); },
     // A song inside its collection. Songs added and not heard yet stay queued after it.
-    play: async (items: Media[], index = 0) => {
+    play: async (items: Media[], index = 0, ticket?: number) => {
+      if (replaced(ticket)) return;
       wanted = true; notice = undefined;
-      const at = position(), waiting = order.slice(at + 1).map(id => entries.get(id)).filter(entry => entry?.added).map(entry => entry!.song);
-      const playing = await playList(items, index);
+      const at = position(), waiting = whole().slice(at + 1).filter(entry => entry.added).map(entry => entry.song);
+      let playing: number;
+      try { playing = await playList(items, index, new Set(), true, ticket); }
+      catch (error) { if (error instanceof Replaced) return; throw error; }
       if (playing !== index && items[index]) notice = `Hi-res cannot play "${items[index]!.name}", because Apple's catalog no longer has it or did not answer. The next song plays.`;
       // The new songs play either way, so a song that could not be queued again is only reported.
       if (waiting.length) await insert(waiting, true).catch(error => { notice = error instanceof Error ? error.message : String(error); });
@@ -1442,7 +1584,7 @@ export async function runHiresHost() {
     enqueue: async (items: Media[], next: boolean) => {
       if (finished || !order.length || current.item === undefined) {
         wanted = true;
-        await playList(items, 0, new Set(items.map((_, at) => at).slice(1)));
+        await playList(items, 0, new Set(items.map((_, at) => at).slice(1)), true);
         return;
       }
       await insert(items, next);
@@ -1456,6 +1598,7 @@ export async function runHiresHost() {
       unlink(id);
       await control.request(`move ${id} ${beside} ${after ? 1 : 2}`).catch(unless);
       await syncUntil(() => order.indexOf(id) === order.indexOf(beside) + (after ? 1 : -1), "Apple Music did not move the song.");
+      if (!shuffle) plan([...order, ...hidden()]);
     },
     remove: async (index: number, expected?: string) => {
       check(index, expected);
@@ -1477,15 +1620,15 @@ export async function runHiresHost() {
       const list = whole(), target = list[index]?.id;
       if (target === undefined) {
         const from = position();
-        await playList(list.slice(from).map(entry => entry.song), index - from, new Set(list.slice(from).flatMap((entry, at) => entry.added ? [at] : [])));
+        await playList(list.slice(from).map(entry => entry.song), index - from, new Set(list.slice(from).flatMap((entry, at) => entry.added ? [at] : [])), true);
         return;
       }
       await step(`skip ${target}`, state => state.item === target);
     },
     queue: () => ({ position: position(), items: whole().map((entry, index) => ({ ...describe(entry.song), added: index > position() && entry.added })) }),
     added: (offset = 0, limit = 100) => {
-      const at = position(), list = order.map((id, index) => ({ id, index })).filter(({ id, index }) => index > at && entries.get(id)?.added);
-      return { more: offset + limit < list.length, items: list.slice(offset, offset + limit).map(({ id, index }) => ({ ...describe(songOf(id)), queueIndex: index })) };
+      const at = position(), list = whole().map((entry, index) => ({ ...entry, index })).filter(({ added, index }) => index > at && added);
+      return { more: offset + limit < list.length, items: list.slice(offset, offset + limit).map(({ song, index }) => ({ ...describe(song), queueIndex: index })) };
     },
     position: () => ({ position: position(), total: order.length + hidden().length + rest.length }),
     exportPlayback: () => ({
@@ -1556,7 +1699,7 @@ export async function runHiresHost() {
         throw new Error(`${stage}: ${message(error)}`);
       }
     },
-    extend,
+    extend, dropLate,
     rating: async () => await readRating(playingSong()) ?? -1,
     rate: async (value: number, expected?: string) => {
       const song = playingSong(), path = ratingPath(song);
@@ -1685,7 +1828,8 @@ export async function runHiresHost() {
         }
         if (path === "/quit" && request.method === "POST") { setTimeout(() => void quit(), 10); return reply(200, null); }
         if (path === "/call" && request.method === "POST") {
-          const { method, args } = await request.json() as { method: string; args?: unknown[] };
+          const { method, args = [] } = await request.json() as { method: string; args?: unknown[] };
+          if (method === "play") return reply(200, await call(method, [args[0], args[1] ?? 0, ++choices]) ?? null);
           return reply(200, await call(method, args) ?? null);
         }
         return reply(404, { error: "Not found" });
@@ -1702,6 +1846,9 @@ export async function runHiresHost() {
       await control.request("shuffle 0");
       await read().catch(() => {});
       ready = true; control.error = undefined;
+      // Opens the connection to Apple's API and learns the account's country now, so the first song's
+      // catalog check does not wait for them.
+      void apple.request("v1/storefronts/$STOREFRONT").catch(() => {});
       break;
     } catch (error) {
       control.error = error instanceof Error ? error.message : String(error);

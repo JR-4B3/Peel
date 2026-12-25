@@ -1,6 +1,6 @@
 import { BoxRenderable, TextRenderable, StyledText, t, fg, bold, type CliRenderer, type MouseEvent } from "@opentui/core";
 import type { Model } from "../model";
-import { colour, icon } from "../theme";
+import { border, colour, icon, joined } from "./theme";
 import { ClickList } from "./click-list";
 import { ClearBox, type Row } from "./widgets";
 
@@ -16,7 +16,7 @@ export class DevicesPopup {
   private focusBefore?: Focusable;
 
   // changed redraws the key hints. restoreFocus runs when the popup closes and nothing had focus.
-  constructor(private renderer: CliRenderer, private model: Model, private changed: () => void, private restoreFocus: () => void) {}
+  constructor(private renderer: CliRenderer, private model: Model, private changed: () => void, private restoreFocus: () => void, private below: () => { x: number; y: number; width: number }) {}
 
   get open() { return !!this.view; }
 
@@ -32,7 +32,7 @@ export class DevicesPopup {
     this.focusBefore = ctx.currentFocusedRenderable;
     this.backdrop = new BoxRenderable(ctx, { id: "devices-backdrop", position: "absolute", left: 0, top: 0, width: "100%", height: "100%", zIndex: 90,
       onMouseDown: event => { event.stopPropagation(); this.close(); } });
-    this.view = new ClearBox(ctx, { id: "devices-view", position: "absolute", right: 1, top: 1, zIndex: 95, border: true, borderStyle: "rounded", borderColor: colour.accent, title: ` ${icon.devices} Play on `, titleColor: colour.text, bottomTitle: " ↑↓ choose  ⏎ play here  Esc close ", flexDirection: "column",
+    this.view = new ClearBox(ctx, { id: "devices-view", position: "absolute", left: 0, top: 1, zIndex: 95, border: true, borderStyle: border.style, borderColor: colour.accent, title: ` ${icon.devices} Play on `, titleColor: colour.text, flexDirection: "column",
       onMouseDown: (event: MouseEvent) => event.stopPropagation() } as any);
     this.list = new ClickList(ctx, "devices-list", 2);
     this.list.onSelection = () => this.changed();
@@ -76,7 +76,7 @@ export class DevicesPopup {
       const right = !device.paired ? "Pair" : !device.online ? "Offline" : summary?.state === "playing" ? "Playing" : summary?.state === "paused" ? "Paused" : device.output ? "Selected" : "";
       const description = !device.paired ? "Nearby. Enter pairs it with this computer."
         : !device.online ? `Open Peel on ${device.name} to play there.`
-        : summary?.song ? [summary.song, summary.artist].filter(Boolean).join("  /  ")
+        : summary?.song ? joined(summary.song, summary.artist)
         : device.self ? device.note ?? "This computer. Nothing playing." : "Nothing playing";
       rows.push({
         id: `device:${device.id}`, lead: !device.paired ? icon.link : controlled ? icon.speaker : icon.laptop,
@@ -98,9 +98,11 @@ export class DevicesPopup {
     const list = this.list, view = this.view;
     if (!list || !view) return;
     const rows = this.rows(), key = JSON.stringify(rows.map(row => [row.id, row.name, row.right, row.description, row.active, row.faint]));
-    const width = Math.min(56, this.renderer.terminalWidth - 4);
-    const height = Math.max(4, Math.min(rows.length * 2 + 2, this.renderer.terminalHeight - 10));
-    view.width = width; view.height = height;
+    // It opens under the devices button, with the right edges in line, and stays in the window.
+    const { terminalWidth: columns, terminalHeight: lines } = this.renderer, button = this.below();
+    const width = Math.min(56, columns), top = Math.max(0, Math.min(button.y + 2, lines - 4));
+    view.width = width; view.height = Math.max(3, Math.min(rows.length * 2 + 2, lines - top));
+    view.top = top; view.left = Math.max(0, Math.min(button.x + button.width + 2, columns) - width);
     if (key === this.key) return;
     this.key = key;
     list.setRows(rows);
@@ -117,13 +119,13 @@ export class PairingPrompt {
   draw() {
     const pairing = this.model.pairing;
     if (!pairing) { this.close(); return; }
-    const key = JSON.stringify([pairing.id, pairing.state, pairing.code, pairing.message]);
+    const key = JSON.stringify([pairing.id, pairing.state, pairing.code, pairing.message, this.renderer.terminalWidth, this.renderer.terminalHeight]);
     if (key === this.key && this.view) return;
     this.key = key;
     this.close(false);
-    const ctx = this.renderer, width = Math.min(52, ctx.terminalWidth - 4);
+    const ctx = this.renderer, width = Math.min(52, ctx.terminalWidth);
     const view = this.view = new ClearBox(ctx, { id: "pairing-view", position: "absolute", left: Math.max(0, Math.floor((ctx.terminalWidth - width) / 2)), top: Math.max(0, Math.floor(ctx.terminalHeight / 2) - 5),
-      width, height: 9, zIndex: 110, border: true, borderStyle: "rounded", borderColor: colour.accent,
+      width, height: Math.min(9, ctx.terminalHeight), overflow: "hidden", zIndex: 130, border: true, borderStyle: border.style, borderColor: colour.accent,
       title: ` ${icon.link} Pair with ${pairing.name} `, titleColor: colour.text, flexDirection: "column", alignItems: "center", paddingX: 2, paddingY: 1,
       bottomTitle: pairing.state === "confirm" ? " ⏎ pair  Esc cancel " : pairing.state === "done" || pairing.state === "failed" ? " Esc close " : " Esc cancel " } as any);
     const line = (content: string | StyledText, colourName = colour.muted, height = 1) => view.add(new TextRenderable(ctx, { content, fg: colourName, width: "100%", textAlign: "center", height, wrapMode: "word", flexShrink: 0, selectable: false } as any));
