@@ -64,7 +64,7 @@ const options = {
     hints: flag(false, "Shows the keys for what has focus in a line at the bottom. The shortcut window (?) always lists them."),
   },
   player: {
-    buttons: oneOf(["auto", "large", "small"], "auto", "large draws the playback buttons three rows tall. auto uses them where the window has room."),
+    buttons: oneOf(["auto", "large", "medium", "small"], "auto", "large draws the playback buttons three rows tall, medium two, and small one. auto uses medium where the window has room."),
     controls: some(controls, ["shuffle", "previous", "play", "next", "repeat"], "The playback buttons, from left to right."),
     cover: flag(true, "Shows the playing song's cover."),
     quality: flag(true, "Shows the stream's quality, such as Lossless · 48 kHz."),

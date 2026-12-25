@@ -384,10 +384,11 @@
       "additionalProperties": false,
       "properties": {
         "buttons": {
-          "description": "large draws the playback buttons three rows tall. auto uses them where the window has room.",
+          "description": "large draws the playback buttons three rows tall, medium two, and small one. auto uses medium where the window has room.",
           "enum": [
             "auto",
             "large",
+            "medium",
             "small"
           ],
           "default": "auto"

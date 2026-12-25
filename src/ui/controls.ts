@@ -1,10 +1,16 @@
 import { BoxRenderable, ImageRenderable, NativeImage, StyledText, TextRenderable, bg, fg, resolveImageRenderProtocol, type CliRenderer } from "@opentui/core";
 import { colour, icon, paper, type IconName } from "./theme";
 
-// The playback buttons. Large ones are three rows tall. Terminals that show images get them drawn
+// The playback buttons. Large ones are three rows tall, and medium ones are drawn two rows tall in
+// the middle of the same three rows, which all answer a click. Terminals that show images get them drawn
 // at the screen's own pixels. The others get the same shapes from quarter blocks, which every
 // monospaced font has. Small ones are one row and three cells wide, so they are easy to hit.
 export type Shape = "play" | "pause" | "previous" | "next" | "rewind" | "forward" | "shuffle" | "repeat" | "repeatOne";
+
+export type Size = "large" | "medium" | "small";
+// How much of the three rows the drawing fills, as an image and in quarter blocks. The blocks have
+// no circle around them and lose their shape when they are too small.
+const scales = { large: { image: 1, blocks: 1.75 }, medium: { image: 0.7, blocks: 1.4 } };
 
 type Point = readonly [number, number];
 // Shapes are drawn around 0,0 and reach from -1 to 1 down the button's three rows.
@@ -35,14 +41,14 @@ const channels = (hex: string) => [1, 3, 5].map(at => parseInt(hex.slice(at, at 
 
 // Play and pause sit on a filled circle. Everything else is the shape alone, with a dot under
 // shuffle and repeat while they are on. ground fills what is left. Without it the terminal shows.
-export function drawShape(shape: Shape, width: number, height: number, tint: string, options: { ink?: string; dot?: boolean; ground?: string } = {}) {
+export function drawShape(shape: Shape, width: number, height: number, tint: string, options: { ink?: string; dot?: boolean; ground?: string; scale?: number } = {}) {
   const pixels = new Uint8Array(width * height * 4), fill = channels(tint), ink = channels(options.ink ?? tint), inside = shapes[shape];
   const ground = options.ground ? channels(options.ground) : undefined;
-  const unit = height / 2, samples = 4;
+  const middle = height / 2, unit = middle * (options.scale ?? 1), samples = 4;
   for (let py = 0; py < height; py++) for (let px = 0; px < width; px++) {
     let filled = 0, drawn = 0;
     for (let sy = 0; sy < samples; sy++) for (let sx = 0; sx < samples; sx++) {
-      const x = (px + (sx + 0.5) / samples - width / 2) / unit, y = (py + (sy + 0.5) / samples - unit) / unit;
+      const x = (px + (sx + 0.5) / samples - width / 2) / unit, y = (py + (sy + 0.5) / samples - middle) / unit;
       if (inside(x, y)) drawn++;
       else if (options.ink ? Math.hypot(x, y) <= 0.96 : options.dot && Math.hypot(x, y - 0.68) <= 0.075) filled++;
     }
@@ -56,8 +62,8 @@ export function drawShape(shape: Shape, width: number, height: number, tint: str
 }
 
 const quarters = " ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█";
-// The shape in quarter blocks, enlarged to fill the rows, since it has no circle around it.
-export function blockShape(shape: Shape, width: number, rows: number, scale = 1.75) {
+// The shape in quarter blocks.
+export function blockShape(shape: Shape, width: number, rows: number, scale: number) {
   const inside = shapes[shape], unit = rows / 2;
   const covered = (left: number, top: number) => {
     let hits = 0;
@@ -78,7 +84,7 @@ export function blockShape(shape: Shape, width: number, rows: number, scale = 1.
 const glyphs: Record<Shape, IconName> = { play: "play", pause: "pause", previous: "previous", next: "next", rewind: "rewind", forward: "forward", shuffle: "shuffle", repeat: "repeat", repeatOne: "repeatOne" };
 
 export class Control extends BoxRenderable {
-  large = false;
+  private shown: Size = "small";
   private hovered = false;
   private shape: Shape;
   private lit = false;
@@ -95,32 +101,33 @@ export class Control extends BoxRenderable {
 
   private get main() { return this.name === "play-pause"; }
   private get toggle() { return this.name === "shuffle" || this.name === "repeat"; }
+  private get large() { return this.shown !== "small"; }
   // The cells the button takes. Play has a circle, which is as wide as it is tall.
-  static cells(name: string, large: boolean) { return !large ? 3 : name === "play-pause" ? 7 : 5; }
+  static cells(name: string, size: Size) { return size === "small" ? 3 : size === "large" && name === "play-pause" ? 7 : 5; }
 
   set(shape: Shape, on = false) { this.shape = shape; this.lit = on; this.paint(); }
-  size(large: boolean) { this.large = large; this.width = Control.cells(this.name, large); this.height = large ? 3 : 1; this.paint(); }
+  size(size: Size) { this.shown = size; this.width = Control.cells(this.name, size); this.height = this.large ? 3 : 1; this.paint(); }
 
   // Runs again when the terminal says what it can show or its cells change size.
   paint() {
     if (this.isDestroyed) return;
     const tint = this.main ? colour.accent : this.hovered ? colour.text : this.toggle && this.lit ? colour.accent : colour.muted;
-    const terminal = this.terminal, resolution = terminal.resolution, cells = Control.cells(this.name, this.large);
+    const terminal = this.terminal, resolution = terminal.resolution, cells = Control.cells(this.name, this.shown), scale = this.shown === "medium" ? scales.medium : scales.large;
     const drawn = this.large && !!resolution && resolveImageRenderProtocol("auto", terminal.capabilities, true) === "kitty";
     const w = drawn ? Math.max(1, Math.round(cells * resolution!.width / terminal.terminalWidth)) : 0, h = drawn ? Math.max(1, Math.round(3 * resolution!.height / terminal.terminalHeight)) : 0;
-    const key = [this.shape, this.lit, tint, this.large, w, h, this.main && this.hovered].join();
+    const key = [this.shape, this.lit, tint, this.shown, w, h, this.main && this.hovered].join();
     if (key === this.painted) return;
     this.painted = key;
     if (drawn && w * h < 4e6) {
       this.clear("lines");
-      const pixels = drawShape(this.shape, w, h, this.main && this.hovered ? colour.text : tint, { ...this.main ? { ink: colour.ink } : { dot: this.lit }, ground: paper.fill });
+      const pixels = drawShape(this.shape, w, h, this.main && this.hovered ? colour.text : tint, { ...this.main ? { ink: colour.ink } : { dot: this.lit }, ground: paper.fill, scale: scale.image });
       const picture = NativeImage.fromRgba(pixels, w, h);
       if (!this.image) { this.image = new ImageRenderable(terminal, { position: "absolute", left: 0, top: 0, width: cells, height: 3, fit: "fill", source: picture }); this.add(this.image); }
       else this.image.source = picture;
       return;
     }
     this.clear("image");
-    const rows = this.large && !this.toggle ? blockShape(this.shape, cells, 3) : undefined;
+    const rows = this.large && !this.toggle ? blockShape(this.shape, cells, 3, scale.blocks) : undefined;
     const glyph = icon[this.toggle && !this.lit ? this.shape === "shuffle" ? "shuffleOff" : "repeatOff" : glyphs[this.shape]];
     // The small play button is a filled tag, so it stands out as the large one does.
     const content = rows ? rows.map(row => new StyledText([fg(this.main && this.hovered ? colour.text : tint)(row || " ")]))

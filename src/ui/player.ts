@@ -1,7 +1,7 @@
 import { BoxRenderable, StyledText, TextRenderable, bold, fg, type CliRenderer, type MouseEvent } from "@opentui/core";
 import type { Model } from "../model";
 import { duration } from "../types";
-import { Control } from "./controls";
+import { Control, type Size } from "./controls";
 import type { ControlName, Look } from "./look";
 import { colour, icon, joined } from "./theme";
 import { Button, Cover, fit, tag } from "./widgets";
@@ -17,8 +17,8 @@ export interface PlayerActions {
 const width = (text: string) => Bun.stringWidth(text);
 
 // The player: cover, song, playback buttons, sound and progress. It has three arrangements:
-//   wide     the song at the left, large buttons in the middle of the window, the sound at the right
-//   stacked  large buttons on rows of their own, for tall windows that are not wide enough
+//   wide     the song at the left, tall buttons in the middle of the window, the sound at the right
+//   stacked  tall buttons on rows of their own, for tall windows that are not wide enough
 //   small    everything on one row each
 // Every part gets its place in whole cells from what the others leave, so none can overlap.
 type Arrangement = "wide" | "stacked" | "small";
@@ -30,6 +30,7 @@ export class PlayerPanel {
   // The buttons besides the playback ones, for the check that none is cut off.
   readonly buttons: Button[] = [];
   arrangement: Arrangement = "small";
+  private size: Size = "small";
   private title: TextRenderable;
   private artist: TextRenderable;
   private album: TextRenderable;
@@ -86,9 +87,9 @@ export class PlayerPanel {
   }
 
   // The buttons that fit in some cells. Shuffle and repeat leave first, then the 10-second ones.
-  private fitting(room: number, large: boolean, gap: number) {
+  private fitting(room: number, size: Size, gap: number) {
     let shown = this.controls;
-    const cells = () => shown.reduce((total, control) => total + Control.cells(control.name, large) + gap, -gap);
+    const cells = () => shown.reduce((total, control) => total + Control.cells(control.name, size) + gap, -gap);
     for (const names of [["rewind", "forward"], ["shuffle", "repeat"], ["previous"], ["next"]]) { if (cells() <= room) break; shown = shown.filter(control => !names.includes(control.name)); }
     return { shown, cells: Math.max(0, cells()) };
   }
@@ -96,18 +97,19 @@ export class PlayerPanel {
   // Chooses the arrangement for the window and returns the rows the player takes.
   layout(columns: number, height: number) {
     this.columns = columns;
-    const room = columns - 4, large = this.fitting(1000, true, 2).cells, wants = this.look.buttons;
+    const wants = this.look.buttons, tall: Size = wants === "large" ? "large" : "medium";
+    const room = columns - 4, own = this.fitting(1000, tall, tall === "large" ? 2 : 1).cells, always = wants === "large" || wants === "medium";
     const shape = this.cellShape(columns, height);
     const side = (rows: number) => this.look.cover ? Math.max(2, Math.round(rows * shape)) + 2 : 0;
     this.arrangement = wants === "small" ? "small"
-      : columns >= 84 && room - side(5) - large >= 36 && height >= (wants === "large" ? 18 : 28) ? "wide"
-      : room >= large && height >= (wants === "large" ? 20 : 32) ? "stacked" : "small";
+      : columns >= 84 && room - side(5) - own >= 36 && height >= (always ? 18 : 28) ? "wide"
+      : room >= own && height >= (always ? 20 : 32) ? "stacked" : "small";
     this.rows = this.arrangement === "wide" ? 5 : this.arrangement === "stacked" ? 6 : columns < 76 ? 3 : 4;
     // A stacked player in a narrow window gives the cover's cells to the song.
     this.coverWidth = this.look.cover && columns >= (this.arrangement === "stacked" ? 60 : 48) ? side(this.rows) - 2 : 0;
     this.panel.height = this.rows + 1;
     this.cover.setSize(Math.max(1, this.coverWidth), this.rows);
-    for (const control of this.controls) control.size(this.arrangement !== "small");
+    for (const control of this.controls) control.size(this.size = this.arrangement === "small" ? "small" : tall);
     this.draw();
     return this.rows + 1;
   }
@@ -174,18 +176,18 @@ export class PlayerPanel {
     // rows beside the cover use, right not included.
     const left = 1 + (this.coverWidth ? this.coverWidth + 2 : 0), right = this.columns - 3, room = Math.max(0, right - left);
     this.place(this.cover, 1, 0, this.coverWidth);
-    const wide = this.arrangement === "wide", narrow = this.arrangement === "small" && this.columns < 76, large = this.arrangement !== "small";
-    const gap = narrow ? 1 : 2, name = song ? song.name ?? "Untitled" : idle[0] ?? "Nothing playing";
-    const { shown, cells } = this.fitting(room, large, gap);
+    const wide = this.arrangement === "wide", narrow = this.arrangement === "small" && this.columns < 76;
+    const gap = narrow || this.size === "medium" ? 1 : 2, name = song ? song.name ?? "Untitled" : idle[0] ?? "Nothing playing";
+    const { shown, cells } = this.fitting(room, this.size, gap);
     for (const control of this.controls) if (!shown.includes(control)) control.visible = false;
     // The middle of the window, unless that leaves too little for the song at the left.
     const middle = Math.floor((this.columns - cells) / 2) - 1;
     const start = wide && middle - left >= 20 && right - middle - cells >= 16 ? middle : left + Math.max(0, Math.floor((room - cells) / 2));
     const controlRow = wide ? 0 : this.arrangement === "stacked" ? 2 : narrow ? 1 : 2;
     let x = start;
-    for (const control of shown) { const own = Control.cells(control.name, large); this.place(control, x, controlRow, own); x += own + gap; }
+    for (const control of shown) { const own = Control.cells(control.name, this.size); this.place(control, x, controlRow, own); x += own + gap; }
 
-    // The song's side and the sound's side. Beside large buttons each has its own columns, and
+    // The song's side and the sound's side. Beside tall buttons each has its own columns, and
     // otherwise they share the row.
     const songEnd = wide ? start - 3 : right, soundStart = wide ? start + cells + 3 : left;
 
@@ -193,10 +195,12 @@ export class PlayerPanel {
     // goes only where the song would have less than 12.
     const line = narrow && song?.artistName ? `${name}  ${song.artistName}` : name;
     const marks = song ? 5 : 0;
-    const labels = this.look.quality && song && model.connected ? this.qualityLabels() : [];
+    // A chosen song shows at once, with a spinner in place of its quality until its sound starts.
+    const spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"[Math.floor(Date.now() / 100) % 10]!;
+    const labels = song && model.choosing ? [`${spinner} Loading`, spinner] : this.look.quality && song && model.connected ? this.qualityLabels() : [];
     const fits = (cells: number) => labels.find(label => width(label) + 2 <= (wide ? right - soundStart : room - marks - Math.min(cells, width(line)) - 2));
     const quality = fits(24) ?? fits(12), tagged = quality ? width(quality) + 2 : 0;
-    this.place(this.quality, right - tagged, 0, tagged, quality ? tag(quality, model.player.lossless && !this.resampled() ? colour.accent : colour.muted) : undefined);
+    this.place(this.quality, right - tagged, 0, tagged, quality ? tag(quality, !model.choosing && model.player.lossless && !this.resampled() ? colour.accent : colour.muted) : undefined);
     const titleRoom = Math.max(1, (wide ? songEnd - left : room - (tagged ? tagged + 2 : 0)) - marks);
     const title = fit(name, titleRoom), rest = narrow && song?.artistName && title === name ? titleRoom - width(name) - 2 : 0;
     const artist = rest >= 4 ? fit(song!.artistName!, rest) : "";
@@ -215,7 +219,7 @@ export class PlayerPanel {
     this.place(this.louder, bar ? first + 11 : right - 1, 1, volume ? 1 : 0);
     this.place(this.volume, bar ? right - 4 : first + 2, 1, volume ? 4 : 0, new StyledText([fg(colour.muted)(`${Math.round(state.volume * 100)}%`.padStart(4))]));
 
-    // The artist and the album. Beside large buttons each has a row.
+    // The artist and the album. Beside tall buttons each has a row.
     const soundCells = (volume ? sound + 2 : 0) + (lyrics ? 3 : 0), aboutRoom = Math.max(1, wide ? songEnd - left : room - soundCells);
     const second = narrow ? "" : song ? wide ? song.artistName ?? "" : joined(song.artistName, song.albumName) : wide ? idle[1] ?? "" : idle.slice(1).join(" ");
     const third = !wide ? "" : song ? song.albumName ?? "" : idle[2] ?? "";

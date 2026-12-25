@@ -31,7 +31,7 @@ const android = {
   // A seek shows only after this many milliseconds, as a slow seek right after a restart.
   seekDelay: 0,
   // The next play starts buffering, then Apple pauses by itself.
-  undoPlay: false,
+  undoPlay: false, ignoreLists: 0,
   // Like Apple Music, the controller ignores a list or addition of more songs than limit, and its
   // queue answer lists only the playing entry and the next view - 1. The host's window is the
   // same size in these tests.
@@ -84,7 +84,7 @@ const silence = (times: number) => {
 };
 function reset() {
   // Queue IDs keep counting, as Apple's do: a new queue never reuses an old entry's ID.
-  Object.assign(android, { selected: 0, position: 0, state: 2, volume: 1, queue: [], partialAdd: false, splitAt: undefined, commands: [], stall: 0, restarts: 0, seekDelay: 0, undoPlay: false, noSessionUntil: 0,
+  Object.assign(android, { selected: 0, position: 0, state: 2, volume: 1, queue: [], partialAdd: false, splitAt: undefined, commands: [], stall: 0, restarts: 0, seekDelay: 0, undoPlay: false, ignoreLists: 0, noSessionUntil: 0,
     repeat: 0, shuffle: false, unshuffled: undefined, error: undefined, songRate: undefined, rateItem: undefined });
   silence(0); streamRate(96000); muteStream(false); noStream(false); oldStream();
   android.ignore.clear(); android.fail.clear(); android.dropAfter.clear(); android.drops.clear(); android.gone.clear();
@@ -99,6 +99,7 @@ const batchOf = (ids: string[]) => { android.batch++; return ids.filter(id => !a
 function apply(name: string, args: string[]): unknown {
   if (!["ping", "rate", "restart"].includes(name) && Date.now() < android.noSessionUntil) return { error: "no-session" };
   if (android.ignore.has(name)) return undefined;
+  if (name === "list" && android.ignoreLists > 0) { android.ignoreLists--; return undefined; }
   if (android.fail.has(name) || android.fail.has([name, ...args].join(" "))) return { error: `simulated ${name} failure` };
   switch (name) {
     case "ping": return { ok: true };
@@ -252,7 +253,7 @@ beforeAll(async () => {
   hostErrors = openSync(join(temporary, "host.log"), "a");
   host = Bun.spawn([process.execPath, new URL("../src/hires.ts", import.meta.url).pathname, "--hires-host"], {
     env: { ...process.env, PEEL_HIRES_HOME: home, PEEL_HIRES_PORT: String(port), PEEL_HIRES_COMMAND: command,
-      PEEL_CONFIG_DIR: join(temporary, "config"), PEEL_CACHE_DIR: cache, APPLE_MUSIC_USER_TOKEN: "offline", PEEL_HIRES_STALL_MS: "300", PEEL_HIRES_SILENCE_MS: "300", PEEL_HIRES_WINDOW: "20",
+      PEEL_CONFIG_DIR: join(temporary, "config"), PEEL_CACHE_DIR: cache, APPLE_MUSIC_USER_TOKEN: "offline", PEEL_HIRES_STALL_MS: "300", PEEL_HIRES_SILENCE_MS: "300", PEEL_HIRES_WINDOW: "20", PEEL_HIRES_AGAIN_MS: "600",
       PEEL_HIRES_SILENCE_AGAIN_MS: "4000", PEEL_HIRES_NOTE_MS: "3000", XDG_STATE_HOME: join(temporary, "state"),
       APPLE_MUSIC_API_BASE: api.url.toString(), PEEL_OWNER: String(process.pid), PATH: join(temporary, "bin") },
     stdout: "ignore", stderr: hostErrors,
@@ -323,13 +324,14 @@ test.skipIf(!supported)("a list longer than Apple Music takes plays in parts, in
   await call("importPlayback", { items: [song("999")], playing: true });
   android.commands = [];
   expect((await call("play", longList.map(id => song(id)), 30)).status).toBe(200);
-  // Apple gets a window around the chosen song, small enough that it does not ignore it.
+  // Apple first gets a short window around the chosen song, with three songs before it, so the
+  // song starts sooner.
   expect(android.commands.filter(command => command.startsWith("list "))).toHaveLength(1);
-  expect(android.queue).toHaveLength(20);
+  expect(android.queue.map(entry => entry.id)).toEqual(longList.slice(27, 39));
   expect(android.queue[android.selected]?.id).toBe("1030");
   // The queue lists the rest of the list, also the songs Apple does not list or has not got yet.
   const queue = (await call("queue")).body;
-  expect(queue.items.map((item: any) => item.id)).toEqual(longList.slice(26));
+  expect(queue.items.map((item: any) => item.id)).toEqual(longList.slice(27));
   expect(queue.items[queue.position].id).toBe("1030");
   expect(queue.items.at(-1).attributes.name).toBe("Song 1059");
 
@@ -1187,6 +1189,29 @@ test.skipIf(!supported)("the state reports the rate of Apple Music's stream in P
   // The controller has not said which rate the song has, so the state names none.
   expect(state.playback.sampleRate).toBeUndefined();
 }, 20000);
+
+test.skipIf(!supported)("a queue Apple Music does nothing with is sent again, so one choice plays the song", async () => {
+  await play("550");
+  android.commands = []; android.ignoreLists = 1;
+  const began = Date.now();
+  await play("551", "552");
+  expect(Date.now() - began).toBeLessThan(2000);
+  expect(android.commands.filter(command => command.startsWith("list "))).toHaveLength(2);
+  expect((await send("/state")).body.playback).toMatchObject({ state: "playing", nowPlaying: { playParams: { id: "551" } } });
+});
+
+test.skipIf(!supported)("a song chosen while an earlier choice still starts takes its place at once", async () => {
+  await play("560");
+  android.ignoreLists = 1;
+  const first = call("play", [song("561")], 0);
+  await Bun.sleep(100);
+  const began = Date.now(), second = await call("play", [song("562")], 0);
+  // It does not wait until the earlier choice gives up, and that one ends without an error.
+  expect(Date.now() - began).toBeLessThan(500);
+  expect([(await first).status, second.status]).toEqual([200, 200]);
+  expect(android.queue[android.selected]?.id).toBe("562");
+  expect((await send("/state")).body.playback.error).toBeUndefined();
+});
 
 test.skipIf(!supported)("a new queue that Apple pauses by itself right after the play gets one more play", async () => {
   android.state = 2;

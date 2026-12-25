@@ -279,3 +279,17 @@ test("nothing outside src/ui and the entry point uses the terminal interface", a
     expect(/from "@opentui|from "\.\/ui|import\("\.\/ui/.test(text), name).toBe(false);
   }
 });
+
+test("a chosen song says that it loads until it plays, and the buttons come in three sizes", async () => {
+  const app = await open();
+  const model = app.model as any;
+  model.choose({ id: "9", type: "songs", name: "Late Start", artist: "Skrillex", album: "", duration: 100 }); await app.flush();
+  expect(app.captureCharFrame()).toMatch(/Loading/); expect(app.captureCharFrame()).toContain("Late Start");
+  model.unchoose(); await waitFor(() => !app.model.choosing); await model.refresh(); await app.flush();
+  expect(app.captureCharFrame()).not.toMatch(/Loading/);
+  app.resize(140, 40); await app.flush();
+  const sizes = async (buttons: string) => { await writeFile(lookFile(app.dir), JSON.stringify({ player: { buttons } })); await waitFor(() => app.shell.ui.look.player.buttons === buttons); await app.flush(); const play = app.find("play-pause"); return [play.width, play.height]; };
+  expect(await sizes("large")).toEqual([7, 3]);
+  expect(await sizes("medium")).toEqual([5, 3]);
+  expect(await sizes("small")).toEqual([3, 1]);
+});

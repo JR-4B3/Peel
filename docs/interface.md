@@ -70,7 +70,7 @@ The `?` window lists the keys as you set them. The keys for what you are looking
 
 | Option | Values | Default | What it does |
 | --- | --- | --- | --- |
-| `player.buttons` | `auto`, `large`, `small` | `"auto"` | large draws the playback buttons three rows tall. auto uses them where the window has room. |
+| `player.buttons` | `auto`, `large`, `medium`, `small` | `"auto"` | large draws the playback buttons three rows tall, medium two, and small one. auto uses medium where the window has room. |
 | `player.controls` | A list of `shuffle`, `previous`, `rewind`, `play`, `forward`, `next`, `repeat` | `["shuffle","previous","play","next","repeat"]` | The playback buttons, from left to right. |
 | `player.cover` | `true`, `false` | `true` | Shows the playing song's cover. |
 | `player.quality` | `true`, `false` | `true` | Shows the stream's quality, such as Lossless · 48 kHz. |
