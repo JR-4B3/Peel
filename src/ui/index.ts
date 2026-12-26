@@ -132,7 +132,7 @@ export class PeelUI {
     this.lastStatus = model.statusCount;
     this.settings = {
       model, look, forgetAsked: 0, openDevices: () => this.devices.toggle(true), changeLook: options.changeLook, file: options.file, problems: options.problems ?? [],
-      choose: (title, values) => this.choose(title, values), openShortcuts: () => this.openShortcuts(), openFile: () => options.openFile?.(),
+      choose: (title, values) => this.choose(title, values), openShortcuts: () => this.openShortcuts(), arrangeHome: () => this.arrangeHome(), openFile: () => options.openFile?.(),
     };
     this.devices = new DevicesPopup(renderer, model, () => this.drawHints(), () => this.focusContent(), () => { const button = this.topBar.devicesButton; return { x: button.x, y: button.y, width: button.width }; });
     this.pairing = new PairingPrompt(renderer, model, () => this.drawHints());
@@ -209,6 +209,7 @@ export class PeelUI {
     this.grid = new CoverGrid(renderer, "grid", look.lists.covers);
     this.grid.onActivate = media => void model.activate(media);
     this.grid.onMenu = (media, at) => this.openMenu(media, at);
+    this.grid.onShelfMenu = (id, at) => this.openShelfMenu(id, at);
     this.grid.onNearEnd = () => { if (model.more && !model.loading) void model.load(true); };
     this.trackPanel.add(this.grid);
 
@@ -295,7 +296,10 @@ export class PeelUI {
   // Gives every part its place for the window's size. A window too low for everything keeps the
   // player first, then the content, then the search field.
   private resizeLayout() {
-    this.pixels = JSON.stringify(this.renderer.resolution);
+    const pixels = JSON.stringify(this.renderer.resolution);
+    // The shape of the cells decides how wide a square cover is.
+    if (pixels !== this.pixels) this.grid.draw();
+    this.pixels = pixels;
     const width = this.renderer.terminalWidth, height = this.renderer.terminalHeight, { layout } = this.look;
     const player = this.player.panel.visible ? this.player.layout(width, height) : 0;
     this.narrow = layout.sidebar === "tabs" || width < narrowest || width - layout.sidebarWidth < 52;
@@ -421,7 +425,7 @@ export class PeelUI {
       const size = this.look.lists.covers, share = Math.min(model.shown.length * this.tracks.rowHeight, Math.floor(free * 0.35));
       covers = CoverGrid.rowsFor(count, inner, free - Math.max(few, share), size) || CoverGrid.rowsFor(count, inner, Math.min(free - few, count * 11 - 1), size === "auto" ? size : "small");
     }
-    const most = covers ? Math.floor((free - covers) / this.tracks.rowHeight) : beside ? this.headerHeight - 2 - title : model.view === "search" ? Math.max(3, Math.floor(panel * 0.35 / this.tracks.rowHeight)) : panel >= 22 ? 5 : panel >= 16 ? 3 : 2;
+    const most = covers ? Math.floor((free - covers) / this.tracks.rowHeight) : beside ? this.headerHeight - 3 - title : model.view === "search" ? Math.max(3, Math.floor(panel * 0.35 / this.tracks.rowHeight)) : panel >= 22 ? 5 : panel >= 16 ? 3 : 2;
     // The list never takes the last rows of the panel from the header.
     const shown = Math.max(1, Math.min(model.shown.length, most, Math.floor((panel - (header && !beside ? this.headerHeight : 0) - 2 - title) / this.tracks.rowHeight)));
     const listHeight = songs ? shown * this.tracks.rowHeight + title : 0;
@@ -461,8 +465,8 @@ export class PeelUI {
     this.drawSidebar();
     if (display !== "list") {
       const shelves = shelvesFor(model, this.asked());
-      const key = JSON.stringify([display, shelves.map(shelf => [shelf.id, shelf.empty, shelf.tiles.map(tile => [tile.media.id, tile.detail, tile.note])])]);
-      if (key !== this.lastShelves) { this.lastShelves = key; this.grid.setShelves(shelves, display !== "sections"); }
+      const key = JSON.stringify([display, shelves.map(shelf => [shelf.id, shelf.title, shelf.empty, shelf.tiles.map(tile => [tile.media.id, tile.detail, tile.note])])]);
+      if (key !== this.lastShelves) { this.lastShelves = key; this.grid.shelfMenus = model.view === "home"; this.grid.setShelves(shelves, display === "grid" || shelves.length === 1 && display === "home"); }
     }
     this.drawSongs();
     // A list that gives way to covers, or the other way round, loses its focus. The keys go on.
@@ -471,6 +475,7 @@ export class PeelUI {
     this.results.update();
     this.lyrics.sync(model.playback);
     this.drawPlayback();
+    this.arranging?.popup.setChoices(this.arranging.choices());
     this.drawHints();
   }
 
@@ -486,6 +491,7 @@ export class PeelUI {
     this.trackPanel.noteColour = filtered ? colour.accent : colour.muted;
     const others = model.view === "home" ? model.devices.filter(device => device.paired && !device.self && device.online) : [], key = this.keys.label("devices");
     this.homeDevices.visible = others.length > 0;
+    this.homeDevices.marginLeft = this.grid.edge;
     if (others.length) this.homeDevices.content = new StyledText([fg(colour.faint)("ON YOUR DEVICES  "), ...others.flatMap((device, index) => {
       const summary = device.summary, playing = summary?.state === "playing";
       return [fg(colour.faint)(index ? "   " : ""), fg(playing ? colour.playing : colour.faint)("● "), fg(colour.text)(device.name), fg(colour.muted)(summary?.song ? `  ${joined(summary.song, summary.artist)}` : "  idle")];
@@ -579,6 +585,7 @@ export class PeelUI {
     else if (model.view === "settings" && listed) pairs.push(["open", "change"]);
     else if (model.view === "queue" && item) pairs.push(["open", "play"], ["menu", "menu"], ["queue-next", "play next"], ["move-up", "move up"], ["move-down", "move down"], ["queue-remove", "remove"]);
     else if (item) pairs.push(["open", /albums|playlists|artists/.test(item.type) ? "open" : "play"], ["menu", "menu"], ...item.type.includes("artists") ? [] : [["queue-last", "add to the queue"], ["queue-next", "play next"]] as [Action, string][]);
+    if (this.grid.focused && model.view === "home") pairs.push(["arrange-home", "choose what Home shows"]);
     if (listed && model.filterable) pairs.push(["filter", "filter"]);
     if (listed && this.filterBar.asCovers) pairs.push(["toggle-view", model.display === "grid" ? "list" : "covers"]);
     return pairs.map(([key, label]): [string, string] => [key in this.look.keys ? this.keys.label(key as Action) : key, label]).filter(([key]) => key);
@@ -642,6 +649,31 @@ export class PeelUI {
     if (id !== "home") items.push({ id: "hide", label: entry.hidden ? "Show in the sidebar" : "Hide from the sidebar", icon: entry.hidden ? "shown" : "hidden", group: true, run: () => model.hide(id) });
     items.push({ id: "arrange", label: "Arrange the sidebar", icon: "queue", group: id === "home", run: () => this.editSidebar(true) });
     this.openItems(items, entry.name, at);
+  }
+
+  // What can be done with a shelf of Home, from the ⋯ beside its name.
+  private openShelfMenu(id: string, at: Anchor) {
+    const model = this.model, shelf = model.homeShelves.find(entry => entry.id === id);
+    if (!shelf) return;
+    const shown = model.homeShelves.filter(entry => !entry.hidden), index = shown.findIndex(entry => entry.id === id);
+    this.openItems([
+      ...index > 0 ? [{ id: "shelf-up", label: "Move up", icon: "up" as const, run: () => model.moveShelf(id, -1, true) }] : [],
+      ...index < shown.length - 1 ? [{ id: "shelf-down", label: "Move down", icon: "down" as const, run: () => model.moveShelf(id, 1, true) }] : [],
+      { id: "shelf-hide", label: "Hide this shelf", icon: "hidden", run: () => model.hideShelf(id) },
+      { id: "shelf-all", label: "Choose what Home shows", icon: "covers", group: true, run: () => this.arrangeHome() },
+    ], shelf.title, at);
+  }
+  // Every shelf Home can have. Enter shows or hides one, and the keys that move a song in the queue
+  // move a shelf.
+  private arranging?: { popup: Popup; choices: () => Choice[] };
+  private arrangeHome() {
+    const model = this.model, keys = this.keys;
+    const choices = (): Choice[] => model.homeShelves.map(shelf => ({ id: shelf.id, label: shelf.title, lead: shelf.hidden ? icon.hidden : icon.shown, leadColour: shelf.hidden ? colour.faint : colour.accent, detail: shelf.hidden ? "hidden" : undefined, run: () => void model.hideShelf(shelf.id) }));
+    this.show(closed => {
+      const popup = new Popup(this.renderer, { id: "arrange-home", title: "What Home shows", width: 40, modal: true, foot: `${keys.label("open")} show or hide  ${keys.label("move-up")} ${keys.label("move-down")} move`, closed: () => { this.arranging = undefined; closed(); } }, choices());
+      this.arranging = { popup, choices };
+      return popup;
+    });
   }
 
   private choose(title: string, values: { label: string; detail?: string; active: boolean; run: () => void }[], at: Anchor = { ...this.tracks.selectedAt(), height: 2 }) {
@@ -807,6 +839,8 @@ export class PeelUI {
     if (this.popup) {
       const popup = this.popup, window = popup instanceof TextWindow, page = window ? popup.page : 8;
       const step = direction || (is("page-up") ? -page : is("page-down") ? page : is("first") ? -1e6 : is("last") ? 1e6 : 0);
+      const shelf = this.arranging?.popup === popup ? this.arranging.popup.chosen : undefined;
+      if (shelf && is("move-up", "move-down")) return () => void model.moveShelf(shelf.id, is("move-down") ? 1 : -1);
       if (step) return () => popup.move(step);
       if (window) return is("back", "open", "help", "quit") ? () => popup.close() : playback ?? nothing;
       if (is("open") || arrow === "right" && popup.chosen?.more) return () => popup.choose();
@@ -861,6 +895,7 @@ export class PeelUI {
       // Untimed lyrics have no line to play from, so the arrows seek as elsewhere.
       if (is("lyrics-back", "lyrics-forward")) return () => { const step = is("lyrics-forward") ? 1 : -1; if (!this.lyrics.step(step) && (arrow === "left" || arrow === "right")) void model.seek(step * 10); };
     }
+    if (grid && model.view === "home" && is("arrange-home")) return () => this.arrangeHome();
     if (this.editingQueue()) {
       if (is("move-up", "move-down")) return () => this.moveQueued(this.tracks.index + (is("move-down") ? 1 : -1));
       if (is("queue-next")) return () => this.moveQueued(0);

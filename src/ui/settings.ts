@@ -16,6 +16,8 @@ export interface SettingsContext {
   // Shows every value of a setting to choose from.
   choose: (title: string, values: { label: string; detail?: string; active: boolean; run: () => void }[]) => void;
   openShortcuts: () => void;
+  // Shows the shelves of Home to choose from and to put in order.
+  arrangeHome: () => void;
   // Where interface.json is, and what is wrong in it.
   file?: string; problems: string[]; openFile: () => void;
 }
@@ -53,6 +55,9 @@ export function settingsRows(settings: SettingsContext): Row[] {
       activate: () => void model.setPreference({ heartsInFavourites: !hearts }, `Hearts in Favourite Songs: ${hearts ? "hidden" : "shown"}`),
     },
   ];
+
+  const shelves = model.homeShelves, visible = shelves.filter(shelf => !shelf.hidden).length;
+  rows.push(heading("Home"), { id: "home", lead: icon.home, name: "What Home shows", right: `${visible} of ${shelves.length} shelves`, description: "Which shelves Home has, and their order.", activate: () => settings.arrangeHome() });
 
   const look = settings.look, change = settings.changeLook;
   if (change) {

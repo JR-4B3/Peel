@@ -41,7 +41,7 @@ export function clearRows(list: Renderable) {
 export interface Tile { media: Media; caption: string; detail: string; note?: string; noteColour?: string }
 export interface Shelf { id: string; title: string; tiles: Tile[]; empty: string }
 
-export const glyph = (item: Media) => item.type.includes("artist") ? icon.artist : item.type.includes("playlist") ? icon.playlist : icon.album;
+export const glyph = (item: Media) => item.type.includes("artist") ? icon.artist : item.type.includes("playlist") ? icon.playlist : item.type === "stations" ? icon.station : icon.album;
 export const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 // Album art, with an album glyph until the image arrives or when there is none.
@@ -49,13 +49,15 @@ export class Cover extends BoxRenderable {
   private art?: string;
   private image?: ImageRenderable;
   private glyph: TextRenderable;
+  // Drawn in pixels in place of the glyph, which can only stand in the middle of a whole cell.
+  private drawing?: ImageRenderable;
 
   // fit "cover" fills the box and may crop the edges; "fit" shows the whole image.
   private fit: "cover" | "fit";
 
   constructor(ctx: RenderContext, options: { id?: string; width: number; height: number; art?: string; glyph?: string; fit?: "cover" | "fit" }) {
     super(ctx, { id: options.id, width: options.width, height: options.height, flexShrink: 0, backgroundColor: colour.surface, alignItems: "center", justifyContent: "center" });
-    this.glyph = new TextRenderable(ctx, { content: options.glyph ?? icon.album, fg: colour.faint, height: 1, width: 2, selectable: false });
+    this.glyph = new TextRenderable(ctx, { content: options.glyph ?? icon.album, fg: colour.faint, height: 1, width: options.width % 2 ? 1 : 2, selectable: false });
     this.add(this.glyph);
     this.fit = options.fit ?? "cover";
     this.setArt(options.art);
@@ -65,18 +67,27 @@ export class Cover extends BoxRenderable {
     if (art === this.art) return;
     this.art = art;
     if (this.image) { this.remove(this.image); this.image.destroyRecursively(); this.image = undefined; }
-    this.glyph.visible = true;
+    this.showGlyph(true);
     void cover(art)?.then(image => {
       if (!image || this.art !== art || this.isDestroyed) return;
       this.image = new ImageRenderable(this.ctx, { position: "absolute", left: 0, top: 0, width: this.width, height: this.height, source: image, fit: this.fit });
-      this.add(this.image); this.glyph.visible = false;
+      this.add(this.image); this.showGlyph(false);
     });
+  }
+
+  private showGlyph(shown: boolean) { this.glyph.visible = shown && !this.drawing; if (this.drawing) this.drawing.visible = shown; }
+  // A picture for the cover while there is no art, or undefined for the glyph.
+  setDrawing(picture?: ImageRenderable["source"]) {
+    if (this.drawing) { this.remove(this.drawing); this.drawing.destroyRecursively(); this.drawing = undefined; }
+    if (picture) { this.drawing = new ImageRenderable(this.ctx, { position: "absolute", left: 0, top: 0, width: this.width, height: this.height, fit: "fill", source: picture }); this.add(this.drawing); }
+    this.showGlyph(!this.image);
   }
 
   setGlyph(glyph: string) { this.glyph.content = glyph; }
 
   setSize(width: number, height: number) {
-    this.width = width; this.height = height;
+    this.width = width; this.height = height; this.glyph.width = width % 2 ? 1 : 2;
+    if (this.drawing) { this.drawing.width = width; this.drawing.height = height; }
     if (this.image) { this.image.width = width; this.image.height = height; }
   }
 }

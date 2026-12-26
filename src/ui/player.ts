@@ -1,7 +1,7 @@
-import { BoxRenderable, StyledText, TextRenderable, bold, fg, type CliRenderer, type MouseEvent } from "@opentui/core";
+import { BoxRenderable, NativeImage, StyledText, TextRenderable, bold, fg, resolveImageRenderProtocol, type CliRenderer, type MouseEvent } from "@opentui/core";
 import type { Model } from "../model";
 import { duration } from "../types";
-import { Control, type Size } from "./controls";
+import { Control, drawShape, type Size } from "./controls";
 import type { ControlName, Look } from "./look";
 import { Wheel } from "./mouse";
 import { colour, icon, joined } from "./theme";
@@ -161,6 +161,7 @@ export class PlayerPanel {
     const away = !song && !target ? model.devices.find(device => device.output && !device.self && device.paired && !device.online) : undefined;
     const idle = away ? [`${away.name} is out of reach`, "It still has the music.", "Devices are at the top."] : model.starting ? ["Starting the player..."] : [];
     this.cover.setArt(song?.artwork?.url);
+    this.drawNote();
     const favourite = model.favourite;
     this.heart.set(favourite ? icon.heart : icon.heartOutline, "", favourite ? colour.heart : colour.faint);
     const playing = model.connected && state.state === "playing";
@@ -205,7 +206,8 @@ export class PlayerPanel {
     const title = fit(name, titleRoom), rest = narrow && song?.artistName && title === name ? titleRoom - width(name) - 2 : 0;
     const artist = rest >= 4 ? fit(song!.artistName!, rest) : "";
     const titleCells = Math.min(titleRoom, width(title) + (artist ? width(artist) + 2 : 0));
-    this.place(this.title, left, 0, titleCells, new StyledText([bold(fg(song ? colour.text : colour.muted)(title)), ...artist ? [fg(colour.muted)(`  ${artist}`)] : []]));
+    // Without a song the one line stands beside the middle of the buttons.
+    this.place(this.title, left, wide && !song && idle.length < 2 ? 1 : 0, titleCells, new StyledText([bold(fg(song ? colour.text : colour.muted)(title)), ...artist ? [fg(colour.muted)(`  ${artist}`)] : []]));
     this.place(this.heart, left + titleCells + 1, 0, song && room >= 8 ? 1 : 0);
 
     // The sound: lyrics, quieter, a bar to click where there is room, louder, and the number.
@@ -231,6 +233,17 @@ export class PlayerPanel {
     const filled = Math.floor(ratio * track);
     this.seek = { start: now.length + 1, cells: track };
     this.place(this.progress, left, this.rows - 1, room, new StyledText([fg(colour.muted)(`${now} `), fg(colour.accent)("━".repeat(filled)), fg(colour.line)("━".repeat(track - filled)), fg(colour.muted)(` ${whole}`)]));
+  }
+
+  // The note on the empty cover, in pixels where the terminal shows images, so it is in the middle
+  // for any width of the cover.
+  private noteKey = "";
+  private drawNote() {
+    const cell = cellPixels(this.ctx), drawn = !!cell && this.coverWidth > 0 && resolveImageRenderProtocol("auto", this.ctx.capabilities, true) === "kitty";
+    const w = drawn ? Math.round(this.coverWidth * cell!.width) : 0, h = drawn ? Math.round(this.rows * cell!.height) : 0, key = `${w}x${h}`;
+    if (key === this.noteKey) return;
+    this.noteKey = key;
+    this.cover.setDrawing(w && h && w * h < 4e6 ? NativeImage.fromRgba(drawShape("note", w, h, colour.faint, { ground: colour.surface, scale: 0.5 }), w, h) : undefined);
   }
 
   private seekClick(event: MouseEvent) {

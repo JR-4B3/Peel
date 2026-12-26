@@ -307,6 +307,18 @@
         "file": {
           "type": "string",
           "minLength": 1
+        },
+        "station": {
+          "type": "string",
+          "minLength": 1
+        },
+        "up": {
+          "type": "string",
+          "minLength": 1
+        },
+        "down": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "default": {}
@@ -1350,6 +1362,25 @@
           ],
           "default": [
             "e"
+          ]
+        },
+        "arrange-home": {
+          "description": "Choose what Home shows",
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Such as q, ?, space, shift+e or ctrl+left"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "Such as q, ?, space, shift+e or ctrl+left"
+              }
+            }
+          ],
+          "default": [
+            "shift+h"
           ]
         },
         "lyrics-back": {

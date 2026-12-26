@@ -6,7 +6,7 @@ import { cellPixels } from "./widgets";
 // the middle of the same three rows, which all answer a click. Terminals that show images get them drawn
 // at the screen's own pixels. The others get the same shapes from quarter blocks, which every
 // monospaced font has. Small ones are one row and three cells wide, so they are easy to hit.
-export type Shape = "play" | "pause" | "previous" | "next" | "rewind" | "forward" | "shuffle" | "repeat" | "repeatOne";
+export type Shape = "play" | "pause" | "previous" | "next" | "rewind" | "forward" | "shuffle" | "repeat" | "repeatOne" | "note";
 
 export type Size = "large" | "medium" | "small";
 // How much of the three rows the drawing fills, as an image and in quarter blocks. The blocks have
@@ -35,6 +35,8 @@ const shapes: Record<Shape, (x: number, y: number) => boolean> = {
   rewind: (x, y) => shapes.forward(-x, y),
   shuffle: (x, y) => [1, -1].some(side => stroke(x, y * side, [[-0.52, -0.26], [-0.28, -0.26], [0.12, 0.26], [0.34, 0.26]], 0.065) || arrow(x, y * side - 0.26, 0.3, 0.58, 0.19)),
   repeat: (x, y) => [1, -1].some(side => stroke(x * side, y * side, [[-0.5, 0.04], [-0.5, -0.14], [-0.36, -0.3], [0.22, -0.3]], 0.065) || arrow(x * side, y * side + 0.3, 0.2, 0.48, 0.19)),
+  // Two quavers under one beam, with the same width at both sides of the middle.
+  note: (x, y) => [-0.25, 0.25].some(head => Math.hypot((x - head) / 1.3, y - 0.31) <= 0.13 || bar(x, y + 0.07, head + 0.09, head + 0.17, 0.38)) || bar(x, y + 0.36, -0.16, 0.42, 0.09),
   repeatOne: (x, y) => shapes.repeat(x, y) || bar(x, y, -0.01, 0.09, 0.15) || stroke(x, y, [[-0.08, -0.08], [0.02, -0.13]], 0.045),
 };
 
@@ -82,18 +84,18 @@ export function blockShape(shape: Shape, width: number, rows: number, scale: num
   }).join("").trimEnd());
 }
 
-const glyphs: Record<Shape, IconName> = { play: "play", pause: "pause", previous: "previous", next: "next", rewind: "rewind", forward: "forward", shuffle: "shuffle", repeat: "repeat", repeatOne: "repeatOne" };
+const glyphs: Record<Exclude<Shape, "note">, IconName> = { play: "play", pause: "pause", previous: "previous", next: "next", rewind: "rewind", forward: "forward", shuffle: "shuffle", repeat: "repeat", repeatOne: "repeatOne" };
 
 export class Control extends BoxRenderable {
   private shown: Size = "small";
   private hovered = false;
-  private shape: Shape;
+  private shape: Exclude<Shape, "note">;
   private lit = false;
   private image?: ImageRenderable;
   private lines: TextRenderable[] = [];
   private painted = "";
 
-  constructor(private terminal: CliRenderer, readonly name: string, shape: Shape, action: () => void) {
+  constructor(private terminal: CliRenderer, readonly name: string, shape: Exclude<Shape, "note">, action: () => void) {
     super(terminal, { id: name, position: "absolute", height: 1, width: 3,
       onMouseDown: event => { if (event.button === 0) { event.stopPropagation(); action(); } },
       onMouseOver: () => { this.hovered = true; this.paint(); }, onMouseOut: () => { this.hovered = false; this.paint(); } });
@@ -106,7 +108,7 @@ export class Control extends BoxRenderable {
   // The cells the button takes. Play has a circle, which is as wide as it is tall.
   static cells(name: string, size: Size) { return size === "small" ? 3 : size === "large" && name === "play-pause" ? 7 : 5; }
 
-  set(shape: Shape, on = false) { this.shape = shape; this.lit = on; this.paint(); }
+  set(shape: Exclude<Shape, "note">, on = false) { this.shape = shape; this.lit = on; this.paint(); }
   size(size: Size) { this.shown = size; this.width = Control.cells(this.name, size); this.height = this.large ? 3 : 1; this.paint(); }
 
   // Runs again when the terminal says what it can show or its cells change size.

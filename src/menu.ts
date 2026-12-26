@@ -3,7 +3,7 @@ import type { CreditGroup, Media } from "./types";
 
 // Everything that can be done with a song, album, playlist or artist, as a list any interface can
 // show. Entries that this library or this item cannot do are left out.
-export type MenuIcon = "play" | "next" | "queue" | "shuffle" | "heart" | "heartOutline" | "hidden" | "shown" | "playlist" | "done" | "album" | "artist" | "lyrics" | "quality" | "link" | "volumeUp" | "back" | "left";
+export type MenuIcon = "play" | "next" | "queue" | "shuffle" | "heart" | "heartOutline" | "hidden" | "shown" | "playlist" | "done" | "album" | "artist" | "lyrics" | "quality" | "link" | "volumeUp" | "back" | "left" | "station" | "up" | "down" | "covers";
 export interface MenuItem {
   id: string; label: string; icon: MenuIcon;
   // Starts a new group, set apart by a line.
@@ -30,7 +30,7 @@ const collection = (item: Media) => /albums|playlists/.test(item.type);
 // place says where the item was chosen: its row in the queue, or the player.
 export function menuFor(model: Model, item: Media, host: MenuHost, place: { queued?: number; player?: boolean } = {}): MenuItem[] {
   const library = model.library, items: MenuItem[] = [];
-  const artist = item.type.includes("artists"), album = item.type.includes("albums"), playlist = item.type.includes("playlists"), song = !artist && !album && !playlist;
+  const artist = item.type.includes("artists"), album = item.type.includes("albums"), playlist = item.type.includes("playlists"), station = item.type === "stations", song = !artist && !album && !playlist && !station;
   const owned = item.type.startsWith("library-");
   const open = (work: Promise<unknown>) => { void work.then(() => host.opened()); };
   const group = (list: (MenuItem | false | undefined)[]) => {
@@ -39,13 +39,13 @@ export function menuFor(model: Model, item: Media, host: MenuHost, place: { queu
     items.push(...shown);
   };
 
-  if (!song && model.detail?.id !== item.id) group([{ id: "open", label: artist ? "Open the artist" : album ? "Open the album" : "Open the playlist", icon: artist ? "artist" : album ? "album" : "playlist", run: () => open(model.activate(item)) }]);
+  if (!song && !station && model.detail?.id !== item.id) group([{ id: "open", label: artist ? "Open the artist" : album ? "Open the album" : "Open the playlist", icon: artist ? "artist" : album ? "album" : "playlist", run: () => open(model.activate(item)) }]);
   if (!artist && !place.player) group([
-    { id: "play", label: "Play", icon: "play", run: () => song ? model.activate(item) : model.playCollection(item) },
+    { id: "play", label: "Play", icon: "play", run: () => song || station ? model.activate(item) : model.playCollection(item) },
     collection(item) && { id: "shuffle", label: "Shuffle", icon: "shuffle", run: () => model.playCollection(item, true) },
-    place.queued === undefined ? { id: "play-next", label: "Play next", icon: "next", run: () => model.enqueue(item, true) }
+    station ? undefined : place.queued === undefined ? { id: "play-next", label: "Play next", icon: "next", run: () => model.enqueue(item, true) }
       : place.queued > 0 && { id: "play-next", label: "Play next", icon: "next", run: () => model.moveQueued(place.queued!, 0) },
-    place.queued === undefined && { id: "queue", label: "Add to the queue", icon: "queue", run: () => model.enqueue(item, false) },
+    !station && place.queued === undefined && { id: "queue", label: "Add to the queue", icon: "queue", run: () => model.enqueue(item, false) },
     place.queued !== undefined && { id: "unqueue", label: "Remove from the queue", icon: "hidden", run: () => model.removeQueued(place.queued!) },
   ]);
 
@@ -58,21 +58,29 @@ export function menuFor(model: Model, item: Media, host: MenuHost, place: { queu
     item.type === "artists" && !!item.id && !!library.favouriteArtist && { id: "favourite", label: loved ? "Remove from favourites" : "Favourite", icon: loved ? "heart" : "heartOutline", run: () => model.favouriteArtist(item, !loved) },
     song && !!library.rate && !loved && { id: "less", label: "Suggest less like this", icon: "hidden", run: () => model.rate(item, -1) },
   ]);
+  group([(song || artist) && !!library.stationOf && { id: "station", label: artist ? "Play the artist's station" : "Start a station", icon: "station", run: () => model.playStationOf(item) }]);
   group([
-    !artist && !owned && !!library.addToLibrary && !/^[il]\./.test(item.id) && { id: "library", label: "Add to your library", icon: "done", run: () => model.addToLibrary(item) },
-    !artist && !!library.addToPlaylist && { id: "playlist", label: "Add to a playlist", icon: "playlist", items: [
+    !artist && !station && !owned && !!library.addToLibrary && !/^[il]\./.test(item.id) && { id: "library", label: "Add to your library", icon: "done", run: () => model.addToLibrary(item) },
+    !artist && !station && !!library.addToPlaylist && { id: "playlist", label: "Add to a playlist", icon: "playlist", items: [
       ...library.createPlaylist ? [{ id: "new-playlist", label: "New playlist...", icon: "volumeUp" as const, run: () => host.nameList(name => void model.createPlaylist(name, item)) }] : [],
       ...model.editablePlaylists.filter(entry => entry.id !== item.id).map((entry, index): MenuItem => ({ id: `playlist:${entry.id}`, label: entry.name, icon: "playlist", group: index === 0, run: () => model.addToPlaylist(entry, item) })),
     ] },
   ]);
   group([
     song && !!library.albumOf && !model.detail?.type.includes("albums") && { id: "album", label: "Go to the album", icon: "album", run: () => open(model.openAlbumOf(item)) },
-    !artist && !playlist && !!item.artist && !model.view.startsWith("artist:") && { id: "artist", label: "Go to the artist", icon: "artist", run: () => open(model.openArtist(item)) },
+    !artist && !playlist && !station && !!item.artist && !model.view.startsWith("artist:") && { id: "artist", label: "Go to the artist", icon: "artist", run: () => open(model.openArtist(item)) },
   ]);
   group([
     song && !!host.showLyrics && playing(model, item) && { id: "lyrics", label: "Show the lyrics", icon: "lyrics", run: () => host.showLyrics!() },
     song && !!library.credits && { id: "credits", label: "Credits", icon: "quality", run: async () => { const credits = await model.creditsOf(item); if (credits) host.showCredits(item, credits); } },
     !!library.link && { id: "link", label: "Copy the link", icon: "link", run: async () => { const link = await model.linkTo(item); if (link) host.copy(link); } },
+  ]);
+  // The second level asks again, because Apple keeps no copy of what it removes.
+  const from = song && place.queued === undefined && !place.player && item.id.startsWith("i.") ? model.openPlaylist : undefined;
+  group([
+    !!from && !!library.removeFromPlaylist && { id: "take-out", label: "Remove from this playlist", icon: "hidden", items: [{ id: "take-out-yes", label: `Remove it from ${from.name}`, icon: "done", run: () => model.removeFromPlaylist(from, item) }] },
+    owned && !artist && !item.favourite && item.editable !== false && place.queued === undefined && !place.player && !!library.removeFromLibrary && { id: "remove", label: playlist ? "Delete the playlist" : "Remove from your library", icon: "hidden",
+      items: [{ id: "remove-yes", label: playlist ? "Delete it for good" : album ? "Remove the album and its songs" : "Remove the song", icon: "done", run: () => model.removeFromLibrary(item) }] },
   ]);
   return items;
 }

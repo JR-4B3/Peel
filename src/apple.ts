@@ -1,15 +1,18 @@
 import { cacheDir, readCache, saveJson } from "./config";
-import { media, type ArtistPage, type CreditGroup, type Library, type Suggestions, type Media, type Page } from "./types";
+import { media, type ArtistPage, type ArtistShelf, type CreditGroup, type Library, type Suggestions, type Media, type Page } from "./types";
 import { Versions } from "./versions";
 
 type Resource = Record<string, any>;
 
-const collections = ["albums", "playlists", "library-albums", "library-playlists"];
+const collections = ["albums", "playlists", "library-albums", "library-playlists", "stations"];
+// What Peel can open or play from one of Apple's shelves. A live station or a radio show is a
+// broadcast without a list of songs, which neither player can take.
+const shown = (item: Resource) => collections.includes(item.type) && !!item.attributes?.name && !item.attributes.isLive && item.attributes.playParams?.format !== "stream";
 const releaseWindow = 120 * 24 * 60 * 60 * 1000;
 // Apple's artist views, in the order the artist page shows them.
 const artistViews = [
-  ["full-albums", "Albums"], ["singles", "Singles and EPs"], ["live-albums", "Live albums"],
-  ["compilation-albums", "Compilations"], ["appears-on-albums", "Appears on"],
+  ["full-albums", "Albums"], ["singles", "Singles and EPs"], ["featured-playlists", "Playlists"], ["live-albums", "Live albums"],
+  ["compilation-albums", "Compilations"], ["appears-on-albums", "Appears on"], ["similar-artists", "Similar artists"],
 ];
 
 interface Cached { token: string; expires: number }
@@ -90,12 +93,13 @@ export class AppleMusic implements Library {
 
   // A request that only reads, or that sets a value, is sent once more after a short failure, such
   // as a dropped connection or Apple's 502. Adding something could then happen twice, so it is not.
-  // A favourite is the exception, because marking one twice changes nothing.
+  // Favourites and stations are the exceptions, because marking one twice changes nothing, and a station
+  // has always more songs. Apple sometimes answers a station with 500 and then with its songs.
   private async fetch(path: string, developer: string, init: RequestInit = {}, base = this.base) {
-    const began = Date.now(), repeatable = init.method !== "POST" || path.startsWith("v1/me/favorites?");
+    const began = Date.now(), repeatable = init.method !== "POST" || path.startsWith("v1/me/favorites?") || path.startsWith("v1/me/stations/");
     const again = () => repeatable && Date.now() - began < 5000;
     const response = await this.fetchOnce(path, developer, init, base).catch(error => { if (!again()) throw error; });
-    if (response && !(response.status >= 502 && response.status <= 504 && again())) return response;
+    if (response && !(response.status >= (path.startsWith("v1/me/stations/") ? 500 : 502) && response.status <= 504 && again())) return response;
     await response?.body?.cancel();
     await Bun.sleep(300);
     return this.fetchOnce(path, developer, init, base);
@@ -112,7 +116,7 @@ export class AppleMusic implements Library {
 
   // Apple answers 401 for a stale developer token and 403 for a stale user token.
   // Each is renewed once per request, so a lasting rejection cannot loop.
-  async request(path: string, init: RequestInit = {}, base = this.base): Promise<Resource> {
+  async request(path: string, init: RequestInit = {}, base = this.base, found = init.method === "POST"): Promise<Resource> {
     this.userToken ||= await this.renewUser() ?? "";
     if (!this.userToken) throw new Error("Peel has no Apple Music sign-in. Run peel --connect.");
     path = path.replace("$STOREFRONT", await this.storefrontId(path));
@@ -126,7 +130,7 @@ export class AppleMusic implements Library {
       throw new Error("Apple Music rejected Peel's sign-in. Run peel --connect.");
     }
     // Nothing found is an empty answer. An addition that Apple cannot place has failed.
-    if (response.status === 404 && init.method !== "POST") return { data: [] };
+    if (response.status === 404 && !found) return { data: [] };
     if (!response.ok) throw new Error(`Apple Music returned HTTP ${response.status}.`);
     // A deleted rating and an accepted change have no body.
     const text = await response.text();
@@ -180,8 +184,38 @@ export class AppleMusic implements Library {
   async recent(): Promise<Media[]> {
     // Apple serves recently played collections ten at a time.
     const pages = await Promise.all([0, 10].map(offset => this.request(`v1/me/recent/played?limit=10&offset=${offset}`)));
-    const items = pages.flatMap(page => page.data ?? []).filter((item: Resource) => collections.includes(item.type));
+    const items = pages.flatMap(page => page.data ?? []).filter(shown);
     return [...new Map(items.map((item: Resource) => [item.id, media(item)])).values()];
+  }
+
+  // The page the web player opens with. Only the web player's own host knows it by this name. The
+  // public host has a shorter one, which counts when the first does not answer. Peel's interface is
+  // in English, so the titles are too.
+  async suggested(): Promise<ArtistShelf[]> {
+    const minutes = -new Date().getTimezoneOffset(), two = (value: number) => String(value).padStart(2, "0");
+    const timezone = `${minutes < 0 ? "-" : "+"}${two(Math.floor(Math.abs(minutes) / 60))}:${two(Math.abs(minutes) % 60)}`;
+    const query = new URLSearchParams({ name: "listen-now", platform: "web", timezone, l: "en-GB", limit: "30", "omit[resource]": "autos" });
+    const response = await this.request(`v1/me/recommendations?${query}`, {}, this.lyricsBase).catch(() => this.request("v1/me/recommendations?limit=30&l=en-GB"));
+    return (response.data ?? []).map((shelf: Resource) => shelf.attributes?.kind === "recently-played" ? { id: "recent", title: "", items: [] } : {
+      id: String(shelf.id), title: String(shelf.attributes?.title?.stringForDisplay ?? ""),
+      items: (shelf.relationships?.contents?.data ?? []).filter(shown).map((item: Resource) => media(item)),
+    }).filter((shelf: ArtistShelf) => shelf.id === "recent" || shelf.title && shelf.items.length);
+  }
+
+  async recentlyAdded(): Promise<Media[]> {
+    return ((await this.request("v1/me/library/recently-added?limit=25")).data ?? []).filter(shown).map((item: Resource) => media(item));
+  }
+
+  // Apple gives at most ten songs at a time.
+  async stationSongs(id: string): Promise<Media[]> {
+    const response = await this.request(`v1/me/stations/next-tracks/${encodeURIComponent(id)}?limit=10`, { method: "POST" }, this.lyricsBase);
+    return (response.data ?? []).filter((item: Resource) => item.type === "songs").map((item: Resource) => media(item));
+  }
+
+  async stationOf(item: Media): Promise<Media | undefined> {
+    const artist = item.type.includes("artists"), id = artist ? await this.artistId(item) : item.catalogId ?? (/^\d+$/.test(item.id) ? item.id : undefined);
+    const station = id && (await this.request(`v1/catalog/$STOREFRONT/${artist ? "artists" : "songs"}/${encodeURIComponent(id)}/station`)).data?.[0];
+    return station ? media(station, "stations") : undefined;
   }
 
   async releases(): Promise<Media[]> {
@@ -217,9 +251,9 @@ export class AppleMusic implements Library {
 
   async search(term: string): Promise<Media[]> {
     if (!term.trim()) return [];
-    const response = await this.request(`v1/catalog/$STOREFRONT/search?${new URLSearchParams({ term, types: "artists,songs,albums", limit: "25" })}`);
+    const response = await this.request(`v1/catalog/$STOREFRONT/search?${new URLSearchParams({ term, types: "artists,songs,albums,playlists", limit: "25" })}`);
     const results = (type: string) => (response.results?.[type]?.data ?? []).map((item: Resource) => media(item, type));
-    return [...results("songs"), ...results("albums"), ...results("artists")];
+    return [...results("songs"), ...results("albums"), ...results("artists"), ...results("playlists")];
   }
 
   // A few whole searches and the best matches, for each letter typed.
@@ -278,6 +312,15 @@ export class AppleMusic implements Library {
     const id = item.type.includes("songs") ? item.catalogId ?? item.id : item.id;
     await this.request(`v1/me/library?${new URLSearchParams({ [`ids[${item.type}]`]: id })}`, { method: "POST" });
   }
+
+  // Apple answers these only at the web player's own host.
+  async removeFromLibrary(item: Media) { await this.change(`v1/me/library/${item.type}/${encodeURIComponent(item.id)}`, "DELETE"); }
+  // Apple removes every copy of the song from the playlist.
+  async removeFromPlaylist(playlist: string, song: Media) {
+    await this.change(`v1/me/library/playlists/${encodeURIComponent(playlist)}/tracks?ids[library-songs]=${encodeURIComponent(song.id)}&mode=all`, "DELETE");
+  }
+  // A change at the web player's own host. Nothing found means that nothing changed.
+  private async change(path: string, method: "POST" | "DELETE") { await this.request(path, { method }, this.lyricsBase, true); }
 
   private tracks(songs: Media[]) { return songs.map(song => ({ id: song.id, type: song.id.startsWith("i.") ? "library-songs" : "songs" })); }
   async addToPlaylist(playlist: string, songs: Media[]) {
@@ -461,7 +504,7 @@ export class AppleMusic implements Library {
   }
 
   async favouriteArtist(artist: Media, value: boolean) {
-    await this.request(`v1/me/favorites?ids[artists]=${encodeURIComponent(artist.id)}`, { method: value ? "POST" : "DELETE" });
+    await this.change(`v1/me/favorites?ids[artists]=${encodeURIComponent(artist.id)}`, value ? "POST" : "DELETE");
   }
 
   // Library artists carry their catalog artist, which has the photo and the artist page.

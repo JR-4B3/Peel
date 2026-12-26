@@ -406,13 +406,14 @@ describe("the rendered player", () => {
 
   test("the interface fits the documented minimum size and survives resizing", async () => {
     const app = await setup(48, 24);
-    expect(app.captureCharFrame()).toContain("SOMA");
+    await waitFor(() => !!app.model.home.suggested); await app.flush();
+    expect(app.captureCharFrame()).toContain("A Pick");
     expect(app.captureCharFrame()).toContain("50%");
     app.resize(120, 36); await app.flush();
     expect(app.captureCharFrame()).toContain("Favourite Songs");
     expect(app.captureCharFrame()).toContain("Recently played");
     app.resize(48, 24); await app.flush();
-    expect(app.captureCharFrame()).toContain("SOMA");
+    expect(app.captureCharFrame()).toContain("A Pick");
     await click(app, "play-pause"); await waitFor(() => app.model.playback.state === "playing");
   });
 
@@ -474,12 +475,12 @@ test("Apple Music renews a rejected developer token once and a rejected user tok
 
 test("layout preferences survive a restart and use private file permissions", async () => {
   const dir = await mkdtemp(join(tmpdir(), "peel-test-")); cleanup.push(() => rm(dir, { recursive: true }));
-  const value = { order: ["queue", "favourites"], hidden: ["albums"], heartsInFavourites: true, channel: "nightly" as const, quality: "standard" as const, textSize: 14 };
+  const value = { order: ["queue", "favourites"], hidden: ["albums"], homeOrder: ["recent"], homeHidden: ["added"], heartsInFavourites: true, channel: "nightly" as const, quality: "standard" as const, textSize: 14 };
   await saveJson("layout.json", value, dir);
   expect(await readPreferences(dir)).toEqual(value);
   // A layout from an older Peel, without the newer settings, gets their defaults.
   await saveJson("layout.json", { order: [], hidden: [], heartsInFavourites: false }, dir);
-  expect(await readPreferences(dir)).toMatchObject({ channel: "stable", quality: "high", textSize: 0 });
+  expect(await readPreferences(dir)).toMatchObject({ channel: "stable", quality: "high", textSize: 0, homeOrder: [], homeHidden: ["releases", "added"] });
   // A text size Peel doesn't offer falls back to Ghostty's own.
   await saveJson("layout.json", { textSize: "18; rm -rf /" }, dir);
   expect((await readPreferences(dir)).textSize).toBe(0);
@@ -504,7 +505,7 @@ describe("home, albums, and favourites", () => {
     expect(frame).toContain("Recently played"); expect(frame).not.toContain("From your favourite artists");
     await app.model.open("new"); await app.flush();
     expect(app.captureCharFrame()).toContain("From your favourite artists");
-    expect(app.model.home.recent.map(item => item.id)).toEqual(["a.soma", "pl.mix"]);
+    expect(app.model.home.recent.map(item => item.id)).toEqual(["a.soma", "st.radio", "pl.mix"]);
     expect(app.model.home.releases.map(item => item.id)).toEqual(["a.soon", "a.new"]);
     expect(app.captureCharFrame()).toContain("Out ");
     expect(app.stored.at(-1)?.releases).toHaveLength(2);
@@ -517,7 +518,80 @@ describe("home, albums, and favourites", () => {
     expect(app.model.home.releases.map(item => item.id)).toEqual(["a.cached"]);
     // The sidebar's Artists list is read ahead, so the scan shows as its catalog request.
     expect(app.calls.some(call => call.path === "/v1/catalog/de/artists")).toBe(false);
-    expect(app.model.home.recent.map(item => item.id)).toEqual(["a.soma", "pl.mix"]);
+    expect(app.model.home.recent.map(item => item.id)).toEqual(["a.soma", "st.radio", "pl.mix"]);
+  });
+
+  test("Home has the shelves of Apple's own home page, in Apple's order, without live stations", async () => {
+    const app = await setup(160, 50);
+    await waitFor(() => !!app.model.home.suggested); await app.flush();
+    const frame = app.captureCharFrame(), at = (text: string) => frame.indexOf(text);
+    expect(at("Top Picks for You")).toBeGreaterThan(0);
+    expect(at("Recently played")).toBeGreaterThan(at("Top Picks for You")); expect(at("Stations for You")).toBeGreaterThan(at("Recently played"));
+    expect(app.model.homeShelves.map(shelf => [shelf.id, shelf.hidden])).toEqual([["19-top", false], ["recent", false], ["20-stations", false], ["releases", true], ["added", true]]);
+    expect(app.model.homeShelves[2]!.items.map(item => item.name)).toEqual(["Discovery Station"]);
+    expect(frame).not.toContain("Apple Music 1");
+    // The page is read from the web player's own host, which is the only one that has all of it.
+    expect(app.calls.find(call => call.path === "/v1/me/recommendations")).toMatchObject({ web: true });
+  });
+
+  test("a shelf of Home moves and hides from its menu and from the window that Shift+H opens", async () => {
+    const app = await setup(160, 50);
+    await waitFor(() => !!app.model.home.suggested); await app.flush();
+    const shown = () => app.model.homeShelves.filter(shelf => !shelf.hidden).map(shelf => shelf.id);
+    await click(app, "grid:recent:menu"); await app.flush();
+    await click(app, "menu:shelf-up"); await waitFor(() => shown()[0] === "recent");
+    app.mockInput.pressKey("H"); await app.flush();
+    expect(app.captureCharFrame()).toContain("What Home shows");
+    // The first shelf is chosen. Shift+Down moves it, and Enter hides it.
+    app.mockInput.pressArrow("down", { shift: true }); await waitFor(() => shown()[1] === "recent");
+    app.mockInput.pressEnter(); await waitFor(() => !shown().includes("recent"));
+    app.mockInput.pressEscape(); await waitFor(() => !app.renderer.root.findDescendantById("arrange-home")); await app.flush();
+    expect(app.captureCharFrame()).not.toContain("Recently played");
+    expect((app.saved.at(-1) as any)).toMatchObject({ homeOrder: ["19-top", "recent", "20-stations", "releases", "added"], homeHidden: ["releases", "added", "recent"] });
+  });
+
+  test("a station shows at once, plays its songs, and gets more before they run out", async () => {
+    const app = await setup(160, 50);
+    await waitFor(() => !!app.model.home.suggested);
+    const station = app.model.homeShelves[2]!.items[0]!;
+    const playing = app.model.activate(station);
+    expect(app.model.playback.nowPlaying?.name).toBe("Discovery Station");
+    await playing;
+    expect(app.audible.at(-1)).toBe("8001"); expect(started(app)).toMatchObject({ queued: 10 });
+    app.playback.time.currentTime = 1; await app.model.refresh();
+    await waitFor(() => app.queue().length === 20);
+    // Nothing more while enough songs are left, and more again near the end.
+    await app.model.refresh(); await Bun.sleep(30); expect(app.queue()).toHaveLength(20);
+    await app.model.act("/queue/jump", { index: 14 }); app.playback.time.currentTime = 1; await app.model.refresh();
+    await waitFor(() => app.queue().length === 30);
+    // An album that plays instead gets none.
+    await app.model.open("albums"); await app.model.playCollection(app.model.items[0]!);
+    const length = app.queue().length; await app.model.refresh(); await Bun.sleep(30);
+    expect(app.queue()).toHaveLength(length);
+  });
+
+  test("a song starts a station, and an owned album leaves the library after a second question", async () => {
+    const app = await setup(160, 50, "albums");
+    const menu = (item: Media) => menuFor(app.model, item, { copy() {}, showCredits() {}, nameList() {}, opened() {} });
+    await menu({ id: "123", type: "songs", name: "Search result", artist: "Artist", album: "", duration: 180, catalogId: "123" }).find(entry => entry.id === "station")!.run!();
+    expect(app.audible.at(-1)).toBe("8001");
+    const album = app.model.items[0]!, remove = menu(album).find(entry => entry.id === "remove")!;
+    expect(remove.run).toBeUndefined();
+    await remove.items![0]!.run!();
+    expect(app.calls.at(-1)).toMatchObject({ method: "DELETE", path: `/v1/me/library/library-albums/${album.id}`, web: true });
+    expect(app.model.items.map(item => item.id)).not.toContain(album.id);
+    // A station has no library, queue or playlist entries.
+    expect(menu({ id: "ra.1", type: "stations", name: "Radio", artist: "", album: "", duration: 0 }).map(entry => entry.id)).toEqual(["play", "link"]);
+  });
+
+  test("a song leaves a playlist the listener can change", async () => {
+    const app = await setup(160, 50, "playlist:p.chill");
+    const song = app.model.items[1]!, count = app.model.items.length;
+    const menu = () => menuFor(app.model, song, { copy() {}, showCredits() {}, nameList() {}, opened() {} });
+    await menu().find(entry => entry.id === "take-out")!.items![0]!.run!();
+    expect(app.calls.at(-1)).toMatchObject({ method: "DELETE", path: "/v1/me/library/playlists/p.chill/tracks", web: true });
+    expect(app.model.items).toHaveLength(count - 1);
+    await app.model.open("favourites"); expect(menu().some(entry => entry.id === "take-out")).toBe(false);
   });
 
   test("favourite songs show a heart in a column of its own, and every song in Favourite Songs does", async () => {
@@ -619,8 +693,12 @@ test("filtering loads the rest of the list first", async () => {
 
   test("arrow keys move through covers, and Shift seeks", async () => {
     const app = await setup();
+    await waitFor(() => !!app.model.home.suggested); await app.flush();
+    expect(app.ui.grid.selected()?.media.id).toBe("a.pick");
+    app.mockInput.pressArrow("down"); await app.flush();
+    expect(app.ui.grid.selected()?.media.id).toBe("a.soma");
     app.mockInput.pressArrow("right"); await app.flush();
-    expect(app.ui.grid.selected()?.media.id).toBe("pl.mix");
+    expect(app.ui.grid.selected()?.media.id).toBe("st.radio");
     app.mockInput.pressArrow("left"); await app.flush();
     expect(app.ui.grid.selected()?.media.id).toBe("a.soma");
     expect(called(app, "seek")).toHaveLength(0);
@@ -1096,6 +1174,7 @@ describe("the chosen cover", () => {
       const where = `${view} at ${width}x${height}`;
       const grid = app.ui.grid;
       grid.shelves.forEach((shelf, index) => shelf.tiles.forEach((tile, column) => { tile.media.artwork = `http://127.0.0.1:${art.port}/${index}-${column}/{w}x{h}bb.{f}`; }));
+      if (view === "home") grid.select("a.soma");
       grid.focus(); grid.draw(); await app.flush();
       const shelf = grid.shelves[grid.shelf]!;
       expect(shelf.tiles.length, where).toBeGreaterThanOrEqual(2);

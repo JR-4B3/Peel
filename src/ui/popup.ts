@@ -24,6 +24,8 @@ interface PopupOptions {
   width?: number; most?: number;
   // Takes the keys and closes with a click outside. Lists under a text field leave both to it.
   modal?: boolean;
+  // The keys that work in it, on its lower line.
+  foot?: string;
   closed?: () => void;
 }
 
@@ -97,7 +99,7 @@ export class Popup {
     const lines: (number | "line")[] = [];
     this.level.choices.forEach((choice, index) => { if (choice.group && index) lines.push("line"); lines.push(index); });
     const { terminalWidth: columns, terminalHeight: rows } = this.renderer;
-    const wide = Math.max(this.options.width ?? 0, width(this.level.title ?? "") + 6, ...this.level.choices.map(choice =>
+    const wide = Math.max(this.options.width ?? 0, width(this.level.title ?? "") + 6, width(this.options.foot ?? "") + 8, ...this.level.choices.map(choice =>
       2 + (choice.lead ? width(choice.lead) + 2 : 0) + width(choice.label) + (choice.detail ? width(choice.detail) + 2 : 0) + (choice.right ? width(choice.right) + 3 : 0) + (choice.more ? 3 : 0) + (choice.menu ? 3 : 0) + 2));
     const w = Math.max(4, Math.min(wide, this.options.most ?? 64, columns - 2));
     const anchor = this.options.anchor?.();
@@ -148,7 +150,8 @@ export class Popup {
       view.add(box); this.shown.push({ box, index: line });
     });
     // More choices above or below show as a mark on the border's line.
-    view.bottomTitle = this.offset + room < lines.length ? " ↓ " : undefined; view.bottomTitleAlignment = "right";
+    const foot = this.options.foot, below = this.offset + room < lines.length;
+    view.bottomTitle = foot && width(foot) + 8 <= w ? ` ${foot}${below ? "  ↓" : ""} ` : below ? " ↓ " : undefined; view.bottomTitleAlignment = "right";
     this.paint();
   }
   private paint() { for (const { box, index } of this.shown) box.backgroundColor = index === this.level.index ? colour.selected : "transparent"; }

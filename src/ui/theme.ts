@@ -77,6 +77,9 @@ const nerd = {
   palette: "\u{F03D8}",
   keys: "\u{F030C}",
   file: "\u{F0219}",
+  station: "\u{F0439}",
+  up: "\u{F005D}",
+  down: "\u{F0045}",
 };
 export type IconName = keyof typeof nerd;
 
@@ -86,7 +89,7 @@ const plain: Record<IconName, string> = {
   previous: "«", next: "»", shuffle: "⇄", shuffleOff: "⇄", repeat: "↻", repeatOff: "↻", repeatOne: "1", volumeDown: "−", volumeUp: "+", back: "←",
   hidden: "○", shown: "●", edit: "~", done: "✓", filter: "▽", sort: "↕", left: "‹", right: "›", lyrics: "♫", settings: "*", quality: "≈", update: "↓",
   devices: "▭", speaker: "♪", laptop: "▭", link: "+", console: "$", memory: "▦", textSize: "A", capLeft: "▐", capRight: "▌", more: "⋯", check: "✓",
-  rewind: "‹", forward: "›", covers: "▦", list: "≡", palette: "◐", keys: "#", file: "▤",
+  rewind: "‹", forward: "›", covers: "▦", list: "≡", palette: "◐", keys: "#", file: "▤", station: "◎", up: "↑", down: "↓",
 };
 export const icon: Record<IconName, string> = { ...nerd };
 export const iconNames = Object.keys(nerd) as IconName[];

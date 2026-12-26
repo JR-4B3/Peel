@@ -47,6 +47,7 @@ const table = {
   "move-up": ["In the queue", "Move up", ["shift+up", "shift+k"]],
   "move-down": ["In the queue", "Move down", ["shift+down", "shift+j"]],
   "edit-sidebar": ["In the sidebar", "Arrange the sidebar", ["e"]],
+  "arrange-home": ["On Home", "Choose what Home shows", ["shift+h"]],
   "lyrics-back": ["In the lyrics", "Previous line", ["h", "left"]],
   "lyrics-forward": ["In the lyrics", "Next line", ["l", "right"]],
 } as const satisfies Record<string, readonly [string, string, readonly string[]]>;

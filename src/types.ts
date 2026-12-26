@@ -59,6 +59,11 @@ export interface Home {
   recent: Media[];
   releases: Media[];
   updated?: number;
+  // Apple's own home page for this listener, such as Top Picks for You, and when Peel read it.
+  suggested?: ArtistShelf[];
+  suggestedAt?: number;
+  // The albums and playlists added to the library last.
+  added?: Media[];
 }
 
 // What Apple offers for a search that is still being typed: whole searches, and the best matches.
@@ -73,6 +78,14 @@ export interface ArtistPage { artist: Media; top: Media[]; shelves: ArtistShelf[
 export interface Library {
   recent(): Promise<Media[]>;
   releases(): Promise<Media[]>;
+  // The shelves of Apple's own home page, in Apple's order. Its shelf of recently played music is
+  // empty and named "recent", because recent() has more of it.
+  suggested?(): Promise<ArtistShelf[]>;
+  recentlyAdded?(): Promise<Media[]>;
+  // The next songs of a station. Apple chooses new ones each time.
+  stationSongs?(id: string): Promise<Media[]>;
+  // The station Apple makes from a song or an artist.
+  stationOf?(item: Media): Promise<Media | undefined>;
   playlist(id: string, offset?: number): Promise<Page>;
   playlists(): Promise<Media[]>;
   search(term: string): Promise<Media[]>;
@@ -102,6 +115,9 @@ export interface Library {
   rate?(song: Media, value: 1 | 0 | -1): Promise<void>;
   addToLibrary?(item: Media): Promise<void>;
   addToPlaylist?(playlist: string, songs: Media[]): Promise<void>;
+  // Takes a song, album or playlist out of the library, and a song out of a playlist.
+  removeFromLibrary?(item: Media): Promise<void>;
+  removeFromPlaylist?(playlist: string, song: Media): Promise<void>;
   createPlaylist?(name: string, songs: Media[]): Promise<Media | undefined>;
   // The album a song is on.
   albumOf?(song: Media): Promise<Media | undefined>;

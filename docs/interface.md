@@ -38,6 +38,8 @@ Give a coding agent this page and say what you want. It needs no checkout and ch
 
 A key is a letter, a sign, or a name: `space`, `return`, `escape`, `tab`, `backspace`, `delete`, `up`, `down`, `left`, `right`, `pageup`, `pagedown`, `home`, `end`, and `mouse-back` and `mouse-forward` for the thumb buttons of a mouse. `ctrl+`, `alt+` and `shift+` go before it. An action takes one key or a list, and an empty list removes its keys. The arrow keys always move in lists and covers, and Ctrl+C always quits.
 
+Which shelves Home has, and their order, are not in this file. Shift+H on Home sets them, and so does What Home shows in Settings. Peel keeps them in `layout.json` beside this file, as it does the order of the sidebar.
+
 The `?` window lists the keys as you set them. The keys for what you are looking at come first.
 
 ## Options
@@ -93,7 +95,7 @@ The names for `colours`: `text`, `background`, `muted`, `faint`, `accent`, `ink`
 
 ### Symbols
 
-The names for `symbols`: `home`, `heart`, `heartOutline`, `playlist`, `songs`, `album`, `artist`, `queue`, `search`, `play`, `pause`, `previous`, `next`, `shuffle`, `shuffleOff`, `repeat`, `repeatOff`, `repeatOne`, `volumeDown`, `volumeUp`, `back`, `hidden`, `shown`, `edit`, `done`, `filter`, `sort`, `left`, `right`, `lyrics`, `settings`, `quality`, `update`, `devices`, `speaker`, `laptop`, `link`, `console`, `memory`, `textSize`, `capLeft`, `capRight`, `more`, `check`, `rewind`, `forward`, `covers`, `list`, `palette`, `keys`, `file`.
+The names for `symbols`: `home`, `heart`, `heartOutline`, `playlist`, `songs`, `album`, `artist`, `queue`, `search`, `play`, `pause`, `previous`, `next`, `shuffle`, `shuffleOff`, `repeat`, `repeatOff`, `repeatOne`, `volumeDown`, `volumeUp`, `back`, `hidden`, `shown`, `edit`, `done`, `filter`, `sort`, `left`, `right`, `lyrics`, `settings`, `quality`, `update`, `devices`, `speaker`, `laptop`, `link`, `console`, `memory`, `textSize`, `capLeft`, `capRight`, `more`, `check`, `rewind`, `forward`, `covers`, `list`, `palette`, `keys`, `file`, `station`, `up`, `down`.
 
 ### Keys
 
@@ -142,6 +144,7 @@ The names for `symbols`: `home`, `heart`, `heartOutline`, `playlist`, `songs`, `
 | `move-up` | In the queue: move up | `shift+up`, `shift+k` |
 | `move-down` | In the queue: move down | `shift+down`, `shift+j` |
 | `edit-sidebar` | In the sidebar: arrange the sidebar | `e` |
+| `arrange-home` | On Home: choose what home shows | `shift+h` |
 | `lyrics-back` | In the lyrics: previous line | `h`, `left` |
 | `lyrics-forward` | In the lyrics: next line | `l`, `right` |
 

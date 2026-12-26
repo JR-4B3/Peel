@@ -18,25 +18,33 @@ const today = () => new Date().toISOString().slice(0, 10);
 // Apple appends the release type to single and EP names. The shelf title already says it.
 const release = (name: string) => name.replace(/ - (Single|EP)$/, "");
 
+const kindOf = (item: Media) => item.type.includes("playlist") ? "Playlist" : item.type === "stations" ? "Station" : "";
+const artistDetail = (item: Media) => [item.loved && icon.heart, item.genre].filter(Boolean).join(" ");
+
 // The covers for the open view: one wrapping grid for Albums and Artists, an artist's shelves,
-// what was played recently, or new releases. Each follows the filter. A library album also names what the albums are
+// the shelves of Home, or new releases. Each follows the filter. A library album also names what the albums are
 // filtered or sorted by, on a line of its own.
 export function shelves(model: Model, asked: Column[] = []): Shelf[] {
   if (model.display === "grid") {
     const kind = model.view === "artists" ? "artists" : "albums";
     return [{ id: kind, title: "", empty: model.loading ? `Loading your ${kind}...` : model.items.length ? `No ${kind} match the filter.` : `No ${kind} in your library yet.`,
-      tiles: model.shown.map(item => ({ media: item, caption: item.name, detail: kind === "artists" ? item.genre ?? "" : item.artist, note: kind === "albums" && joined(...details(item, asked)) || undefined })) }];
+      tiles: model.shown.map(item => ({ media: item, caption: item.name, detail: kind === "artists" ? artistDetail(item) : item.artist, note: kind === "albums" && joined(...details(item, asked)) || undefined })) }];
   }
   if (model.display === "sections") {
     const found = model.shelves.map(shelf => ({ ...shelf, items: model.matching(shelf.items) }));
     const shelves = found.filter(shelf => shelf.items.length).map(shelf => ({ id: shelf.id, title: shelf.title, empty: "",
       tiles: shelf.items.map(item => ({ media: item, caption: release(item.name),
-        detail: shelf.id === "artists" ? item.genre ?? "" : shelf.id === "albums" || shelf.id === "appears-on-albums" ? item.artist : item.releaseDate?.slice(0, 4) ?? "" })) }));
+        detail: item.type.includes("artists") ? artistDetail(item) : kindOf(item) ? kindOf(item) : shelf.id === "albums" || shelf.id === "appears-on-albums" ? item.artist : item.releaseDate?.slice(0, 4) ?? "" })) }));
     return shelves.length ? shelves : [{ id: "none", title: "", tiles: [], empty: model.loading ? "Loading albums..." : model.filtering ? "No albums match the filter." : model.view === "search" ? "No albums or artists found." : "No albums on Apple Music." }];
   }
   const none = (all: unknown[], text: string) => model.filtering && all.length ? "Nothing here matches the filter." : text;
-  if (model.view === "home") return [{ id: "recent", title: "Recently played", empty: model.homeLoading.recent ? "Loading..." : none(model.home.recent, "Albums and playlists you play appear here."),
-    tiles: model.matching(model.home.recent).map(item => ({ media: item, caption: item.name, detail: item.artist || (item.type.includes("playlist") ? "Playlist" : "") })) }];
+  if (model.view === "home") {
+    const chosen = model.homeShelves.filter(shelf => !shelf.hidden).map(shelf => ({ id: shelf.id, title: shelf.title, empty: "",
+      tiles: model.matching(shelf.items).map(item => ({ media: item, caption: release(item.name), detail: item.artist || kindOf(item) })) }));
+    // A shelf without music is left out, unless nothing else is there.
+    const filled = chosen.filter(shelf => shelf.tiles.length), loading = Object.values(model.homeLoading).some(Boolean);
+    return filled.length ? filled : [{ id: "none", title: "", tiles: [], empty: !chosen.length ? "Every shelf is hidden." : loading ? "Loading..." : none(model.homeShelves.flatMap(shelf => shelf.items), "Music you play appears here.") }];
+  }
   const now = today();
   return [{ id: "releases", title: "From your favourite artists", empty: model.homeLoading.releases ? "Checking your favourite artists for new releases..." : none(model.home.releases, "No releases from your favourite artists in the last four months."),
     tiles: model.matching(model.home.releases).map(item => {
