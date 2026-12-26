@@ -218,13 +218,31 @@ test.each([[{ layout: { order: ["content", "player"] } }, 36], [{}, 12]] as cons
   expect(app.shell.ui.tracks.focused).toBe(true);
 });
 
-test("the filter of a short list opens for its key, with its suggestions beside it", async () => {
+test("the filter of a short list opens for its key, and its values never cover or move the list", async () => {
   const app = await open({}, "songs");
   expect(app.find("filter-bar").visible).toBe(false);
   await app.press("F"); await app.flush(); await app.flush();
-  const list = app.find("filter-list"), input = app.find("filter");
-  expect(list.x).toBe(input.x - 2); expect(list.y).toBe(input.y + 1);
-  expect(app.captureCharFrame()).toContain("artist kanye west");
+  expect(app.captureCharFrame()).toContain("Filter by words, or year 2017");
+  const input = app.find("filter"), values = app.find("filter-values"), tracks = app.shell.ui.tracks, top = tracks.y;
+  const shown = () => app.captureCharFrame().split("\n")[values.y]!;
+  expect(values.y).toBe(input.y + 1); expect(top).toBeGreaterThan(values.y);
+  // Plain words narrow the list and suggest nothing.
+  await app.mockInput.typeText("sk"); await app.flush();
+  expect(values.getChildren()).toHaveLength(0); expect(tracks.y).toBe(top);
+  // A field's values stand in the blank row above the list.
+  app.model.items = ["Skrillex", "Skream", "Burial"].map((artist, index): Media => ({ id: `i.${index}`, type: "library-songs", name: `Song ${index}`, artist, album: "", duration: 100 }));
+  await app.model.setFilter({ text: "" }); app.shell.ui.filterInput.value = "";
+  await app.mockInput.typeText("artist sk"); await app.flush();
+  expect(shown()).toContain("Skream 1   Skrillex 1"); expect(shown().indexOf("Skream")).toBe(input.x); expect(tracks.y).toBe(top);
+  // Down goes to the values, the arrows choose among them, and Enter takes one.
+  app.mockInput.pressArrow("down"); app.mockInput.pressArrow("right"); app.mockInput.pressEnter(); await app.flush();
+  expect(app.shell.ui.filterInput.value).toBe("artist Skrillex "); expect(app.model.shown.map(song => song.artist)).toEqual(["Skrillex"]);
+  expect(values.getChildren()).toHaveLength(0);
+  // Then down goes to the list.
+  app.mockInput.pressArrow("down"); expect(tracks.focused).toBe(true);
+  // A click takes a value too.
+  await app.model.setFilter({ text: "" }); await app.press("F"); await app.mockInput.typeText("artist bu"); await app.flush();
+  await app.click("filter-value:Burial"); expect(app.model.shown.map(song => song.artist)).toEqual(["Burial"]);
 });
 
 test("the filter suggests fields and values, and works on covers as on lists", async () => {
@@ -233,7 +251,7 @@ test("the filter suggests fields and values, and works on covers as on lists", a
   await app.model.setFilter({}); await app.flush();
   await app.press("F"); expect(app.shell.ui.filterInput.focused).toBe(true);
   await app.mockInput.typeText("year "); await app.flush();
-  expect(app.captureCharFrame()).toMatch(/2021 +1 /);
+  expect(app.captureCharFrame()).toContain("2021 1   2019 1   2017 1   2016 1");
   await app.mockInput.typeText("2017"); await app.flush();
   expect(app.shell.ui.grid.shelves.flatMap(shelf => shelf.tiles.map(tile => tile.media.id))).toEqual(["l.2017"]);
   await app.mockInput.typeText("-2020"); await app.flush();

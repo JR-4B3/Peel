@@ -1,18 +1,72 @@
-import { BoxRenderable, InputRenderable, TextRenderable, type CliRenderer } from "@opentui/core";
+import { BoxRenderable, InputRenderable, StyledText, TextRenderable, fg, type CliRenderer } from "@opentui/core";
 import { sorts, type Model } from "../model";
-import { fields } from "../filter";
+import type { Suggestion } from "../filter";
 import type { Keys } from "./keys";
-import { FieldList } from "./popup";
 import { colour, icon } from "./theme";
-import { Button } from "./widgets";
+import { Button, clearRows, fit } from "./widgets";
 
-// The row above a list that narrows it: the filter's text with suggestions under it, the order,
-// favourites only, and covers or a list. Buttons drop their keys, then their words, in narrow rows.
+const separator = 3;
+
+// The values a field can take, such as the years after "year". They stand in the row under the
+// filter, which is blank otherwise, so they never cover the list or move it.
+class Values {
+  readonly row: BoxRenderable;
+  index = -1;
+  private found: Suggestion[] = [];
+  private first = 0;
+  private dismissed = false;
+  constructor(private ctx: CliRenderer, private input: InputRenderable, private find: () => Suggestion[], private take: (value: Suggestion) => void) {
+    // The values start under the filter's text.
+    this.row = new BoxRenderable(ctx, { id: "filter-values", height: 1, width: "100%", flexShrink: 0, overflow: "hidden", onSizeChange: () => this.draw() });
+  }
+
+  get open() { return this.found.length > 0; }
+  // Runs after each change of the text, the focus or the list.
+  update() {
+    if (!this.input.focused) this.dismissed = false;
+    const chosen = this.found[this.index]?.text;
+    this.found = this.input.focused && !this.dismissed ? this.find() : [];
+    this.index = chosen === undefined ? -1 : this.found.findIndex(value => value.text === chosen);
+    this.draw();
+  }
+  // Moving left from the first value goes back to the text.
+  move(delta: number) { this.index = Math.max(-1, Math.min(this.found.length - 1, this.index + delta)); this.draw(); }
+  // Takes the chosen value. False when there is none, so Enter ends the typing.
+  choose() { const value = this.found[this.index]; if (value) this.take(value); return !!value; }
+  dismiss() { this.dismissed = true; this.index = -1; this.update(); }
+  typed() { this.dismissed = false; this.index = -1; }
+
+  private draw() {
+    clearRows(this.row);
+    const left = 4, room = this.row.width - left - 1;
+    if (!this.found.length || room < 4) return;
+    const cells = (value: Suggestion) => Math.min(room, Bun.stringWidth(value.label) + 1 + String(value.count).length);
+    // The chosen value is always one of those on screen.
+    const at = Math.max(0, this.index);
+    this.first = Math.min(this.first, at);
+    const span = () => this.found.slice(this.first, at + 1).reduce((total, value) => total + cells(value) + separator, -separator);
+    while (this.first < at && span() > room) this.first++;
+    let x = left;
+    for (let index = this.first; index < this.found.length; index++) {
+      const value = this.found[index]!, wide = cells(value);
+      if (x + wide > left + room) break;
+      const count = ` ${value.count}`, chosen = index === this.index;
+      this.row.add(new TextRenderable(this.ctx, { id: `filter-value:${value.label}`, position: "absolute", left: x, top: 0, width: wide, height: 1, wrapMode: "none", selectable: false, bg: chosen ? colour.selected : "transparent",
+        content: new StyledText([fg(chosen ? colour.accent : colour.text)(fit(value.label, Math.max(1, wide - count.length))), fg(colour.faint)(count)]),
+        onMouseDown: event => { if (event.button === 0) { event.stopPropagation(); event.preventDefault(); this.take(value); } } }));
+      x += wide + separator;
+    }
+  }
+}
+
+// The row above a list that narrows it: the filter's text, the order, favourites only, and covers
+// or a list. Buttons drop their keys, then their words, in narrow rows.
 export class FilterBar {
+  readonly area: BoxRenderable;
   readonly bar: BoxRenderable;
   readonly input: InputRenderable;
   readonly buttons: Button[];
-  readonly list: FieldList;
+  readonly values: Values;
   private sort: Button;
   private direction: Button;
   private loved: Button;
@@ -21,11 +75,13 @@ export class FilterBar {
   private wanted: Button[] = [];
 
   constructor(ctx: CliRenderer, private model: Model, private keys: Keys, ui: { toList(): void; openSort(): void; toggleView(): void }) {
-    this.bar = new BoxRenderable(ctx, { id: "filter-bar", height: 1, flexDirection: "row", gap: 2, paddingX: 1, flexShrink: 0, marginBottom: 1, overflow: "hidden", onSizeChange: () => { this.fit(); this.list?.placed(); } });
+    this.bar = new BoxRenderable(ctx, { id: "filter-row", height: 1, width: "100%", flexDirection: "row", gap: 2, paddingX: 1, flexShrink: 0, overflow: "hidden", onSizeChange: () => this.fit() });
     this.bar.add(new TextRenderable(ctx, { content: icon.filter, fg: colour.muted, width: 1, height: 1, flexShrink: 0, selectable: false }));
     this.input = new InputRenderable(ctx, { id: "filter", flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 8, placeholder: "Filter", textColor: colour.text, placeholderColor: colour.faint, backgroundColor: "transparent", focusedBackgroundColor: "transparent" } as any);
-    this.input.on("input", (value: string) => { this.list.typed(); void model.setFilter({ text: value }); });
+    this.input.on("input", (value: string) => { this.values.typed(); void model.setFilter({ text: value }); });
     this.input.on("enter", () => ui.toList());
+    // The renderer tells of a new focus before the field has it.
+    for (const event of ["focused", "blurred"]) this.input.on(event, () => { this.fit(); this.values.update(); });
     this.bar.add(this.input);
     const button = (id: string, action: () => void, tint: string) => { const made = new Button(ctx, id, " ", "", action, tint); made.flexShrink = 0; this.bar.add(made); return made; };
     this.sort = button("sort", ui.openSort, colour.faint);
@@ -33,24 +89,14 @@ export class FilterBar {
     this.loved = button("loved-only", () => void model.setFilter({ loved: !model.filter.loved }), colour.faint);
     this.view = button("toggle-view", ui.toggleView, colour.faint);
     this.buttons = [this.sort, this.direction, this.loved, this.view];
-    this.list = new FieldList(ctx, "filter-list", this.input, () => ({ x: this.input.x - 2, y: this.input.y, width: Math.max(44, this.input.width + 2) }), () => ({ title: this.model.filter.text.trim() ? undefined : "Filter by", choices: this.suggestions() }));
-  }
-
-  private suggestions() {
-    const glyphs = { artist: icon.artist, album: icon.album, title: icon.songs, genre: icon.quality, year: icon.update, added: icon.done, length: icon.play, songs: icon.queue, favourite: icon.heart };
-    const typed = this.model.filter.text.trim();
-    return this.model.filterSuggestions(8).map(found => ({
-      id: found.text, lead: glyphs[found.field], label: found.label, // "Rock" may be an artist or a genre. After "year" every line is a year.
-      detail: found.detail ?? (typed.toLowerCase().includes(fields[found.field].names[0]!) ? undefined : found.field),
-      right: found.count === undefined ? undefined : String(found.count),
-      run: () => {
-        this.input.value = found.text; this.input.cursorOffset = found.text.length;
-        this.list.typed();
-        void this.model.setFilter({ text: found.text });
-        // A finished value needs no more suggestions until the next key.
-        if (found.count !== undefined || found.field === "favourite") this.list.dismiss();
-      },
-    }));
+    this.values = new Values(ctx, this.input, () => model.filterSuggestions(12), value => {
+      this.input.value = value.text; this.input.cursorOffset = value.text.length;
+      void model.setFilter({ text: value.text });
+      // A finished value needs no more suggestions until the next key.
+      this.values.dismiss();
+    });
+    this.area = new BoxRenderable(ctx, { id: "filter-bar", flexDirection: "column", height: 2, width: "100%", flexShrink: 0, overflow: "hidden" });
+    this.area.add(this.bar); this.area.add(this.values.row);
   }
 
   get asCovers() { return this.model.view === "albums" || this.model.view === "artists"; }
@@ -71,14 +117,13 @@ export class FilterBar {
     const orders = sortable.length > 0;
     this.wanted = [...orders && filter.sort !== "shuffled" ? [this.direction] : [], ...model.canShowFavourites ? [this.loved] : [], ...orders ? [this.sort] : [], ...this.asCovers ? [this.view] : []];
     this.fit();
-    this.list.update();
+    this.values.update();
   }
 
   private fit() {
     const width = this.bar.width, end = this.keys.label("filter");
     if (!width) { for (const button of this.buttons) button.visible = this.wanted.includes(button); return; }
     const placeholder = end ? `Filter   ${end}` : "Filter";
-    if (this.input.placeholder !== placeholder) this.input.placeholder = placeholder;
     let drop = 0;
     // The padding, the filter glyph with its gap, eight cells of text, and three for each glyph.
     while (drop < this.wanted.length && 2 + 3 + 8 + (this.wanted.length - drop) * 3 > width) drop++;
@@ -90,6 +135,10 @@ export class FilterBar {
       const room = width - 2 - 1 - 2 - buttons.reduce((total, button) => total + button.widthWith(hint(button, level)) + 2, 0);
       if (level < 2 && room < Bun.stringWidth(placeholder)) continue;
       for (const button of buttons) button.setHint(hint(button, level));
+      // While it has the cursor, an empty filter shows what it takes.
+      const example = this.model.view === "artists" ? "Filter by words, or genre jazz" : "Filter by words, or year 2017";
+      const shown = this.input.focused && room > example.length ? example : placeholder;
+      if (this.input.placeholder !== shown) this.input.placeholder = shown;
       return;
     }
   }

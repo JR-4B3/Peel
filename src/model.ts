@@ -366,8 +366,10 @@ export class Model extends EventEmitter {
 
   // Albums and playlists open as their own view. Back returns to the previous one.
   async openCollection(item: Media) {
-    this.remember();
-    this.view = `collection:${item.type}:${item.id}`; this.title = item.name; this.detail = item; this.shelves = [];
+    const view = `collection:${item.type}:${item.id}`;
+    // Opening the same album again reads it again and adds no page to go back to.
+    if (this.view !== view) this.remember();
+    this.view = view; this.title = item.name; this.detail = item; this.shelves = [];
     this.collection = { id: item.id, type: item.type };
     this.loader = this.songsOf(item);
     if (item.type.includes("albums") && !this.albumsLoved.has(item.id)) void this.library.albumFavourite(item).then(value => { this.albumsLoved.set(item.id, value); this.changed(); }, () => {});

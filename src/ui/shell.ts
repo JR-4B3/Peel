@@ -8,7 +8,7 @@ import { applyStyle, paper } from "./theme";
 
 // Opens the terminal interface with the listener's interface.json, and builds it again whenever
 // the file changes, so a saved change shows at once. The music and the model stay as they are.
-export async function openInterface(renderer: CliRenderer, model: Model, quit: () => void, options: { lyrics?: LyricsSource; dir?: string } = {}) {
+export async function openInterface(renderer: CliRenderer, model: Model, quit: () => void, options: { lyrics?: LyricsSource; dir?: string; onError?: (error: unknown) => void } = {}) {
   let { look, problems: found } = await loadLook(options.dir);
   // The settings page keeps this list, so its entries are replaced, not the list.
   const problems = [...found];
@@ -24,7 +24,7 @@ export async function openInterface(renderer: CliRenderer, model: Model, quit: (
   const style = () => { applyStyle(look, renderer.themeMode); renderer.setBackgroundColor(paper.fill ?? "transparent"); };
   const build = (before?: InterfaceState) => {
     style();
-    ui = new PeelUI(renderer, model, quit, options.lyrics, { look, changeLook, file: lookFile(options.dir), problems, openFile }, before);
+    ui = new PeelUI(renderer, model, quit, options.lyrics, { look, changeLook, file: lookFile(options.dir), problems, openFile, onError: options.onError }, before);
   };
   const rebuild = (next: Look) => { const state = ui.state(); look = next; ui.dispose(); build(state); };
 

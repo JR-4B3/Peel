@@ -12,6 +12,7 @@ export interface PlayerActions {
   showCover(art: string | undefined, name: string, detail: string): void;
   toggleLyrics(): void;
   openArtist(): void;
+  openAlbum(): void;
   openMenu(at: { x: number; y: number }): void;
 }
 
@@ -45,6 +46,9 @@ export class PlayerPanel {
   private columns = 0;
   private rows = 4;
   private coverWidth = 0;
+  // Narrow rows show the artist after the song, or the album after the artist. The cell each starts at.
+  private artistFrom = Infinity;
+  private albumFrom = Infinity;
   private wheel = new Wheel();
   private seek = { start: 0, cells: 1 };
 
@@ -63,9 +67,9 @@ export class PlayerPanel {
     this.cover.onMouseDown = event => { const song = model.playback.nowPlaying; if (event.button === 0 && song) { event.stopPropagation(); ui.showCover(song.artwork?.url, song.albumName ?? song.name ?? "", song.artistName ?? ""); } };
     const text = (id: string, clicked?: (event: MouseEvent) => void) => new TextRenderable(ctx, { id, height: 1, truncate: true, wrapMode: "none", selectable: false,
       onMouseDown: event => { if (event.button === 0 && clicked) { event.stopPropagation(); clicked(event); } } });
-    this.title = text("now-playing");
-    this.artist = text("now-playing-artist", () => { if (model.playing) ui.openArtist(); });
-    this.album = text("now-playing-album");
+    this.title = text("now-playing", event => { if (model.playing) (event.x - this.title.x >= this.artistFrom ? ui.openArtist : ui.openAlbum)(); });
+    this.artist = text("now-playing-artist", event => { if (model.playing) (event.x - this.artist.x >= this.albumFrom ? ui.openAlbum : ui.openArtist)(); });
+    this.album = text("now-playing-album", () => { if (model.playing) ui.openAlbum(); });
     this.quality = text("quality");
     this.level = text("volume-level", event => void model.volume((event.x - this.level.x + 1) / this.level.width - model.playback.volume));
     this.volume = text("volume");
@@ -205,6 +209,7 @@ export class PlayerPanel {
     const titleRoom = Math.max(1, (wide ? songEnd - left : room - (tagged ? tagged + 2 : 0)) - marks);
     const title = fit(name, titleRoom), rest = narrow && song?.artistName && title === name ? titleRoom - width(name) - 2 : 0;
     const artist = rest >= 4 ? fit(song!.artistName!, rest) : "";
+    this.artistFrom = artist ? width(title) + 1 : Infinity;
     const titleCells = Math.min(titleRoom, width(title) + (artist ? width(artist) + 2 : 0));
     // Without a song the one line stands beside the middle of the buttons.
     this.place(this.title, left, wide && !song && idle.length < 2 ? 1 : 0, titleCells, new StyledText([bold(fg(song ? colour.text : colour.muted)(title)), ...artist ? [fg(colour.muted)(`  ${artist}`)] : []]));
@@ -223,6 +228,7 @@ export class PlayerPanel {
     // The artist and the album. Beside tall buttons each has a row.
     const soundCells = (volume ? sound + 2 : 0) + (lyrics ? 3 : 0), aboutRoom = Math.max(1, wide ? songEnd - left : room - soundCells);
     const second = narrow ? "" : song ? wide ? song.artistName ?? "" : joined(song.artistName, song.albumName) : wide ? idle[1] ?? "" : idle.slice(1).join(" ");
+    this.albumFrom = song && !wide && !narrow && song.albumName ? song.artistName ? width(joined(song.artistName, " ")) - 1 : 0 : Infinity;
     const third = !wide ? "" : song ? song.albumName ?? "" : idle[2] ?? "";
     this.place(this.artist, left, 1, Math.min(aboutRoom, width(second)), new StyledText([fg(colour.muted)(fit(second, aboutRoom))]));
     this.place(this.album, left, 2, Math.min(aboutRoom, width(third)), new StyledText([fg(colour.faint)(fit(third, aboutRoom))]));

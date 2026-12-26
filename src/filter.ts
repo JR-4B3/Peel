@@ -6,17 +6,17 @@ import type { Media } from "./types";
 export type Field = "title" | "artist" | "album" | "genre" | "year" | "added" | "length" | "songs" | "favourite";
 type TextField = "title" | "artist" | "album" | "genre";
 
-interface FieldInfo { names: string[]; kind: "text" | "range" | "flag"; example: string }
+interface FieldInfo { names: string[]; kind: "text" | "range" | "flag" }
 export const fields: Record<Field, FieldInfo> = {
-  artist: { names: ["artist"], kind: "text", example: "artist kanye west" },
-  album: { names: ["album"], kind: "text", example: "album graduation" },
-  title: { names: ["title"], kind: "text", example: "title intro" },
-  genre: { names: ["genre"], kind: "text", example: "genre jazz" },
-  year: { names: ["year"], kind: "range", example: "year 2017-2020, 90s, >2018" },
-  added: { names: ["added"], kind: "range", example: "added 2024" },
-  length: { names: ["length"], kind: "range", example: "length <3:00" },
-  songs: { names: ["songs"], kind: "range", example: "songs >10" },
-  favourite: { names: ["favourites", "favourite"], kind: "flag", example: "only favourites" },
+  artist: { names: ["artist"], kind: "text" },
+  album: { names: ["album"], kind: "text" },
+  title: { names: ["title"], kind: "text" },
+  genre: { names: ["genre"], kind: "text" },
+  year: { names: ["year"], kind: "range" },
+  added: { names: ["added"], kind: "range" },
+  length: { names: ["length"], kind: "range" },
+  songs: { names: ["songs"], kind: "range" },
+  favourite: { names: ["favourites", "favourite"], kind: "flag" },
 };
 const byName = new Map(Object.entries(fields).flatMap(([field, info]) => info.names.map(name => [name, field as Field] as const)));
 
@@ -181,7 +181,7 @@ export function filterItems(items: Media[], text: string): Media[] {
 }
 
 // One line of the list under the filter: what choosing it adds, and how many items that shows.
-export interface Suggestion { field: Field; label: string; detail?: string; count?: number; text: string }
+export interface Suggestion { field: Field; label: string; count: number; text: string }
 
 const quote = (value: string) => /\s/.test(value) || byName.has(value.toLowerCase()) || /\d/.test(value) ? `"${value.replaceAll('"', "")}"` : value;
 
@@ -199,7 +199,6 @@ export function suggestFilters(items: Media[], text: string, limit = 8): Suggest
   while (at >= 0 && !named(list[at])) at--;
   const field = named(list[at]);
   const value = at >= 0 ? text.slice(list[at]!.end).trimStart() : "";
-  const hint = (name: Field, before: string): Suggestion => ({ field: name, label: fields[name].names[0]!, detail: fields[name].example, text: `${before}${fields[name].names[0]} ` });
   const values = (name: TextField, word: string, before: string, most: number): Suggestion[] => {
     const base = before.trim() ? filterItems(items, before) : items, needle = fold(word).replaceAll('"', "").trim(), counts = new Map<string, number>();
     for (const item of base) {
@@ -223,14 +222,5 @@ export function suggestFilters(items: Media[], text: string, limit = 8): Suggest
     }
     return [...counts].sort((a, b) => b[0] - a[0]).slice(0, limit).map(([year, count]) => ({ field, label: String(year), count, text: `${before}${fields[field].names[0]} ${year}` }));
   }
-  if (!typing) return usable.filter(name => name !== field).map(name => hint(name, text)).slice(0, Math.max(limit, 9));
-  if (field && value) return [];
-  // Plain words: a field name in the making, then the artists, albums and genres they name.
-  const word = last!.text.toLowerCase(), before = text.slice(0, last!.start);
-  if (last!.quoted || /^[\d<>-]/.test(word)) return [];
-  const starts = usable.filter(name => fields[name].names.some(entry => entry.startsWith(word))).map(name => hint(name, before));
-  // The whole run of words first, as in "frank oc", then the last word alone.
-  const seek = (phrase: string, lead: string) => (["artist", "album", "genre"] as TextField[]).filter(name => usable.includes(name)).flatMap(name => values(name, phrase, lead, 3));
-  const whole = seek(text, "");
-  return [...starts, ...whole.length || !before.trim() ? whole : seek(word, before)].slice(0, limit);
+  return [];
 }

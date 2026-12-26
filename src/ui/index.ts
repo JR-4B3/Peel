@@ -36,6 +36,8 @@ export interface InterfaceOptions {
   file?: string;
   problems?: string[];
   openFile?: () => void;
+  // Takes an error from drawing. Without it the error goes to whoever changed the model.
+  onError?: (error: unknown) => void;
 }
 // What a rebuilt interface takes over from the one before it, so a new theme changes only colours.
 export interface InterfaceState { focus?: string; lyrics: boolean; row: number; offset: number; tile?: string; search: string }
@@ -117,10 +119,15 @@ export class PeelUI {
   };
   // A signal can destroy the renderer before this interface is disposed.
   private get gone() { return this.disposed || this.renderer.isDestroyed; }
-  private change = () => this.update();
+  // One error while drawing must not stop the player or leave a page half loaded, so it is passed on
+  // and the next change draws everything again.
+  private change = () => {
+    if (!this.options.onError) return this.update();
+    try { this.update(); } catch (error) { this.lastShelves = this.lastRows = this.lastSidebar = ""; this.options.onError(error); }
+  };
   private resize = () => {
     this.resizeLayout(); this.update();
-    this.popup?.draw(); this.results.resize(); this.filterBar.list.resize(); this.toast.draw();
+    this.popup?.draw(); this.results.resize(); this.toast.draw();
   };
   private capabilities = () => { for (const control of this.player.controls) control.paint(); };
   private releaseMouse = () => {};
@@ -199,7 +206,7 @@ export class PeelUI {
     this.tracks.onNearEnd = () => { if (model.more && !model.loading) void model.load(true); };
     this.tracks.onSort = sort => this.sortBy(sort);
     this.tracks.onMenu = (row, at) => { if (row.media) this.openMenu(row.media, at, { queued: model.view === "queue" ? Number(row.id) : undefined }); };
-    for (const item of [this.section, this.filterBar.bar, this.empty, this.tracks]) this.songs.add(item);
+    for (const item of [this.section, this.filterBar.area, this.empty, this.tracks]) this.songs.add(item);
     this.top.add(this.songs);
     this.trackPanel.add(this.top);
     // Home starts with what the other devices play. A click opens the devices popup to move it here.
@@ -221,6 +228,7 @@ export class PeelUI {
     this.player = new PlayerPanel(ctx, model, look.player, {
       showCover: (art, name, detail) => this.coverView.show(art, name, detail), toggleLyrics: () => this.toggleLyrics(),
       openArtist: () => { const song = model.playing; if (song) { void model.openArtist(song); this.focusContent(); } },
+      openAlbum: () => { const song = model.playing; if (song) { void model.openAlbumOf(song); this.focusContent(); } },
       openMenu: at => { if (model.playing) this.openMenu(model.playing, { x: at.x, y: at.y }, { player: true }); },
     });
     this.hints = new TextRenderable(ctx, { id: "hints", content: "", height: 1, marginX: 1, flexShrink: 0, truncate: true, wrapMode: "none", selectable: false, visible: look.layout.hints });
@@ -386,7 +394,7 @@ export class PeelUI {
     const sections = display === "sections", songs = model.shown.length > 0, header = !!model.detail && this.contentRows >= this.headerHeight + 3;
     // Wide artist pages list the top songs beside the artist, which leaves the height to the shelves.
     const beside = sections && header && songs && inner >= 110;
-    const filter = this.filterBar.bar, filterShown = model.filterable && (this.filterWanted || this.filterInput.focused || model.filtering
+    const filter = this.filterBar.area, filterShown = model.filterable && (this.filterWanted || this.filterInput.focused || model.filtering
       // A short album or playlist is easier to read without it. The filter key opens it there too.
       || this.contentRows >= 8 && model.view !== "queue" && (display === "grid" || display === "list" && (this.filterBar.asCovers || model.items.length > 10 || model.more)));
     filter.visible = filterShown;
@@ -579,7 +587,8 @@ export class PeelUI {
     const item = this.item(), listed = this.grid.focused || this.tracks.focused;
     if (this.pairing.view) return model.pairing?.state === "confirm" ? [["⏎", "pair"], ["Esc", "cancel"]] : [["Esc", "close"]];
     if (this.devices.list) return [["↑↓", "choose"], ["⏎", this.devices.list.selected()?.right === "Pair" ? "pair" : "play here"], ["Esc", "close"]];
-    if (this.search.focused || this.filterInput.focused) pairs.push(["↑↓", "choose"], ["⏎", this.search.focused ? "search" : "done"], ["Esc", this.search.focused ? "leave" : "clear"]);
+    if (this.search.focused) pairs.push(["↑↓", "choose"], ["⏎", "search"], ["Esc", "leave"]);
+    else if (this.filterInput.focused) pairs.push(["↓", this.filterBar.values.open ? "choose" : "list"], ["⏎", "done"], ["Esc", "clear"]);
     else if (this.sidebar.focused) pairs.push(["open", this.editingSidebar ? "show or hide" : "open"], ["menu", "menu"], ["edit-sidebar", this.editingSidebar ? "done" : "arrange"]);
     else if (this.lyrics.panel.focused) pairs.push(["↑↓", "choose a line"], ["open", "play from it"], ["lyrics-back", "line before"], ["lyrics-forward", "next line"]);
     else if (model.view === "settings" && listed) pairs.push(["open", "change"]);
@@ -685,7 +694,7 @@ export class PeelUI {
   }
 
   private openSort() {
-    const model = this.model, button = this.filterBar.bar.visible ? this.filterBar.buttons[0]! : undefined;
+    const model = this.model, button = this.filterBar.area.visible ? this.filterBar.buttons[0]! : undefined;
     if (!model.sortable.length) return;
     this.choose("Order", model.sortable.map(sort => ({ label: sorts[sort], active: sort === model.filter.sort, run: () => void model.setFilter({ sort }) })), button ? { x: button.x, y: button.y } : { x: this.trackPanel.x + 2, y: this.trackPanel.y });
   }
@@ -815,7 +824,7 @@ export class PeelUI {
 
   private nextPanel(direction: number) {
     // Lyrics shown in place of the content hide the filter and the songs, so Tab skips them.
-    const content = !this.trackPanel.visible ? [] : [...this.filterBar.bar.visible ? [this.filterInput] : [], ...this.model.display === "sections" ? [this.tracks, this.grid].filter(target => target.visible) : [this.contentPart()]];
+    const content = !this.trackPanel.visible ? [] : [...this.filterBar.area.visible ? [this.filterInput] : [], ...this.model.display === "sections" ? [this.tracks, this.grid].filter(target => target.visible) : [this.contentPart()]];
     const targets = [...this.topBar.bar.visible ? [this.search] : [], this.sidebar, ...content, ...this.lyrics.isShown ? [this.lyrics.panel] : []];
     const index = targets.findIndex(target => target.focused);
     targets[(index + targets.length + direction) % targets.length]!.focus();
@@ -855,10 +864,13 @@ export class PeelUI {
     // The enlarged cover takes the keys, except play/pause and quit.
     if (this.coverView.open) return playback ?? (is("quit") ? this.quit : is("back", "open", "cover") ? () => this.coverView.close() : nothing);
 
-    const typing = this.search.focused ? this.results : this.filterInput.focused ? this.filterBar.list : undefined;
+    const values = this.filterInput.focused ? this.filterBar.values : undefined, typing = this.search.focused ? this.results : values;
     if (is("next-panel") && (!typing || arrow === "tab")) return () => this.nextPanel(1);
     if (is("previous-panel") && (!typing || key.name === "tab")) return () => this.nextPanel(-1);
     if (typing) {
+      // The filter's values stand in one row, between its text and the list.
+      if (values && arrow === "down") return () => { if (values.open && values.index < 0) values.move(1); else this.focusContent(); };
+      if (values && values.index >= 0 && (arrow === "left" || arrow === "right" || arrow === "up")) return () => values.move(arrow === "up" ? -1 - values.index : arrow === "left" ? -1 : 1);
       if (arrow === "up" || arrow === "down") return () => typing.move(arrow === "up" ? -1 : 1);
       if (arrow === "return") return typing.open ? () => { if (!typing.choose()) { if (this.search.focused) this.runSearch(); else this.focusContent(); } } : undefined;
       if (arrow === "escape") return () => {
@@ -963,7 +975,7 @@ export class PeelUI {
     if (this.disposed) return;
     this.popup?.close();
     this.disposed = true;
-    this.results.close(); this.filterBar.list.close();
+    this.results.close();
     this.coverView.close();
     this.devices.close();
     this.pairing.close();

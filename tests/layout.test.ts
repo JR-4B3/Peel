@@ -108,6 +108,27 @@ for (const view of views) test(`nothing overlaps or is cut off on ${view}, with 
   }
 }, 30_000);
 
+// Covers that have just appeared are one cell wide until the next frame.
+test.each([undefined, "tabs"] as const)("covers can appear from any page and at any size (sidebar %s)", async sidebar => {
+  const app = await start(sidebar ? { layout: { sidebar } } : {});
+  (app.ui as any).toggleLyrics();
+  for (const from of ["settings", "queue", "songs"]) for (const to of ["artist", "home", "search", "albums"]) { await open(app, from); await app.flush(); await open(app, to); await app.flush(); check(app, `${to} from ${from}`); }
+  // An empty shelf is a line of text instead of covers.
+  const grid = (app.ui as any).grid, shelves = [{ id: "none", title: "Albums", empty: "Loading...", tiles: [] }, ...grid.shelves];
+  for (let width = 1; width <= 40; width++) for (const height of [1, 2, 5, 9, 20]) { grid.flexGrow = 0; grid.width = width; grid.height = height; await app.renderOnce(); for (const wrap of [false, true]) grid.setShelves(shelves, wrap); await app.renderOnce(); }
+}, 30_000);
+
+test("an error while drawing is passed on, and the next change draws the page", async () => {
+  const app = await start(), errors: unknown[] = [], ui = app.ui as any;
+  ui.options.onError = (error: unknown) => errors.push(error);
+  const real = ui.grid.setShelves.bind(ui.grid); let broken = true;
+  ui.grid.setShelves = (...args: unknown[]) => { if (broken) throw new Error("no room"); real(...args); };
+  await open(app, "artist");
+  expect(errors.length).toBeGreaterThan(0); expect(app.model.loading).toBe(false);
+  broken = false; app.model.changed(); await app.flush(); await app.flush();
+  expect(app.captureCharFrame()).toContain("Albums");
+}, 30_000);
+
 const looks: Record<string, LookChange> = {
   "the player at the top": { layout: { order: ["player", "search", "content"] } },
   "the search field at the bottom": { layout: { order: ["content", "search", "player"] } },

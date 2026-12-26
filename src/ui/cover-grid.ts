@@ -178,6 +178,8 @@ export class CoverGrid extends BoxRenderable {
   draw() {
     if (!this.shelves || this.width <= 0) return;
     clearRows(this);
+    // A panel that has just appeared is one cell wide until the next frame.
+    if (this.width < 4) return;
     const columns = this.columns, tileWidth = this.tileWidth, tileHeight = this.tileHeight, { gap, left, rowGap } = this.places;
     // Lay out every block first, then scroll so the selected tile row is whole.
     type Block = { y: number; height: number; draw: (top: number) => void; shelf: number; tiles?: number[] };

@@ -281,6 +281,7 @@ export class AppleMusic implements Library {
   }
 
   async albumOf(song: Media): Promise<Media | undefined> {
+    if (!song.id && !song.catalogId) return undefined;
     const library = song.id.startsWith("i.");
     const response = await this.request(library ? `v1/me/library/songs/${encodeURIComponent(song.id)}/albums` : `v1/catalog/$STOREFRONT/songs/${encodeURIComponent(song.catalogId ?? song.id)}/albums`);
     const album = response.data?.[0];

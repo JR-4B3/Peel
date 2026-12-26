@@ -894,6 +894,24 @@ describe("artists", () => {
     expect(app.ui.grid.focused).toBe(true); expect(app.ui.grid.selected()?.media.id).toBe("a.single");
   });
 
+  test.each([[120, 36], [90, 24], [60, 20]] as const)("a click on the song, the artist and the album in the player opens each one's page at %ix%i", async (width, height) => {
+    const app = await setup(width, height);
+    app.playback.nowPlaying = { ...app.playback.nowPlaying!, albumName: "SOMA (Deluxe)", playParams: { id: "i.soma" } }; await app.model.refresh(); await app.flush();
+    const row = () => app.captureCharFrame().split("\n"), at = async (name: string) => {
+      const top = app.renderer.root.findDescendantById("player-panel")!.y, y = row().findIndex((line, index) => index >= top && line.includes(name));
+      expect(y, name).toBeGreaterThan(0);
+      await app.mockMouse.click(Array.from(row()[y]!.slice(0, row()[y]!.indexOf(name))).length + 1, y); await app.flush();
+    };
+    const { name, artistName, albumName } = app.model.playback.nowPlaying!;
+    for (const [part, view] of [[artistName!, "artist:"], ...width >= 76 ? [[albumName!, "collection:"]] : [], [name!, "collection:"]] as [string, string][]) {
+      await app.model.open("songs"); await app.flush();
+      await at(part); await waitFor(() => app.model.view.startsWith(view) && !app.model.loading);
+      // The same click again adds no page to go back to.
+      const pages = app.model.history.length; await at(part); await Bun.sleep(20);
+      expect(app.model.history.length).toBe(pages);
+    }
+  });
+
   test("the player's artist name and the Artists section open artist pages", async () => {
     const app = await setup(120, 36);
     await click(app, "now-playing-artist");

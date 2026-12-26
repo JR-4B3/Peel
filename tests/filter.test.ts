@@ -53,15 +53,14 @@ test("songs filter by length and favourites", () => {
   expect(ids("favourites", songs)).toEqual(["three"]);
 });
 
-test("suggestions name the fields first, then values the list really has, with their counts", () => {
-  expect(suggestFilters(albums, "").map(entry => entry.label)).toEqual(expect.arrayContaining(["artist", "year", "genre", "songs"]));
-  expect(suggestFilters(albums, "ye")[0]).toMatchObject({ field: "year", text: "year " });
+test("a named field suggests values the list really has, with their counts, and plain words suggest nothing", () => {
+  for (const text of ["", "k", "fra", "frank ocean", "ye", "year", "2017", "year 2017", "year 2017 "]) expect(suggestFilters(albums, text), text).toEqual([]);
   expect(suggestFilters(albums, "year ").slice(0, 3).map(entry => [entry.label, entry.count])).toEqual([["2020", 1], ["2017", 1], ["2016", 2]]);
   expect(suggestFilters(albums, "genre r").map(entry => [entry.label, entry.count])).toEqual([["R&B/Soul", 2], ["Rock", 2], ["Hip-Hop/Rap", 2]]);
   // Values follow the conditions before them.
   expect(suggestFilters(albums, "year 2016 genre ").map(entry => entry.label).sort()).toEqual(["Pop", "R&B/Soul"]);
   // Every suggestion shows as many items as it says.
-  for (const text of ["", "k", "fra", "year ", "genre ", "artist ", "genre pop artist "]) for (const entry of suggestFilters(albums, text)) if (entry.count !== undefined) expect(filterItems(albums, entry.text).length, entry.text).toBe(entry.count);
+  for (const text of ["year ", "genre ", "artist ", "artist fra", "genre pop artist "]) for (const entry of suggestFilters(albums, text)) expect(filterItems(albums, entry.text).length, entry.text).toBe(entry.count);
 });
 
 test("the fields a filter names are known, also before their value", () => {

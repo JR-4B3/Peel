@@ -1,4 +1,6 @@
 import { createCliRenderer } from "@opentui/core";
+import { appendFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 import "./ui/printable";
 import { AppleMusic } from "./apple";
 import { cacheDir, readAppleSignIn, readCache, readPreferences, saveJson, savePreferences, saveTerminalConfig } from "./config";
@@ -90,7 +92,7 @@ try {
         return fresh.userToken;
       },
     });
-    const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 10 });
+    const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 10, openConsoleOnError: false });
     // Ghostty's config is written again at each start, so it matches the saved Text size.
     if (process.platform !== "win32") await saveTerminalConfig(preferences).catch(() => {});
     const model: Model = new Model(library, player, preferences, (value): Promise<void> => savePreferences(value, model.preferences), {
@@ -195,9 +197,24 @@ try {
       restartInto = build.version; renderer.destroy();
     }, error => model.fail(error));
     let interval: ReturnType<typeof setInterval> | undefined;
-    const ui = await openInterface(renderer, model, () => { clearInterval(interval); ui.dispose(); renderer.destroy(); });
+    // An unexpected error goes to a file and one short message, and the player stays in use. The
+    // same error can come back with every change, so it is reported once.
+    const reported = new Set<string>(), errors = join(cacheDir, "errors.log");
+    const report = (error: unknown) => {
+      const text = error instanceof Error ? error.stack ?? error.message : String(error);
+      if (reported.has(text)) return;
+      reported.add(text);
+      try { mkdirSync(cacheDir, { recursive: true }); appendFileSync(errors, `${new Date().toISOString()} ${text}\n`); } catch {}
+      model.status = `Something went wrong in Peel. The details are in ${errors}`;
+      // The error can come from drawing, so the message waits until that is over.
+      setTimeout(() => { if (!renderer.isDestroyed) model.changed(); }, 0);
+    };
+    process.on("uncaughtException", report); process.on("unhandledRejection", report);
+    renderer.on("render:error", ({ error }: { error: Error }) => report(error));
+    const ui = await openInterface(renderer, model, () => { clearInterval(interval); ui.dispose(); renderer.destroy(); }, { onError: report });
     // q, Ctrl+C, and closing the terminal window all destroy the renderer. The engine stops with it.
     renderer.on("destroy", () => {
+      process.off("uncaughtException", report); process.off("unhandledRejection", report);
       startup.abort(); clearInterval(interval); clearInterval(hiresWatch); ui.dispose();
       if (restartInto) void restart(restartInto).catch(error => { console.error(error instanceof Error ? error.message : String(error)); process.exit(1); });
       else stopEngine(player);
