@@ -395,6 +395,18 @@ test.skipIf(!supported)("a part of a long list that arrives with an added song d
 
 const longList = Array.from({ length: 60 }, (_, at) => String(1000 + at));
 
+test.skipIf(!supported)("the next songs of a station go to the end and leave with it", async () => {
+  await fresh("1", "2");
+  expect((await call("enqueue", [song("71")], false)).status).toBe(200);
+  expect((await call("enqueue", [song("3"), song("4")], false, true)).status).toBe(200);
+  await until(() => names().length === 5);
+  expect(names()).toEqual(["1", "71", "2", "3", "4"]);
+  expect((await call("added")).body.items.map((item: any) => item.id)).toEqual(["71"]);
+  // Only the song the listener added stays after another choice.
+  await play("900", "901");
+  expect(names()).toEqual(["900", "71", "901"]);
+}, 20000);
+
 test.skipIf(!supported)("a list longer than Apple Music takes plays in parts, in order, to its end", async () => {
   // Clears songs added in earlier tests, which play would keep.
   await call("importPlayback", { items: [song("999")], playing: true });

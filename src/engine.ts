@@ -349,8 +349,8 @@ export class Engine implements Player {
     await this.call("play", songs, at >= 0 ? at : Math.min(index, Math.max(0, songs.length - 1)));
   }
 
-  async enqueue(items: Media[], next: boolean) {
-    await this.call("enqueue", items.filter(item => !/albums|artists|playlists/.test(item.type)), next);
+  async enqueue(items: Media[], next: boolean, last = false) {
+    await this.call("enqueue", items.filter(item => !/albums|artists|playlists/.test(item.type)), next, ...last ? [true] : []);
   }
 
   // Peel's controls send these command paths. The engine has a method for each.

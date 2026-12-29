@@ -1,7 +1,7 @@
 // Switching back to a list shows its songs at once, then replaces them with Apple's newer answer.
 import { expect, test } from "bun:test";
 import { Model } from "../src/model";
-import type { Library, Media, Page } from "../src/types";
+import { stopped, type Library, type Media, type Page, type Player } from "../src/types";
 
 const song = (id: string): Media => ({ id, catalogId: id, type: "songs", name: id, artist: "Artist", album: "Album", duration: 100 });
 const empty = async (): Promise<Page> => ({ items: [], more: false });
@@ -13,7 +13,8 @@ function setup() {
     artistId: async () => "artist", artist: async () => ({ artist: { ...song("artist"), type: "artists" }, top: [], shelves: [] }),
     ratings: async () => new Set<string>(), albumFavourite: async () => false, favouriteAlbum: async () => {},
   } as unknown as Library & { songs: (id?: string, offset?: number) => Promise<Page> };
-  return { model: new Model(library, {} as never), library };
+  const player = {} as Player;
+  return { model: new Model(library, player), library, player };
 }
 
 const ids = (model: Model) => model.items.map(item => item.id);
@@ -290,4 +291,37 @@ test("a new favourite that Apple lists further down shows once, and no song is s
   names = [...old.slice(0, 250), "new", ...old.slice(250)];
   await model.open("albums"); await model.open("favourites"); await model.load(true, Infinity);
   expect(ids(model)).toEqual(names);
+});
+
+test("typing in the filter while a search or an artist page loads does not stop Peel", async () => {
+  const { model, library } = setup();
+  library.songs = async (_id, offset = 0) => ({ items: [song(`s${offset}`)], more: false });
+  await model.start(); await model.open("songs");
+  let answer!: () => void; const slow = new Promise<void>(resolve => { answer = resolve; });
+  library.search = async () => { await slow; return [song("found")]; };
+  library.artistId = async () => { await slow; return undefined; };
+  for (const opening of [() => model.search("found"), () => model.openArtist({ ...song("a"), type: "artists" })]) {
+    const page = opening(); expect(model.loading).toBe(true);
+    // The endless wait never let a timer run, so a timer that runs shows that Peel goes on.
+    const ticked = Bun.sleep(5).then(() => "goes on");
+    await model.setFilter({ text: "f" }); expect(await ticked).toBe("goes on");
+    answer(); await page; expect(model.loading).toBe(false);
+  }
+});
+
+test("a long playlist goes into another one, a new one and a random order whole", async () => {
+  const { model, library, player } = setup(), all = Array.from({ length: 1230 }, (_, index) => song(`i.${index}`)), sent: Media[][] = [];
+  library.songs = async (_id, offset = 0) => ({ items: all.slice(offset, offset + 100), more: all.length > offset + 100 });
+  library.addToPlaylist = async (_id, songs) => { sent.push(songs); };
+  library.createPlaylist = async (name, songs) => { sent.push(songs); return { ...song("p.new"), type: "library-playlists", name }; };
+  let played: Media[] = []; player.snapshot = async () => structuredClone(stopped); player.playCollectionTrack = async (_collection, items) => { played = items; };
+  const big: Media = { ...song("p.big"), type: "library-playlists" };
+  await model.start();
+  await model.addToPlaylist({ ...song("p.to"), type: "library-playlists" }, big);
+  expect(sent.flat().map(item => item.id)).toEqual(all.map(item => item.id));
+  // When the rest fails, the new playlist is there with its first songs.
+  sent.length = 0; library.addToPlaylist = async () => { throw new Error("offline"); };
+  await model.createPlaylist("Copy", big);
+  expect(sent[0]).toHaveLength(100); expect(model.playlists.map(item => item.name)).toContain("Copy"); expect(model.status).toBe("Created Copy, but not all of its 1230 songs are in it. offline");
+  await model.playCollection(big, true); expect(new Set(played.map(item => item.id)).size).toBe(1230);
 });

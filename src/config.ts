@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, rm, writeFile, chmod } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { Home } from "./types";
 
 export interface Preferences {
   order: string[];
@@ -83,6 +84,12 @@ export function saveJson(name: string, value: unknown, dir = configDir): Promise
 export async function readCache<T>(name: string, dir = cacheDir): Promise<T | undefined> {
   try { return JSON.parse(await readFile(join(dir, name), "utf8")); } catch { return undefined; }
 }
+
+// Home as it was, so Peel opens with it. It belongs to one Apple account and is left alone for another.
+export const homeStore = (account: () => string, dir = cacheDir) => ({
+  read: async () => { const saved = await readCache<Home & { account?: string }>("home.json", dir); return saved?.account === account() ? saved : undefined; },
+  write: (home: Home) => saveJson("home.json", { ...home, account: account() }, dir),
+});
 
 export interface AppleSignIn { userToken: string; storefront?: string }
 

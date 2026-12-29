@@ -267,7 +267,7 @@ test("Favourite Songs read while an ISRC read fails is not used, and is read aga
 
 // A new start of Peel against the fake Apple, whose Favourite Songs read waits until released, so
 // answers come from the copy saved in dir. songs replaces the songs in that copy first.
-function restart(first: ReturnType<typeof apple>, songs?: unknown[]) {
+function restart(first: ReturnType<typeof apple>, songs?: unknown[], user = "fixture-user") {
   let release!: () => void;
   const slow = new Promise<void>(resolve => { release = resolve; });
   const server = Bun.serve({ port: 0, async fetch(request) {
@@ -277,8 +277,8 @@ function restart(first: ReturnType<typeof apple>, songs?: unknown[]) {
   cleanup.unshift(() => { release(); server.stop(true); });
   const file = join(first.dir, "favourite-songs.json");
   const saved = JSON.parse(readFileSync(file, "utf8"));
-  writeFileSync(file, JSON.stringify({ base: server.url.origin, songs: songs ?? saved.songs }));
-  const library = new AppleMusic("fixture-user", { base: server.url.origin, developerToken: async () => "fixture-developer", storefront: "de", cacheDir: first.dir });
+  writeFileSync(file, JSON.stringify({ ...saved, base: server.url.origin, songs: songs ?? saved.songs }));
+  const library = new AppleMusic(user, { base: server.url.origin, developerToken: async () => "fixture-developer", storefront: "de", cacheDir: first.dir });
   return { library, release };
 }
 
@@ -308,6 +308,16 @@ test("removing a separate master's favourite first thing after a start keeps the
   await library.forgetFavourite(track("888", { catalogId: "888", name: "$ (Money)", artist: "JPEGMAFIA", duration: 135 }));
   expect(first.calls.filter(call => call.startsWith("DELETE"))).toEqual(["DELETE /v1/me/ratings/songs/888"]);
   expect([...first.marks].sort()).toEqual(["i.dark", "i.money"]);
+});
+
+test("another account's saved favourites are not used", async () => {
+  const first = apple();
+  await first.library.ratings([track("500", { catalogId: "500" })]);
+  const ask = [track("777", { catalogId: "777", isrc: "QM0000000777", name: "Dark Loop", artist: "GERDA", duration: 144 })];
+  expect(await restart(first).library.ratings(ask)).toEqual(new Set(["777"]));
+  const other = restart(first, undefined, "someone-else");
+  // The other account waits for Apple's own answer.
+  expect(await Promise.race([other.library.ratings(ask).then(() => "answered"), Bun.sleep(150).then(() => "waits")])).toBe("waits");
 });
 
 test("the saved copy keeps a favourite whose catalog song is gone matching by title after a start", async () => {
@@ -477,7 +487,7 @@ test("an ISRC read while removing a separate master's favourite does not let a s
   } });
   cleanup.push(() => { release(); server.stop(true); rmSync(dir, { recursive: true, force: true }); });
   library = new AppleMusic("fixture", { base: server.url.origin, storefront: "de", cacheDir: dir, developerToken: async () => "fixture" });
-  writeFileSync(join(dir, "favourite-songs.json"), JSON.stringify({ base: server.url.origin, songs: [original] }));
+  writeFileSync(join(dir, "favourite-songs.json"), JSON.stringify({ base: server.url.origin, account: library.account, songs: [original] }));
   await library.forgetFavourite({ ...original, id: "888", catalogId: "888", type: "songs" });
   expect(deletes).toEqual(["/v1/me/ratings/songs/888"]);
 });

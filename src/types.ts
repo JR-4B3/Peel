@@ -127,6 +127,9 @@ export interface Library {
 }
 
 // The playback engine: the player state, the queue, and the playing song's rating.
+// The most songs Apple takes into a playlist at once.
+export const playlistPart = 100;
+
 export interface Player {
   snapshot(): Promise<Playback>;
   rating(): Promise<number>;
@@ -136,7 +139,8 @@ export interface Player {
   // items is the collection as loaded so far, with the selected track at index.
   playCollectionTrack(collection: { id: string; type: string }, items: Media[], index: number): Promise<void>;
   // Adds songs after the playing song (next) or after the songs already added.
-  enqueue(items: Media[], next: boolean): Promise<void>;
+  // With last they go behind everything as a part of what plays, so another choice replaces them.
+  enqueue(items: Media[], next: boolean, last?: boolean): Promise<void>;
   command(path: string, body?: unknown, method?: string): Promise<void>;
   // The web engine's stream quality. A lossless player ignores it.
   setQuality?(quality: "high" | "standard"): Promise<void>;

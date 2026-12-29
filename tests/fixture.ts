@@ -159,9 +159,10 @@ export function fixture(options: { queueDelay?: number; silentRating?: boolean; 
       queue.splice(index + 1, 0, ...waiting);
       start(index);
     },
-    enqueue: async (items: Media[], next: boolean) => {
+    enqueue: async (items: Media[], next: boolean, last = false) => {
       await Bun.sleep(options.queueDelay ?? 0);
       if (!queue.length) { queue = items.map((item, index) => entry(item, index > 0)); start(0); return; }
+      if (last) { queue.push(...items.map(item => entry(item))); return; }
       let at = position + 1;
       if (!next) while (queue[at]?.added) at++;
       queue.splice(at, 0, ...items.map(item => entry(item, true)));

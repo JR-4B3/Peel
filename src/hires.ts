@@ -1581,12 +1581,14 @@ export async function runHiresHost() {
       if (waiting.length) await insert(waiting, true).catch(error => { notice = error instanceof Error ? error.message : String(error); });
     },
     // Songs added while nothing is queued, also after the last song ended, start playing.
-    enqueue: async (items: Media[], next: boolean) => {
+    enqueue: async (items: Media[], next: boolean, last = false) => {
       if (finished || !order.length || current.item === undefined) {
         wanted = true;
         await playList(items, 0, new Set(items.map((_, at) => at).slice(1)), true);
         return;
       }
+      // The next songs of a station go behind everything as a part of the list that plays.
+      if (last) { const at = Math.max(0, ...rest.map(entry => entry.at + 1)); rest.push(...items.map((song, index) => ({ song, added: false, at: at + index }))); return; }
       await insert(items, next);
     },
     move: async (from: number, to: number, expected?: string, target?: string) => {

@@ -9,7 +9,7 @@ import { defaults } from "./config";
 import { filterItems, suggestFilters, type Suggestion } from "./filter";
 import type { DeviceView, Pairing } from "./devices";
 import type { MemoryUse } from "./memory";
-import { stopped, type ArtistShelf, type CreditGroup, type Home, type Library, type Media, type Page, type Playback, type Player } from "./types";
+import { playlistPart, stopped, type ArtistShelf, type CreditGroup, type Home, type Library, type Media, type Page, type Playback, type Player } from "./types";
 
 export interface Navigation { id: string; name: string; media?: Media; hidden?: boolean }
 // A shelf of Home. Hidden ones are listed too, so they can be shown again.
@@ -515,6 +515,7 @@ export class Model extends EventEmitter {
     this.leave();
     this.filter = unfiltered;
     this.collection = undefined;
+    this.loader = undefined;
     this.detail = undefined;
     this.shelves = [];
     this.history = [];
@@ -693,8 +694,12 @@ export class Model extends EventEmitter {
     this.changed();
     const view = this.view;
     // A load that is already running finishes first, then the rest of the list loads.
-    while (view === this.view && (this.loading || this.more) && this.filtering) {
-      await (this.loading ? this.loads : this.load(true, Infinity));
+    // A page that is not a list, such as an artist or a search, has nothing more to load. Waiting for
+    // the same finished load again would never end and would stop the whole interface.
+    for (let last: Promise<void> | undefined; view === this.view && this.loader && (this.loading || this.more) && this.filtering;) {
+      const loads = this.loading ? this.loads : this.load(true, Infinity);
+      if (!loads || loads === last) return;
+      await (last = loads);
     }
   }
 
@@ -799,7 +804,8 @@ export class Model extends EventEmitter {
       if (total - position - 1 >= stationAhead) return;
       const songs = (await this.library.stationSongs!(station.id)).filter(song => !station.songs.has(song.id));
       if (this.station !== station || !songs.length || !station.songs.has(this.playback.nowPlaying?.playParams?.id ?? "")) return;
-      if (await this.execute(() => this.player.enqueue(songs, false))) for (const song of songs) station.songs.add(song.id);
+      // They belong to the station, so they leave with it when the listener chooses something else.
+      if (await this.execute(() => this.player.enqueue(songs, false, true))) for (const song of songs) station.songs.add(song.id);
       if (this.view === "queue") await this.requeue();
     } catch { /* The next song asks again. */ }
     finally { this.feeding = false; }
@@ -807,24 +813,32 @@ export class Model extends EventEmitter {
 
   // Plays an album or playlist from its start, or its songs in a random order.
   async playCollection(item: Media, shuffled = false) {
-    const songs = await this.songsIn(item);
+    // A station that still starts gives way.
+    this.unchoose();
+    // A random order mixes the whole list, not only its first songs.
+    const songs = await this.songsIn(item, shuffled);
     if (!songs?.length) return;
     this.station = undefined;
     if (shuffled) mix(songs);
     await this.execute(() => this.player.playCollectionTrack({ id: item.id, type: item.type }, songs, 0), true);
   }
 
-  // The songs of an album or playlist, up to the usual list limit, or the song itself.
-  private async songsIn(item: Media): Promise<Media[] | undefined> {
+  // The songs of an album or playlist, up to the usual list limit unless all are asked for, or the
+  // song itself.
+  private async songsIn(item: Media, all = false): Promise<Media[] | undefined> {
     if (!/albums|playlists/.test(item.type)) return [item];
     // The open page has its songs already.
     if (this.detail?.id === item.id && !this.more && !this.loading) return [...this.items];
     try {
       const load = this.songsOf(item), songs: Media[] = [];
-      for (let page: Page | undefined; !page || page.more && songs.length < backgroundLimit;) {
-        page = await load(songs.length);
-        if (!page.items.length) break;
-        songs.push(...page.items);
+      // The first page says whether there are more, which then arrive four at a time.
+      for (let more = true, count = 1; more && (all || songs.length < backgroundLimit); count = 4) {
+        const from = songs.length;
+        for (const page of await Promise.all(Array.from({ length: count }, (_, index) => load(from + index * pageSize)))) {
+          songs.push(...page.items); more = page.more && page.items.length > 0;
+          // A short page means the offsets after it are off.
+          if (!more || page.items.length < pageSize) break;
+        }
       }
       if (!songs.length) { this.status = `${item.name} has no songs.`; this.changed(); }
       return songs;
@@ -902,7 +916,7 @@ export class Model extends EventEmitter {
   get editablePlaylists() { return this.playlists.filter(playlist => playlist.editable !== false && !playlist.favourite); }
 
   async addToPlaylist(playlist: Media, item: Media) {
-    const songs = await this.songsIn(item);
+    const songs = await this.songsIn(item, true);
     if (songs?.length) await this.change(async () => {
       await this.library.addToPlaylist!(playlist.id, songs);
       this.lists.delete(`playlist:${playlist.id}`);
@@ -914,10 +928,15 @@ export class Model extends EventEmitter {
   async createPlaylist(name: string, item?: Media) {
     name = name.trim();
     if (!name) return;
-    const songs = item ? await this.songsIn(item) : [];
+    const songs = item ? await this.songsIn(item, true) : [];
     if (songs) await this.change(async () => {
-      const made = await this.library.createPlaylist!(name, songs);
+      // The playlist exists from here on, also when adding the rest of a long list fails.
+      const made = await this.library.createPlaylist!(name, songs.slice(0, playlistPart));
       if (made) this.playlists = [...this.playlists, made];
+      if (songs.length > playlistPart) {
+        const partly = (error: unknown) => { throw new Error(`Created ${name}, but not all of its ${songs.length} songs are in it. ${error instanceof Error ? error.message : ""}`.trim()); };
+        if (made) await this.library.addToPlaylist!(made.id, songs.slice(playlistPart)).catch(partly); else partly(undefined);
+      }
       return item ? `Created ${name} with ${item.name}` : `Created ${name}`;
     });
   }

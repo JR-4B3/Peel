@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import "./ui/printable";
 import { AppleMusic } from "./apple";
-import { cacheDir, readAppleSignIn, readCache, readPreferences, saveJson, savePreferences, saveTerminalConfig } from "./config";
+import { cacheDir, homeStore, readAppleSignIn, readPreferences, saveJson, savePreferences, saveTerminalConfig } from "./config";
 import { Engine, ensureEngine, stopEngine } from "./engine";
 import { Hires, ensureHires, hiresSelected } from "./hires";
 import { DevicePlayer, validHost } from "./remote";
@@ -95,9 +95,7 @@ try {
     const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 10, openConsoleOnError: false });
     // Ghostty's config is written again at each start, so it matches the saved Text size.
     if (process.platform !== "win32") await saveTerminalConfig(preferences).catch(() => {});
-    const model: Model = new Model(library, player, preferences, (value): Promise<void> => savePreferences(value, model.preferences), {
-      read: () => readCache("home.json"), write: value => saveJson("home.json", value, cacheDir),
-    });
+    const model: Model = new Model(library, player, preferences, (value): Promise<void> => savePreferences(value, model.preferences), homeStore(() => library.account));
     model.wake = wake;
     model.readMemory = () => memoryUse();
     model.outputTargets = preferences.remotes ?? [];

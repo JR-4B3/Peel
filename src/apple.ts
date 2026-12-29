@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { cacheDir, readCache, saveJson } from "./config";
-import { media, type ArtistPage, type ArtistShelf, type CreditGroup, type Library, type Suggestions, type Media, type Page } from "./types";
+import { media, playlistPart, type ArtistPage, type ArtistShelf, type CreditGroup, type Library, type Suggestions, type Media, type Page } from "./types";
 import { Versions } from "./versions";
 
 type Resource = Record<string, any>;
@@ -73,7 +74,7 @@ const favouriteVersionsAge = 10 * 60 * 1000;
 // whose catalog song Apple no longer serves is saved with an empty ISRC. Older versions of Peel
 // left the ISRC out both for those and for songs whose ISRC read failed.
 const favouriteVersionsFile = "favourite-songs.json";
-interface SavedVersions { base: string; songs: (Media & { isrc?: string })[] }
+interface SavedVersions { base: string; account?: string; songs: (Media & { isrc?: string })[] }
 // How long a removed favourite stays out of Peel's copy of Favourite Songs while Apple catches up.
 const forgottenAge = 5 * 60 * 1000;
 
@@ -114,17 +115,22 @@ export class AppleMusic implements Library {
     } catch { throw new Error("Cannot reach Apple Music. Check the network connection."); }
   }
 
+  // Tells the accounts of this computer apart in Peel's cache, without the sign-in itself.
+  get account() { return this.userToken && createHash("sha256").update(this.userToken).digest("hex").slice(0, 16); }
+
   // Apple answers 401 for a stale developer token and 403 for a stale user token.
   // Each is renewed once per request, so a lasting rejection cannot loop.
   async request(path: string, init: RequestInit = {}, base = this.base, found = init.method === "POST"): Promise<Resource> {
     this.userToken ||= await this.renewUser() ?? "";
     if (!this.userToken) throw new Error("Peel has no Apple Music sign-in. Run peel --connect.");
     path = path.replace("$STOREFRONT", await this.storefrontId(path));
-    let response = await this.fetch(path, await this.developerToken(false), init, base);
-    if (response.status === 401) response = await this.fetch(path, await this.developerToken(true), init, base);
+    let developer = await this.developerToken(false), sent = this.userToken;
+    let response = await this.fetch(path, developer, init, base);
+    if (response.status === 401) { developer = await this.developerToken(true); sent = this.userToken; response = await this.fetch(path, developer, init, base); }
     if (response.status === 401 || response.status === 403) {
-      const token = await this.renewUser();
-      if (token && token !== this.userToken) { this.userToken = token; response = await this.fetch(path, await this.developerToken(false), init, base); }
+      // Another request may have renewed the sign-in since this one was sent.
+      if (sent === this.userToken) this.userToken = await this.renewUser() || this.userToken;
+      if (sent !== this.userToken) response = await this.fetch(path, await this.developerToken(false), init, base);
     }
     if (response.status === 401 || response.status === 403) {
       throw new Error("Apple Music rejected Peel's sign-in. Run peel --connect.");
@@ -326,13 +332,17 @@ export class AppleMusic implements Library {
   private tracks(songs: Media[]) { return songs.map(song => ({ id: song.id, type: song.id.startsWith("i.") ? "library-songs" : "songs" })); }
   async addToPlaylist(playlist: string, songs: Media[]) {
     // Apple takes at most a hundred at a time, in order.
-    for (let start = 0; start < songs.length; start += 100)
-      await this.request(`v1/me/library/playlists/${encodeURIComponent(playlist)}/tracks`, { method: "POST", body: JSON.stringify({ data: this.tracks(songs.slice(start, start + 100)) }) });
+    for (let start = 0; start < songs.length; start += playlistPart) try {
+      await this.request(`v1/me/library/playlists/${encodeURIComponent(playlist)}/tracks`, { method: "POST", body: JSON.stringify({ data: this.tracks(songs.slice(start, start + playlistPart)) }) });
+    } catch (error) {
+      // Trying the whole list again would add its first songs twice.
+      if (!start) throw error;
+      throw new Error(`Only the first ${start} of ${songs.length} songs were added. ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
   async createPlaylist(name: string, songs: Media[]): Promise<Media | undefined> {
-    const response = await this.request("v1/me/library/playlists", { method: "POST", body: JSON.stringify({ attributes: { name }, relationships: { tracks: { data: this.tracks(songs.slice(0, 100)) } } }) });
+    const response = await this.request("v1/me/library/playlists", { method: "POST", body: JSON.stringify({ attributes: { name }, relationships: { tracks: { data: this.tracks(songs.slice(0, playlistPart)) } } }) });
     const made = response.data?.[0];
-    if (made && songs.length > 100) await this.addToPlaylist(String(made.id), songs.slice(100));
     return made ? { ...media(made, "library-playlists"), name } : undefined;
   }
 
@@ -395,14 +405,14 @@ export class AppleMusic implements Library {
     if (!this.savedVersionsUsed) {
       this.savedVersionsUsed = true;
       const saved = await readCache<SavedVersions>(favouriteVersionsFile, this.options.cacheDir ?? cacheDir);
-      if (saved?.base === this.base && Array.isArray(saved.songs)) return this.versionsOf(saved.songs);
+      if (saved?.base === this.base && saved.account === this.account && Array.isArray(saved.songs)) return this.versionsOf(saved.songs);
     }
     return read;
   }
 
   private async readFavouriteVersions(): Promise<Versions> {
     const playlist = (await this.playlists()).find(item => item.favourite);
-    const songs: Media[] = [];
+    const songs: Media[] = [], account = this.account;
     // Four pages at a time, so a list of two thousand songs takes a few seconds.
     for (let offset = 0, more = !!playlist; more && offset < 50000; offset += 400) {
       const pages = await Promise.all([0, 100, 200, 300].map(step => this.songs(playlist!.id, offset + step)));
@@ -414,7 +424,7 @@ export class AppleMusic implements Library {
     const saved = songs.map(song => ({ id: song.id, type: song.type, name: song.name, artist: song.artist, album: "", duration: song.duration,
       ...song.catalogId ? { catalogId: song.catalogId } : {}, ...song.reportingId ? { reportingId: song.reportingId } : {},
       ...song.catalogId && this.isrcs.has(song.catalogId) ? { isrc: this.isrcs.get(song.catalogId) } : {} }));
-    await saveJson(favouriteVersionsFile, { base: this.base, songs: saved } satisfies SavedVersions, this.options.cacheDir ?? cacheDir).catch(() => {});
+    await saveJson(favouriteVersionsFile, { base: this.base, account, songs: saved } satisfies SavedVersions, this.options.cacheDir ?? cacheDir).catch(() => {});
     return this.versionsOf(saved);
   }
 
