@@ -205,7 +205,7 @@ export class PeelUI {
     this.tracks = new ClickList(renderer, "tracks");
     this.tracks.onNearEnd = () => { if (model.more && !model.loading) void model.load(true); };
     this.tracks.onSort = sort => this.sortBy(sort);
-    this.tracks.onMenu = (row, at) => { if (row.media) this.openMenu(row.media, at, { queued: model.view === "queue" ? Number(row.id) : undefined }); };
+    this.tracks.onMenu = (row, at) => { if (row.media) this.openMenu(row.media, at, { queued: model.view === "queue" }); };
     for (const item of [this.section, this.filterBar.area, this.empty, this.tracks]) this.songs.add(item);
     this.top.add(this.songs);
     this.trackPanel.add(this.top);
@@ -630,7 +630,7 @@ export class PeelUI {
     this.popup = made;
   }
 
-  private openMenu(item: Media, at: Anchor, place: { queued?: number; player?: boolean } = {}) {
+  private openMenu(item: Media, at: Anchor, place: { queued?: boolean; player?: boolean } = {}) {
     const items = menuFor(this.model, item, {
       copy: text => this.copy(text), showCredits: (song, credits) => this.showCredits(song, credits),
       showLyrics: () => { if (!this.lyricsWanted) this.toggleLyrics(); },
@@ -856,10 +856,10 @@ export class PeelUI {
       if (is("back") || arrow === "left") return () => { if (!popup.back() && arrow !== "left") popup.close(); };
       return is("menu", "quit") ? () => popup.close() : playback ?? nothing;
     }
-    // The devices popup takes the keys that move in it. Playback keys still work under it.
+    // The devices popup takes the keys, except play/pause, so none of them changes what it covers.
     if (this.devices.open) {
       const name = is("up") ? "up" : is("down") ? "down" : is("first") ? "home" : is("last") ? "end" : is("open") ? "return" : is("back", "devices", "next-panel", "previous-panel") ? "escape" : "";
-      if (name) return () => this.devices.press(name);
+      return name ? () => this.devices.press(name) : is("quit") ? () => this.devices.close() : playback ?? nothing;
     }
     // The enlarged cover takes the keys, except play/pause and quit.
     if (this.coverView.open) return playback ?? (is("quit") ? this.quit : is("back", "open", "cover") ? () => this.coverView.close() : nothing);
@@ -925,7 +925,7 @@ export class PeelUI {
     }
     if (is("menu")) return () => {
       const item = this.item();
-      if (item) this.openMenu(item, { ...(grid ? this.grid : this.tracks).selectedAt(), height: 1 }, { queued: model.view === "queue" ? model.items.indexOf(item) : undefined });
+      if (item) this.openMenu(item, { ...(grid ? this.grid : this.tracks).selectedAt(), height: 1 }, { queued: model.view === "queue" });
       else if (model.playing) this.openMenu(model.playing, { x: this.player.panel.x + 12, y: this.player.panel.y }, { player: true });
     };
     if (is("queue-last", "queue-next")) return () => this.enqueue(is("queue-next"));

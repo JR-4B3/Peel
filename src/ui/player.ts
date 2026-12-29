@@ -249,7 +249,10 @@ export class PlayerPanel {
     const w = drawn ? Math.round(this.coverWidth * cell!.width) : 0, h = drawn ? Math.round(this.rows * cell!.height) : 0, key = `${w}x${h}`;
     if (key === this.noteKey) return;
     this.noteKey = key;
-    this.cover.setDrawing(w && h && w * h < 4e6 ? NativeImage.fromRgba(drawShape("note", w, h, colour.faint, { ground: colour.surface, scale: 0.5 }), w, h) : undefined);
+    const note = w && h && w * h < 4e6 ? NativeImage.fromRgba(drawShape("note", w, h, colour.faint, { ground: colour.surface, scale: 0.5 }), w, h) : undefined;
+    this.cover.setDrawing(note);
+    // The cover keeps its own reference.
+    note?.dispose();
   }
 
   private seekClick(event: MouseEvent) {

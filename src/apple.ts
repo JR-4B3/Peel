@@ -103,7 +103,9 @@ export class AppleMusic implements Library {
     if (response && !(response.status >= (path.startsWith("v1/me/stations/") ? 500 : 502) && response.status <= 504 && again())) return response;
     await response?.body?.cancel();
     await Bun.sleep(300);
-    return this.fetchOnce(path, developer, init, base);
+    const second = await this.fetchOnce(path, developer, init, base);
+    // The first try can have removed it although its answer was lost, and then it is gone.
+    return second.status === 404 && init.method === "DELETE" ? new Response(null, { status: 204 }) : second;
   }
   private async fetchOnce(path: string, developer: string, init: RequestInit, base: string) {
     try {

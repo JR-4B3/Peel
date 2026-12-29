@@ -127,6 +127,8 @@ export class Control extends BoxRenderable {
       const picture = NativeImage.fromRgba(pixels, w, h);
       if (!this.image) { this.image = new ImageRenderable(terminal, { position: "absolute", left: 0, top: 0, width: cells, height: 3, fit: "fill", source: picture }); this.add(this.image); }
       else this.image.source = picture;
+      // The image keeps its own reference, and frees the picture before this one.
+      picture.dispose();
       return;
     }
     this.clear("image");

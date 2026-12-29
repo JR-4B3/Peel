@@ -2,7 +2,8 @@ import type { Media } from "./types";
 
 // The filter's language, shared by every list. Text holds plain words, which match the title,
 // artist, or album, and fields: "year 2017-2020", "artist kanye west", "genre jazz", "length <3:00".
-// A field reads until the next field starts. Quotes keep words together: artist "Frank Ocean".
+// A field reads until the next field starts, or until the end of a value in quotes, which keep words
+// together: artist "Frank Ocean".
 export type Field = "title" | "artist" | "album" | "genre" | "year" | "added" | "length" | "songs" | "favourite";
 type TextField = "title" | "artist" | "album" | "genre";
 
@@ -129,7 +130,7 @@ export function parseFilter(text: string): Parsed {
   });
   function plain(token: Token) {
     if (!token.text) return;
-    if (field) value.push(token.text);
+    if (field) { value.push(token.text); if (token.quoted) close(); }
     else if (!token.quoted && /^\d{4}$/.test(token.text)) conditions.push({ kind: "either", year: +token.text });
     else conditions.push({ kind: "text", text: token.text });
   }
@@ -185,13 +186,9 @@ export interface Suggestion { field: Field; label: string; count: number; text: 
 
 const quote = (value: string) => /\s/.test(value) || byName.has(value.toLowerCase()) || /\d/.test(value) ? `"${value.replaceAll('"', "")}"` : value;
 
-// What the listener may mean by the end of the text. Fields come first while nothing is typed,
-// then values from the list itself, so every suggestion shows at least one item.
+// What the listener may mean by the end of the text, once it names a field. The values come from the
+// list itself, so every suggestion shows at least one item.
 export function suggestFilters(items: Media[], text: string, limit = 8): Suggestion[] {
-  const kinds = { songs: items.some(item => /songs/.test(item.type)), albums: items.some(item => item.type.includes("albums")) };
-  const usable = (Object.keys(fields) as Field[]).filter(field => field === "title" || field === "genre" ? items.some(item => textOf(item, field))
-    : field === "artist" ? kinds.songs || kinds.albums : field === "album" ? kinds.songs : field === "year" ? items.some(item => yearOf(item.releaseDate))
-    : field === "added" ? items.some(item => item.added) : field === "songs" ? items.some(item => item.trackCount) : field === "length" ? items.some(item => item.duration) : items.some(item => item.loved));
   const list = tokens(text), last = list.at(-1), typing = !!last && !/\s$/.test(text);
   const named = (token?: Token) => token && !token.quoted ? byName.get(token.text.toLowerCase()) : undefined;
   // The field the end of the text belongs to, and what is typed of its value.

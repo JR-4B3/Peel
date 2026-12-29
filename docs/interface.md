@@ -152,7 +152,7 @@ The names for `symbols`: `home`, `heart`, `heartOutline`, `playlist`, `songs`, `
 
 ## The filter
 
-The filter above a list takes plain words and fields. Words match titles, artists and albums, without case or accents. Fields can follow each other, such as `genre rock year 70s`. After a field such as `year ` or `artist `, the row under the filter lists the values your library has, with how many match. Click one, or press down, choose with left and right, and press Enter.
+The filter above a list takes plain words and fields. Words match titles, artists and albums, without case or accents. Fields can follow each other, such as `genre rock year 70s`. A value in quotes ends its field, so `artist "Frank Ocean" blonde` looks for blonde everywhere. After a field such as `year ` or `artist `, the row under the filter lists the values your library has, with how many match. Click one, or press down, choose with left and right, and press Enter.
 
 | Field | Examples |
 | --- | --- |

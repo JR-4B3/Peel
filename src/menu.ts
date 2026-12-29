@@ -27,8 +27,8 @@ export interface MenuHost {
 
 const collection = (item: Media) => /albums|playlists/.test(item.type);
 
-// place says where the item was chosen: its row in the queue, or the player.
-export function menuFor(model: Model, item: Media, host: MenuHost, place: { queued?: number; player?: boolean } = {}): MenuItem[] {
+// place says where the item was chosen: in the queue, or in the player.
+export function menuFor(model: Model, item: Media, host: MenuHost, place: { queued?: boolean; player?: boolean } = {}): MenuItem[] {
   const library = model.library, items: MenuItem[] = [];
   const artist = item.type.includes("artists"), album = item.type.includes("albums"), playlist = item.type.includes("playlists"), station = item.type === "stations", song = !artist && !album && !playlist && !station;
   const owned = item.type.startsWith("library-");
@@ -43,10 +43,10 @@ export function menuFor(model: Model, item: Media, host: MenuHost, place: { queu
   if (!artist && !place.player) group([
     { id: "play", label: "Play", icon: "play", run: () => song || station ? model.activate(item) : model.playCollection(item) },
     collection(item) && { id: "shuffle", label: "Shuffle", icon: "shuffle", run: () => model.playCollection(item, true) },
-    station ? undefined : place.queued === undefined ? { id: "play-next", label: "Play next", icon: "next", run: () => model.enqueue(item, true) }
-      : place.queued > 0 && { id: "play-next", label: "Play next", icon: "next", run: () => model.moveQueued(place.queued!, 0) },
-    !station && place.queued === undefined && { id: "queue", label: "Add to the queue", icon: "queue", run: () => model.enqueue(item, false) },
-    place.queued !== undefined && { id: "unqueue", label: "Remove from the queue", icon: "hidden", run: () => model.removeQueued(place.queued!) },
+    station ? undefined : !place.queued ? { id: "play-next", label: "Play next", icon: "next", run: () => model.enqueue(item, true) }
+      : model.queuePlace(item) > 0 && { id: "play-next", label: "Play next", icon: "next", run: () => model.moveQueued(model.queuePlace(item), 0) },
+    !station && !place.queued && { id: "queue", label: "Add to the queue", icon: "queue", run: () => model.enqueue(item, false) },
+    place.queued && { id: "unqueue", label: "Remove from the queue", icon: "hidden", run: () => model.removeQueued(model.queuePlace(item)) },
   ]);
 
   const loved = place.player ? model.favourite : item.loved;
@@ -76,10 +76,12 @@ export function menuFor(model: Model, item: Media, host: MenuHost, place: { queu
     !!library.link && { id: "link", label: "Copy the link", icon: "link", run: async () => { const link = await model.linkTo(item); if (link) host.copy(link); } },
   ]);
   // The second level asks again, because Apple keeps no copy of what it removes.
-  const from = song && place.queued === undefined && !place.player && item.id.startsWith("i.") ? model.openPlaylist : undefined;
+  // Apple removes every copy of a song from a playlist, so the entry says so when there are more,
+  // or when songs not loaded yet could hold one.
+  const from = song && !place.queued && !place.player && item.id.startsWith("i.") ? model.openPlaylist : undefined;
   group([
-    !!from && !!library.removeFromPlaylist && { id: "take-out", label: "Remove from this playlist", icon: "hidden", items: [{ id: "take-out-yes", label: `Remove it from ${from.name}`, icon: "done", run: () => model.removeFromPlaylist(from, item) }] },
-    owned && !artist && !item.favourite && item.editable !== false && place.queued === undefined && !place.player && !!library.removeFromLibrary && { id: "remove", label: playlist ? "Delete the playlist" : "Remove from your library", icon: "hidden",
+    !!from && !!library.removeFromPlaylist && { id: "take-out", label: "Remove from this playlist", icon: "hidden", items: [{ id: "take-out-yes", label: `Remove ${model.more || model.items.filter(entry => entry.id === item.id).length > 1 ? "every copy" : "it"} from ${from.name}`, icon: "done", run: () => model.removeFromPlaylist(from, item) }] },
+    owned && !artist && !item.favourite && item.editable !== false && !place.queued && !place.player && !!library.removeFromLibrary && { id: "remove", label: playlist ? "Delete the playlist" : "Remove from your library", icon: "hidden",
       items: [{ id: "remove-yes", label: playlist ? "Delete it for good" : album ? "Remove the album and its songs" : "Remove the song", icon: "done", run: () => model.removeFromLibrary(item) }] },
   ]);
   return items;

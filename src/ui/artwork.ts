@@ -7,6 +7,9 @@ const size = 240;
 // Decoded covers take about 230 KB each. 64 cover a full grid of tiles and the player.
 const capacity = 64;
 const images = new Map<string, Promise<NativeImage | undefined>>();
+// A cover that failed to load is asked for again after this long.
+let retryAfter = 30000;
+export function retryArtworkAfter(ms = 30000) { retryAfter = ms; }
 
 // Apple artwork URLs are templates ({w}x{h}bb.{f}) or already sized library URLs.
 export function artworkUrl(template: string, pixels = size) {
@@ -68,8 +71,9 @@ export function cover(template?: string, dir = join(cacheDir, "artwork")): Promi
   const url = artworkUrl(template);
   let image = images.get(url);
   if (image) { images.delete(url); images.set(url, image); return image; }
-  image = fetchCover(url, dir).catch(() => undefined);
-  images.set(url, image);
+  const loading = image = fetchCover(url, dir).catch(() => undefined);
+  images.set(url, loading);
+  void loading.then(loaded => { if (!loaded) setTimeout(() => { if (images.get(url) === loading) images.delete(url); }, retryAfter).unref(); });
   if (images.size > capacity) {
     const [oldest, evicted] = images.entries().next().value!;
     images.delete(oldest);

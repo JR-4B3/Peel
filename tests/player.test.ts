@@ -588,7 +588,11 @@ describe("home, albums, and favourites", () => {
     const app = await setup(160, 50, "playlist:p.chill");
     const song = app.model.items[1]!, count = app.model.items.length;
     const menu = () => menuFor(app.model, song, { copy() {}, showCredits() {}, nameList() {}, opened() {} });
-    await menu().find(entry => entry.id === "take-out")!.items![0]!.run!();
+    const entry = () => menu().find(entry => entry.id === "take-out")!.items![0]!;
+    // Apple removes every copy, so the entry says so when the playlist holds more than one.
+    expect(entry().label).toBe("Remove it from Background Chill");
+    const items = app.model.items; app.model.items = [...items, { ...song }]; expect(entry().label).toBe("Remove every copy from Background Chill"); app.model.items = items;
+    await entry().run!();
     expect(app.calls.at(-1)).toMatchObject({ method: "DELETE", path: "/v1/me/library/playlists/p.chill/tracks", web: true });
     expect(app.model.items).toHaveLength(count - 1);
     await app.model.open("favourites"); expect(menu().some(entry => entry.id === "take-out")).toBe(false);

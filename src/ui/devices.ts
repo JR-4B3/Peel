@@ -56,8 +56,6 @@ export class DevicesPopup {
     this.changed();
   }
 
-  // The keys that move in the popup. Playback keys still work under it.
-  handles(name: string) { return !!this.view && ["up", "down", "j", "k", "return", "escape", "d", "tab", "home", "end"].includes(name); }
   press(name: string) {
     const list = this.list!;
     if (["up", "k"].includes(name)) list.move(-1);

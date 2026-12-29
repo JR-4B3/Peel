@@ -1033,10 +1033,22 @@ export class Model extends EventEmitter {
     this.changed();
   }
 
+  // Where a queued song is in the open queue now, or -1. A menu stays open while songs play and the
+  // queue is read again, and a filtered list shows only some of its songs, so its row says little.
+  queuePlace(item: Media) {
+    const same = this.items.indexOf(item);
+    if (same >= 0) return same;
+    const copies = this.items.filter(entry => entry.id === item.id);
+    return this.items.indexOf(copies.find(entry => entry.queueIndex === item.queueIndex) ?? copies[0]!);
+  }
+
+  private leftQueue() { this.status = "That song is not in the queue any more."; this.changed(); }
+
   // Moves the song at from in the open queue to to, both places in the list. The list changes at
   // once. The songs keep the player's queue places they had, which are consecutive after the playing song.
   async moveQueued(from: number, to: number) {
     const item = this.items[from], target = this.items[to];
+    if (this.view === "queue" && from < 0) return this.leftQueue();
     if (this.view !== "queue" || from === to || item?.queueIndex === undefined || target?.queueIndex === undefined) return;
     const places = this.items.map(entry => entry.queueIndex);
     this.items = this.items.toSpliced(from, 1).toSpliced(to, 0, item).map((entry, index) => ({ ...entry, queueIndex: places[index] }));
@@ -1046,6 +1058,7 @@ export class Model extends EventEmitter {
 
   async removeQueued(index: number) {
     const item = this.items[index], place = item?.queueIndex;
+    if (this.view === "queue" && index < 0) return this.leftQueue();
     if (this.view !== "queue" || place === undefined) return;
     this.items = this.items.toSpliced(index, 1).map(entry => entry.queueIndex! > place ? { ...entry, queueIndex: entry.queueIndex! - 1 } : entry);
     this.status = `Removed from the queue: ${item!.name}`;

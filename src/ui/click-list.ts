@@ -54,6 +54,8 @@ export class ClickList extends BoxRenderable {
     super(renderer, { id, flexGrow: 1, minHeight: 0, width: "100%", overflow: "hidden", focusable: true,
       onMouseScroll: event => { event.stopPropagation(); this.wheel.turn(event, (to, rows, sideways) => { if (this.horizontal) this.move(to); else if (!sideways) this.move(to * rows); }); },
     });
+    // Tabs mark the chosen one only while they have the focus.
+    for (const event of ["focused", "blurred"]) this.on(event, () => { if (this.horizontal) this.drawRows(); });
   }
 
   // The rows that fit on screen, for Page Up and Page Down.
@@ -86,8 +88,6 @@ export class ClickList extends BoxRenderable {
   }
   atEnd() { return this.index >= this.rows.length - 1; }
   protected onResize() { if (this.rows) this.drawRows(); }
-  protected onFocus() { if (this.horizontal) this.drawRows(); }
-  protected onBlur() { if (this.horizontal) this.drawRows(); }
 
   // The pressed row can be one from before the list changed, so it is looked up in the list of now.
   private press(event: MouseEvent, pressed: Row) {

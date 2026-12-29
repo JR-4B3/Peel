@@ -61,3 +61,12 @@ test("Home as it was belongs to the account it came from", async () => {
     account = "second"; expect(await store.read()).toBeUndefined();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("removing something that is gone at the second try has worked, and one Apple never had fails", async () => {
+  const remove = async (...answers: number[]) => {
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("", { status: answers.shift() ?? 500 }) });
+    const url = server.url.toString(), music = new AppleMusic("user", { base: url, lyricsBase: url, storefront: "de", developerToken: async () => "developer" });
+    try { return await music.removeFromLibrary({ id: "i.1", type: "library-songs", name: "", artist: "", album: "", duration: 0 }).then(() => "removed", () => "failed"); } finally { server.stop(true); }
+  };
+  expect([await remove(502, 404), await remove(502, 502), await remove(404)]).toEqual(["removed", "failed", "failed"]);
+});

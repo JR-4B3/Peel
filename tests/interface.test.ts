@@ -1,9 +1,10 @@
 // The look from interface.json, the floating windows, live search, and the line between the
 // terminal interface and the core.
 import { afterEach, expect, test } from "bun:test";
-import { ImageRenderable } from "@opentui/core";
+import { ImageRenderable, NativeImage } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
 import { existsSync } from "node:fs";
+import { cover, allowArtworkOrigin, retryArtworkAfter } from "../src/ui/artwork";
 import { lstat, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -486,4 +487,56 @@ test("one click of the wheel is one row, however often the terminal reports it, 
   await app.model.open("albums"); app.model.items = Array.from({ length: 90 }, (_, index): Media => ({ id: `a${index}`, type: "library-albums", name: `Album ${index}`, artist: "Someone", album: "", duration: 0 }));
   await app.model.setFilter({}); await app.flush(); await Bun.sleep(150);
   const grid = app.shell.ui.grid; grid.select("a0"); turn(3); expect(grid.tile).toBe(grid.columns);
+});
+
+test("the menu of a filtered queue changes the song it was opened on, also when the queue moved on meanwhile", async () => {
+  const app = await open(undefined, "queue"), { model } = app;
+  const names = () => model.items.map(item => item.name);
+  for (const name of ["Alpha", "Bravo", "Delta", "Echo"]) await model.enqueue({ id: name, type: "songs", name, artist: "Someone", album: "Album", duration: 100 }, false);
+  await model.open("queue"); expect(names()).toEqual(["Alpha", "Bravo", "Delta", "Echo"]);
+  const menu = async (name: string) => { await model.setFilter({ text: name }); await app.flush(); await app.click("tracks:row:0", 2); await waitFor(() => app.find("menu:unqueue")); };
+  await menu("delta"); await app.click("menu:play-next"); await waitFor(() => names()[0] === "Delta");
+  expect(names()).toEqual(["Delta", "Alpha", "Bravo", "Echo"]);
+  // Another song leaves the queue while the menu is open.
+  await menu("bravo"); await model.removeQueued(0); expect(names()).toEqual(["Alpha", "Bravo", "Echo"]);
+  await app.click("menu:unqueue"); await waitFor(() => names().length === 2); expect(names()).toEqual(["Alpha", "Echo"]);
+  // The song itself is gone already, so nothing else goes in its place.
+  await menu("echo"); await model.removeQueued(1); await app.click("menu:unqueue");
+  expect(names()).toEqual(["Alpha"]); expect(model.status).toContain("not in the queue any more");
+});
+
+test("each drawn button and the note give their old picture back", async () => {
+  const made: NativeImage[] = [], create = NativeImage.fromRgba;
+  NativeImage.fromRgba = (...args) => { const image = create.apply(NativeImage, args); made.push(image); return image; };
+  cleanup.push(() => { NativeImage.fromRgba = create; });
+  const app = await open();
+  Object.defineProperty(app.renderer, "capabilities", { get: () => ({ kitty_graphics: true }) });
+  Object.defineProperty(app.renderer, "resolution", { get: () => ({ width: app.renderer.terminalWidth * 10, height: app.renderer.terminalHeight * 20 }) });
+  app.renderer.emit("capabilities", {}); await app.flush();
+  for (let turn = 0; turn < 4; turn++) { app.find("play-pause").set(turn % 2 ? "play" : "pause"); await app.flush(); }
+  expect(made.length).toBeGreaterThan(5);
+  // The picture on screen keeps the image's own reference, and Peel's are all given back.
+  expect(app.find("play-pause").getChildren()[0].image.width).toBeGreaterThan(0);
+  for (const image of made) expect(() => image.width).toThrow();
+});
+
+test("a cover that failed to load is asked for again after a while", async () => {
+  let asked = 0;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => { asked++; return new Response("", { status: 503 }); } });
+  allowArtworkOrigin(server.url.origin); retryArtworkAfter(100); cleanup.push(() => { server.stop(true); allowArtworkOrigin(); retryArtworkAfter(); });
+  const dir = await folder(), load = () => cover(`${server.url}{w}x{h}bb.jpg`, dir);
+  expect(await load()).toBeUndefined(); await load(); expect(asked).toBe(1);
+  await Bun.sleep(200); await load(); expect(asked).toBe(2);
+});
+
+test("only the devices window and the play key take keys while it is open", async () => {
+  const app = await open(undefined, "songs");
+  app.model.devices = [{ id: "self", name: "desk", self: true, paired: true, online: true, output: true }, { id: "other", name: "laptop", self: false, paired: true, online: true, output: false }];
+  app.model.onPlayOn = async () => {};
+  await app.press("d"); expect(app.find("devices-view")).toBeDefined();
+  const before = app.commands.length;
+  for (const key of ["n", "a", "f", "2", "/"]) await app.press(key);
+  expect(app.commands).toHaveLength(before); expect([app.model.view, app.find("search").focused]).toEqual(["songs", false]);
+  await app.press(" "); await waitFor(() => app.commands.some(call => call.method === "toggle"));
+  await app.press("ESCAPE"); await waitFor(() => !app.find("devices-view"));
 });

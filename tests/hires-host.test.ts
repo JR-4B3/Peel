@@ -41,7 +41,7 @@ const android = {
   limit: 20, view: 8,
   // Songs Apple Music leaves out of a list or addition without a word, as it does with songs it
   // cannot play, and songs the catalog no longer has.
-  drops: new Set<string>(), gone: new Set<string>(),
+  drops: new Set<string>(), gone: new Set<string>(), catalogDown: false,
   // A state reply is split at this byte offset into two packets.
   splitAt: undefined as number | undefined,
   commands: [] as string[],
@@ -87,7 +87,7 @@ const silence = (times: number) => {
 };
 function reset() {
   // Queue IDs keep counting, as Apple's do: a new queue never reuses an old entry's ID.
-  Object.assign(android, { selected: 0, position: 0, state: 2, volume: 1, queue: [], partialAdd: false, splitAt: undefined, commands: [], stall: 0, restarts: 0, seekDelay: 0, undoPlay: false, ignoreLists: 0, ignoreAdds: 0, lateAdds: 0, lateBy: 0, noSessionUntil: 0,
+  Object.assign(android, { selected: 0, position: 0, state: 2, volume: 1, queue: [], partialAdd: false, splitAt: undefined, commands: [], stall: 0, restarts: 0, seekDelay: 0, undoPlay: false, ignoreLists: 0, ignoreAdds: 0, lateAdds: 0, lateBy: 0, noSessionUntil: 0, catalogDown: false,
     repeat: 0, shuffle: false, unshuffled: undefined, error: undefined, songRate: undefined, rateItem: undefined });
   silence(0); streamRate(96000); muteStream(false); noStream(false); oldStream();
   android.ignore.clear(); android.fail.clear(); android.dropAfter.clear(); android.drops.clear(); android.gone.clear();
@@ -156,8 +156,10 @@ function apply(name: string, args: string[]): unknown {
       if (android.undoPlay) { android.undoPlay = false; android.state = 6; setTimeout(() => { android.state = 2; }, 100); }
       break;
     // A song that plays or buffers goes on with the next one, which buffers while a stall lasts.
-    case "next": if (android.selected + 1 < android.queue.length) { android.selected++; android.position = 0; if (android.state === 3 || android.state === 6) android.state = android.stall ? 6 : 3; } break;
-    case "previous": android.position = 0; break;
+    // With repeat all, the first entry follows the last one.
+    case "next": if (android.repeat === 2 && android.selected + 1 === android.queue.length) { android.selected = 0; android.position = 0; } else if (android.selected + 1 < android.queue.length) { android.selected++; android.position = 0; if (android.state === 3 || android.state === 6) android.state = android.stall ? 6 : 3; } break;
+    // Back goes to the song before, or to the start of a song that played for a few seconds.
+    case "previous": if (android.position < 3000 && android.selected > 0) android.selected--; android.position = 0; break;
   }
   return undefined;
 }
@@ -208,6 +210,7 @@ beforeAll(async () => {
     lookups.push(path);
     // The catalog has every song asked for by ID, except the ones a test took out of it.
     if (path.endsWith("/v1/catalog/de/songs") && url.searchParams.has("ids")) {
+      if (android.catalogDown) return new Response("", { status: 500 });
       const ids = url.searchParams.get("ids")!.split(",").filter(id => !android.gone.has(id));
       return Response.json({ data: ids.map(id => ({ id, type: "songs", attributes: { name: `Song ${id}`, playParams: { id, kind: "song" } } })) });
     }
@@ -503,6 +506,97 @@ test.skipIf(!supported)("after the last song the queue stays played instead of s
   expect(again.state).toBe("playing");
   expect(again.nowPlaying.name).toBe("Song 304");
 }, 20000);
+
+// A song chosen far into a list starts with a short list, so the songs before it are not in Apple's queue.
+const album = Array.from({ length: 18 }, (_, index) => song(String(1001 + index)));
+const playingId = () => android.queue[android.selected]!.id;
+const chooseLate = async () => { await fresh("900"); expect((await call("play", album, 14)).status).toBe(200); expect(playingId()).toBe("1015"); expect(names()).not.toContain("1001"); };
+
+test.skipIf(!supported)("Previous goes back through the whole list, also past the songs Apple was sent, and queued songs stay queued", async () => {
+  await chooseLate();
+  expect((await call("enqueue", [song("71")], false)).status).toBe(200);
+  const heard: string[] = [];
+  for (let press = 0; press < 14; press++) { expect((await call("previous")).status).toBe(200); heard.push(playingId()); }
+  expect(heard).toEqual(ids(album).slice(0, 14).reverse());
+  // The first song has none before it. The queued song is still there, once, and so is every other song.
+  expect((await call("previous")).status).toBe(200); expect(playingId()).toBe("1001");
+  const exported = (await call("exportPlayback")).body;
+  expect([exported.position, ids(exported.items).filter(id => id === "71")]).toEqual([0, ["71"]]);
+  expect(ids(exported.items).filter(id => id !== "71")).toEqual(ids(album));
+}, 30000);
+
+test.skipIf(!supported)("Previous restarts a song that played for a few seconds, skips a song nobody has, and keeps paused music paused", async () => {
+  await chooseLate();
+  while (playingId() !== names()[0]) await call("previous");
+  const first = playingId(); android.position = 8000;
+  await call("previous"); expect([playingId(), android.position]).toEqual([first, 0]);
+  await call("pause"); android.gone.add(String(Number(first) - 1)); android.commands = [];
+  expect((await call("previous")).status).toBe(200);
+  // The volume is off until the pause, so nothing sounds.
+  expect([playingId(), android.state, android.volume]).toEqual([String(Number(first) - 1), 2, 1]);
+  expect(android.commands.indexOf("volume 0")).toBeLessThan(android.commands.findIndex(command => command.startsWith("list")));
+}, 30000);
+
+test.skipIf(!supported)("repeat all plays the whole list again from its first song, and turning it off takes those songs out", async () => {
+  await chooseLate();
+  await call("toggleRepeat"); await call("toggleRepeat"); expect(android.repeat).toBe(2);
+  await call("next"); await until(() => names().includes("1001"));
+  expect(names().slice(names().indexOf("1018"))).toEqual(["1018", ...ids(album).slice(0, 6)]);
+  await call("toggleRepeat"); expect(android.repeat).toBe(0);
+  expect(names().at(-1)).toBe("1018");
+  expect(ids((await call("exportPlayback")).body.items)).toEqual(ids(album));
+  // On again, the list goes round twice in its own order.
+  await call("toggleRepeat"); await call("toggleRepeat"); await until(() => names().includes("1006"));
+  const heard = [playingId()];
+  for (let press = 0; press < 38; press++) { expect((await call("next")).status).toBe(200); heard.push(playingId()); await send("/state"); }
+  expect(heard).toEqual(Array.from({ length: 39 }, (_, at) => String(1001 + (15 + at) % 18)));
+  while (android.repeat) await call("toggleRepeat");
+}, 40000);
+
+test.skipIf(!supported)("Next after the last song starts a repeated list at its first song at once, and repeat off then plays to the end", async () => {
+  await fresh("900"); expect((await call("play", album, 17)).status).toBe(200);
+  await call("toggleRepeat"); android.ignore.add("add"); await call("toggleRepeat");
+  expect((await call("next")).status).toBe(200); android.ignore.clear();
+  expect(playingId()).toBe("1001");
+  while (android.repeat) await call("toggleRepeat");
+  const heard = [playingId()];
+  for (let press = 0; press < 17; press++) { await until(() => android.selected + 1 < android.queue.length); await call("next"); heard.push(playingId()); }
+  expect(heard).toEqual(ids(album));
+}, 40000);
+
+test.skipIf(!supported)("a list goes on to its end when repeat all is turned off after it started over", async () => {
+  await chooseLate();
+  await call("toggleRepeat"); await call("toggleRepeat"); await call("next"); await until(() => names().includes("1001"));
+  while (playingId() !== "1002") await call("next");
+  await call("toggleRepeat"); expect(android.repeat).toBe(0);
+  const heard = [playingId()];
+  for (let press = 0; press < 16; press++) { await until(() => android.selected + 1 < android.queue.length); await call("next"); heard.push(playingId()); }
+  expect(heard).toEqual(ids(album).slice(1));
+}, 40000);
+
+test.skipIf(!supported)("a queued song that already played does not come back when a choice gives way to a later one", async () => {
+  await fresh("1", "2", "3"); await call("enqueue", [song("71"), song("72")], false);
+  await call("next"); await send("/state"); await call("next"); await send("/state"); expect(playingId()).toBe("72");
+  await call("enqueue", [song("73")], false);
+  // Apple takes the first choice's songs and does not start them, so the second choice comes meanwhile.
+  android.undoPlay = true; android.ignore.add("play");
+  const first = call("play", [song("100"), song("101")], 0);
+  for (const end = Date.now() + 5000; !names().includes("100") && Date.now() < end;) await Bun.sleep(20);
+  await Bun.sleep(300); android.undoPlay = false; android.ignore.clear();
+  expect((await call("play", [song("200"), song("201")], 0)).status).toBe(200); expect((await first).status).toBe(200);
+  expect(names()).toEqual(["200", "73", "201"]);
+}, 30000);
+
+test.skipIf(!supported)("an ID that is no Apple ID never reaches the player or Apple", async () => {
+  await fresh("101"); lookups.length = 0;
+  // Without an answer from Apple's catalog, the host trusts the IDs it has.
+  android.catalogDown = true;
+  const odd = { ...song("5"), id: "i.odd/../x", catalogId: "7\nstop", reportingId: "8,9/../y" };
+  expect((await call("enqueue", [odd], true)).status).toBe(500);
+  await call("play", [odd, song("102")], 0); expect(playingId()).toBe("102");
+  expect(android.commands.filter(command => command === "stop" || /odd|7|8,9/.test(command.replace(/^volume .*/, "")))).toEqual([]);
+  expect(lookups.filter(path => /odd|\.\./.test(path))).toEqual([]);
+}, 30000);
 
 test.skipIf(!supported)("a song added after the last song ended starts playing on its own", async () => {
   await playToTheEnd();

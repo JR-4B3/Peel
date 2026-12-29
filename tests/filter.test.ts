@@ -70,3 +70,10 @@ test("the fields a filter names are known, also before their value", () => {
   expect(filterFields("added")).toEqual(["added"]);
   expect(filterFields("a good year for")).toEqual([]);
 });
+
+test("a value in quotes ends its field, so the words behind it are looked up everywhere", () => {
+  const songs = [["Nikes", "Frank Ocean", "Blonde"], ["Pyramids", "Frank Ocean", "channel ORANGE"], ["Blonde on Blonde", "Someone", "Other"]].map(([name, artist, on]) => album(name!, artist!, 2016, "", { type: "songs", album: on }));
+  expect(ids('artist "Frank Ocean" blonde', songs)).toEqual(["Nikes"]);
+  expect(ids('artist "Frank Ocean" album "channel ORANGE"', songs)).toEqual(["Pyramids"]);
+  expect(ids("artist frank ocean", songs)).toEqual(["Nikes", "Pyramids"]);
+});

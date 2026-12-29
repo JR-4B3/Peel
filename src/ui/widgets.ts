@@ -69,7 +69,9 @@ export class Cover extends BoxRenderable {
     if (this.image) { this.remove(this.image); this.image.destroyRecursively(); this.image = undefined; }
     this.showGlyph(true);
     void cover(art)?.then(image => {
-      if (!image || this.art !== art || this.isDestroyed) return;
+      if (this.art !== art || this.isDestroyed) return;
+      // The next setArt with this cover tries it again.
+      if (!image) { this.art = undefined; return; }
       this.image = new ImageRenderable(this.ctx, { position: "absolute", left: 0, top: 0, width: this.width, height: this.height, source: image, fit: this.fit });
       this.add(this.image); this.showGlyph(false);
     });

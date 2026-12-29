@@ -82,3 +82,10 @@ describe("ClickList truncation and alignment", () => {
     expect(lines[2]).toContain("…");
   });
 });
+
+test("tabs mark the chosen one only while they have the focus", async () => {
+  const { list, flush } = await mountList(60, 1);
+  list.horizontal = true; list.setRows(["Home", "Songs"].map(name => ({ id: name, name, activate: () => {} }))); await flush();
+  const marked = () => (list.getChildren().find(child => child.id === "tracks:row:Home") as any).backgroundColor.a > 0;
+  expect(marked()).toBe(false); list.focus(); expect(marked()).toBe(true); list.blur(); expect(marked()).toBe(false);
+});
