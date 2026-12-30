@@ -631,6 +631,7 @@ export class PeelUI {
   }
 
   private openMenu(item: Media, at: Anchor, place: { queued?: boolean; player?: boolean } = {}) {
+    if (this.search.focused) { this.results.dismiss(); this.focusContent(); }
     const items = menuFor(this.model, item, {
       copy: text => this.copy(text), showCredits: (song, credits) => this.showCredits(song, credits),
       showLyrics: () => { if (!this.lyricsWanted) this.toggleLyrics(); },
@@ -654,7 +655,7 @@ export class PeelUI {
     const model = this.model, entry = model.navigation(true).find(item => item.id === id);
     if (!entry) return;
     const items: MenuItem[] = [{ id: "open", label: "Open", icon: "playlist", run: () => { void model.open(id); this.focusContent(); } }];
-    if (entry.media) items.push(...menuFor(model, entry.media, { copy: text => this.copy(text), showCredits: () => {}, nameList: () => {}, opened: () => this.focusContent() }).filter(item => ["play", "shuffle", "play-next", "queue", "link"].includes(item.id)));
+    if (entry.media) items.push(...menuFor(model, entry.media, { copy: text => this.copy(text), showCredits: () => {}, nameList: () => {}, opened: () => this.focusContent() }).filter(item => ["play", "shuffle", "play-next", "queue", "link", "remove"].includes(item.id)));
     if (id !== "home") items.push({ id: "hide", label: entry.hidden ? "Show in the sidebar" : "Hide from the sidebar", icon: entry.hidden ? "shown" : "hidden", group: true, run: () => model.hide(id) });
     items.push({ id: "arrange", label: "Arrange the sidebar", icon: "queue", group: id === "home", run: () => this.editSidebar(true) });
     this.openItems(items, entry.name, at);

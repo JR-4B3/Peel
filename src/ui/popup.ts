@@ -105,10 +105,11 @@ export class Popup {
     const anchor = this.options.anchor?.();
     const wanted = lines.length + 2;
     if (!anchor) { const h = Math.max(3, Math.min(wanted, rows - 2)); return { lines, w, h, x: Math.max(0, Math.floor((columns - w) / 2)), y: Math.max(0, Math.floor((rows - h) / 2)) }; }
-    const under = anchor.y + (anchor.height ?? 1), below = rows - under, above = anchor.y;
+    // The window can have become lower than the place the popup opened at.
+    const under = Math.min(rows, anchor.y + (anchor.height ?? 1)), below = rows - under, above = Math.min(rows, anchor.y);
     const down = wanted <= below || below >= above;
     const h = Math.max(3, Math.min(wanted, down ? below : above));
-    return { lines, w, h, x: Math.max(0, Math.min(anchor.x, columns - w)), y: Math.max(0, Math.min(down ? under : anchor.y - h, rows - h)) };
+    return { lines, w, h, x: Math.max(0, Math.min(anchor.x, columns - w)), y: Math.max(0, Math.min(down ? under : above - h, rows - h)) };
   }
 
   // Runs again after the window changed.

@@ -309,6 +309,50 @@ test("typing in the filter while a search or an artist page loads does not stop 
   }
 });
 
+test("a later choice wins over a list or a station whose songs are still loading", async () => {
+  const { model, library, player } = setup(), started: string[] = [];
+  let answer: (() => void)[] = []; const slow = () => new Promise<void>(resolve => { answer.push(resolve); });
+  library.songs = async () => { await slow(); return { items: [song("a"), song("b")], more: false }; };
+  library.stationOf = async () => { await slow(); return { ...song("ra.1"), type: "stations", name: "Station" }; };
+  library.stationSongs = async () => { await slow(); return [song("s")]; };
+  player.snapshot = async () => structuredClone(stopped);
+  player.playCollectionTrack = async (collection, items, index) => { started.push(`${collection.id}:${items[index]!.id}`); };
+  player.playItem = async item => { started.push(item.id); };
+  const list: Media = { ...song("p.1"), type: "library-playlists", name: "Slow list" };
+  const arrive = async () => { for (let round = 0; round < 3; round++) { for (const done of answer.splice(0)) done(); await Bun.sleep(5); } };
+  for (const choice of [() => model.playCollection(list), () => model.playCollection(list, true), () => model.playStationOf(song("x"))]) {
+    started.length = 0; const early = choice(); await Bun.sleep(1);
+    await model.activate(song("later")); await arrive(); await early;
+    expect(started).toEqual(["later"]);
+  }
+  // The player names the list while it loads, and a second press does not start it twice.
+  started.length = 0; const first = model.playCollection(list), second = model.playCollection(list);
+  expect(model.playback.nowPlaying?.name).toBe("Slow list");
+  await arrive(); await Promise.all([first, second]); expect(started).toEqual(["p.1:a"]);
+});
+
+test("a deleted playlist's page closes, and nothing leads back to it", async () => {
+  const { model, library } = setup(), playlist: Media = { ...song("p.old"), type: "library-playlists" };
+  library.playlists = async () => [playlist]; library.songs = async () => ({ items: [song("a")], more: false }); library.removeFromLibrary = async () => {};
+  await model.start();
+  for (const way of [() => model.open("playlist:p.old"), () => model.openCollection(playlist)]) {
+    model.playlists = [playlist]; await model.open("albums"); await way(); expect(ids(model)).toEqual(["a"]);
+    await model.removeFromLibrary(playlist);
+    const seen = [model.view]; while (model.previousPage()) seen.push(model.view); while (model.nextPage()) seen.push(model.view);
+    expect(seen.filter(view => view.includes("p.old"))).toEqual([]);
+  }
+});
+
+test("a search or an artist page left before it arrived is read again on the way back", async () => {
+  const { model, library } = setup(); let hold = true;
+  library.search = async () => { if (hold) await new Promise(() => {}); return [song("found")]; };
+  library.artist = async () => { if (hold) await new Promise(() => {}); return { artist: { ...song("artist"), type: "artists" }, top: [song("top")], shelves: [] }; };
+  void model.search("word"); void model.openArtist({ ...song("artist"), type: "artists" }); await Bun.sleep(1);
+  void model.openCollection({ ...song("a"), type: "library-albums" }); await Bun.sleep(1); hold = false;
+  model.back(); await Bun.sleep(5); expect([ids(model), model.loading]).toEqual([["top"], false]);
+  model.back(); await Bun.sleep(5); expect([model.view, ids(model), model.loading]).toEqual(["search", ["found"], false]);
+});
+
 test("songs added to a playlist show in it, whether the sidebar or a page opened it", async () => {
   const { model, library } = setup(), playlist: Media = { ...song("p.to"), type: "library-playlists" }, inside = [song("a")];
   library.songs = async () => ({ items: [...inside], more: false });
@@ -335,4 +379,7 @@ test("a long playlist goes into another one, a new one and a random order whole"
   await model.createPlaylist("Copy", big);
   expect(sent[0]).toHaveLength(100); expect(model.playlists.map(item => item.name)).toContain("Copy"); expect(model.status).toBe("Created Copy, but not all of its 1230 songs are in it. offline");
   await model.playCollection(big, true); expect(new Set(played.map(item => item.id)).size).toBe(1230);
+  await model.playCollection(big); expect(played.map(item => item.id)).toEqual(all.map(item => item.id));
+  let queued: Media[] = []; player.enqueue = async items => { queued = items; };
+  await model.enqueue(big, false); expect(queued).toHaveLength(1230);
 });

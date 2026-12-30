@@ -609,6 +609,22 @@ test.skipIf(!supported)("the list keeps its order while repeat all plays its fir
   expect(ids((await call("exportPlayback")).body.items)).toEqual(ids(exported.items));
 }, 40000);
 
+test.skipIf(!supported)("many songs go behind many queued ones, in order, also past what Apple lists", async () => {
+  const some = (from: number, count: number) => Array.from({ length: count }, (_, index) => song(String(from + index)));
+  // Apple lists nine entries here, so the moved songs push the new ones out of its answer.
+  for (const [before, added] of [[10, 15], [8, 9], [15, 10]] as const) {
+    await fresh("1", "2"); await call("enqueue", some(3001, before), false);
+    const result = await call("enqueue", some(4001, added), false); expect([result.status, result.body?.error]).toEqual([200, undefined]);
+    expect(names()).toEqual(["1", ...ids(some(3001, before)), ...ids(some(4001, added)), "2"]);
+    expect(ids((await call("queue")).body.items)).toEqual(names());
+  }
+  // Queued songs that were not sent to Apple yet still come first.
+  const queued = some(3001, 30), list = [song("1"), ...queued, song("2")];
+  expect((await call("importPlayback", { items: list, position: 0, playing: true, added: queued.map((_, index) => index + 1) })).status).toBe(200);
+  expect((await call("enqueue", some(5001, 2), false)).status).toBe(200);
+  expect(ids((await call("exportPlayback")).body.items)).toEqual(["1", ...ids(queued), "5001", "5002", "2"]);
+}, 60000);
+
 test.skipIf(!supported)("a queued song that already played does not come back when a choice gives way to a later one", async () => {
   await fresh("1", "2", "3"); await call("enqueue", [song("71"), song("72")], false);
   await call("next"); await send("/state"); await call("next"); await send("/state"); expect(playingId()).toBe("72");

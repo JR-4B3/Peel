@@ -133,6 +133,23 @@ test("an error while drawing is passed on, and the next change draws the page", 
   ui.update = update;
 }, 30_000);
 
+test("an open menu stays inside a window that gets lower, and a playlist can be deleted from the sidebar", async () => {
+  const app = await start({}, 120, 50), ui = app.ui as any, playlist = app.model.editablePlaylists[0]!; await open(app, "songs");
+  for (const y of [1, 25, 47]) {
+    app.resize(120, 50); await app.flush(); ui.openSidebarMenu(`playlist:${playlist.id}`, { x: 4, y }); await app.flush();
+    expect(app.renderer.root.findDescendantById("menu:remove")).toBeTruthy();
+    for (const rows of [12, 8, 5]) { app.resize(120, rows); await app.flush(); const view = ui.popup.view; expect([view.y >= 0, view.y + view.height <= rows]).toEqual([true, true]); }
+    ui.popup.close();
+  }
+});
+
+test("a menu opened from the player closes the search results", async () => {
+  const app = await start(), ui = app.ui as any, { model } = app; await open(app, "songs");
+  await model.activate(model.items[0]!); ui.search.focus(); ui.search.value = "soma"; model.suggest("soma"); ui.results.update(); await app.flush();
+  ui.openMenu(model.playing, { x: 10, y: 20 }, { player: true }); await app.flush();
+  expect([ui.search.focused, Boolean(ui.popup)]).toEqual([false, true]); expect(Boolean(app.renderer.root.findDescendantById("results"))).toBe(false);
+});
+
 test("clicks and the wheel do not reach what is under the pairing window", async () => {
   const app = await start(), { model } = app; await open(app, "songs");
   model.pairing = { id: "1", name: "laptop", state: "confirm", code: "123456", incoming: true, accept: () => {}, decline: () => {} } as any; model.changed(); await app.flush();

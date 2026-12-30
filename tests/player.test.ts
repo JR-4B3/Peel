@@ -564,6 +564,12 @@ describe("home, albums, and favourites", () => {
     await app.model.refresh(); await Bun.sleep(30); expect(app.queue()).toHaveLength(20);
     await app.model.act("/queue/jump", { index: 14 }); app.playback.time.currentTime = 1; await app.model.refresh();
     await waitFor(() => app.queue().length === 30);
+    // A song the listener added and then chose in the queue does not end the station.
+    await app.model.enqueue({ id: "123", type: "songs", name: "Search result", artist: "Artist", album: "", duration: 180, catalogId: "123" }, true);
+    await app.model.open("queue"); await app.model.activate(app.model.items[0]!); expect(app.audible.at(-1)).toBe("123");
+    app.playback.time.currentTime = 1; await app.model.refresh();
+    await app.model.act("/queue/jump", { index: 25 }); app.playback.time.currentTime = 1; await app.model.refresh();
+    await waitFor(() => app.queue().length === 41);
     // An album that plays instead gets none.
     await app.model.open("albums"); await app.model.playCollection(app.model.items[0]!);
     const length = app.queue().length; await app.model.refresh(); await Bun.sleep(30);

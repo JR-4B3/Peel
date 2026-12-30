@@ -1337,7 +1337,18 @@ export async function runHiresHost() {
     const upcomingIds = () => { const ids = [...order, ...hidden()]; return ids.slice(ids.indexOf(current.item!) + 1); };
     const isAdded = (id: number) => !!known(id)?.added;
     let earlier: number[] = [];
-    if (!next) { const ids = upcomingIds(), end = ids.findIndex(id => !isAdded(id)); earlier = end < 0 ? ids : ids.slice(0, end); }
+    if (!next) {
+      const ids = upcomingIds(), end = ids.findIndex(id => !isAdded(id));
+      earlier = end < 0 ? ids : ids.slice(0, end);
+      // Songs added before that Apple was not sent yet, as after a jump, come first. The new ones
+      // follow them in the part of the list that is still to be sent.
+      const behind = rest.findIndex(entry => !entry.added), waiting = behind < 0 ? rest.length : behind;
+      if (end < 0 && waiting && !shuffle && waiting >= (part?.songs.length ?? 0)) {
+        const from = rest[waiting - 1]!.at, to = rest[waiting]?.at ?? from + 1;
+        rest.splice(waiting, 0, ...playable.map((song, index) => ({ song, added: true, at: from + (to - from) * (index + 1) / (playable.length + 1) })));
+        return;
+      }
+    }
     // Apple takes a limited number of songs at once. Each part goes right after the playing song,
     // so the last part is sent first.
     let fresh: number[] = [];
@@ -1353,7 +1364,9 @@ export async function runHiresHost() {
         unlink(id);
         await control.request(`move ${id} ${beside} ${after ? 1 : 2}`).catch(unless);
         // Behind the last entry Apple lists, the moved one is not listed any more.
-        await syncUntil(() => { const at = order.indexOf(beside); return at < 0 || after && at === order.length - 1 ? !order.includes(id) : order.indexOf(id) === at + (after ? 1 : -1); }, "Apple Music did not move the added songs.");
+        await syncUntil(() => { const at = order.indexOf(beside); return after ? at < 0 || at === order.length - 1 ? !order.includes(id) : order.indexOf(id) === at + 1
+          // In front of an entry, the moved one can push that entry out of what Apple lists and be the last one there.
+          : at < 0 ? !order.includes(id) || order.at(-1) === id : order.indexOf(id) === at - 1; }, "Apple Music did not move the added songs.");
       };
       if (fresh.length <= earlier.length) { let last = earlier.at(-1)!; for (const id of fresh) { await move(id, last, true); last = id; } }
       else for (const id of earlier) await move(id, fresh[0]!, false);

@@ -23,7 +23,7 @@ export const sorts: Record<Sort, string> = { playlist: "Original order", title: 
 export interface Filter { text: string; sort: Sort; descending: boolean; loved: boolean }
 const unfiltered: Filter = { text: "", sort: "playlist", descending: false, loved: false };
 
-interface Snapshot { view: string; title: string; items: Media[]; more: boolean; loading: boolean; detail?: Media; shelves: ArtistShelf[]; loader?: (offset: number) => Promise<Page>; collection?: { id: string; type: string }; filter: Filter }
+interface Snapshot { view: string; title: string; items: Media[]; more: boolean; loading: boolean; detail?: Media; shelves: ArtistShelf[]; loader?: (offset: number) => Promise<Page>; collection?: { id: string; type: string }; filter: Filter; read?: () => Promise<void> }
 // A page left for another one. history is set when it was left from the sidebar or a search, and
 // missing when the listener went back from it to the page it was opened from.
 interface Left { page: Snapshot; history?: Snapshot[] }
@@ -117,7 +117,7 @@ export class Model extends EventEmitter {
   private queueEdits = 0;
   // Counts queue reads and edits. A read shows its answer only if nothing newer started meanwhile.
   private queueRevision = 0;
-  private activation?: { key: string; started: number; pending: boolean; promise: Promise<void> };
+  private activation?: { key: string; turn: number; started: number; pending: boolean; promise: Promise<void> };
   // The playing song's favourite mark from Apple or from this Peel. A mark set here (local) wins
   // until the player reports the same, then the player's report wins again.
   private loved?: { key: string; value: boolean; local?: boolean };
@@ -381,7 +381,7 @@ export class Model extends EventEmitter {
   }
 
   private get page(): Snapshot {
-    return { view: this.view, title: this.title, items: this.items, more: this.more, loading: this.loading, detail: this.detail, shelves: this.shelves, loader: this.loader, collection: this.collection, filter: this.filter };
+    return { view: this.view, title: this.title, items: this.items, more: this.more, loading: this.loading, detail: this.detail, shelves: this.shelves, loader: this.loader, collection: this.collection, filter: this.filter, read: this.read };
   }
   // A search or an artist page that has not arrived yet has nothing to come back to.
   private get arrived() { return !this.loading || !!this.loader; }
@@ -431,11 +431,15 @@ export class Model extends EventEmitter {
     if (!name || item.type.includes("playlists")) { this.status = "Playlists have no artist page."; this.changed(); return; }
     if (this.view.startsWith("artist:") && (this.detail?.id === item.id || this.detail?.name === name)) return;
     this.remember();
-    const generation = ++this.generation;
     this.view = `artist:${artist ? item.id : name}`; this.title = name;
     this.detail = artist ? item : { id: "", type: "artists", name, artist: "", album: "", duration: 0 };
     this.collection = undefined; this.loader = undefined;
-    this.items = []; this.shelves = []; this.more = false; this.loading = true; this.changed();
+    this.items = []; this.shelves = []; this.more = false;
+    await (this.read = () => this.readArtist(item, name))();
+  }
+  private async readArtist(item: Media, name: string) {
+    const generation = ++this.generation;
+    this.loading = true; this.changed();
     try {
       const id = await this.library.artistId(item);
       if (generation !== this.generation) return;
@@ -479,6 +483,8 @@ export class Model extends EventEmitter {
     const key = this.listKey();
     if (previous.loading && this.loader && (!this.items.length || key && this.lists.has(key) && this.items.length <= backgroundLimit)) void this.load(false);
     else if (this.more && this.items.length < backgroundLimit) void this.load(true, backgroundLimit);
+    // A search or an artist page that was left before it arrived is asked for again.
+    else if (previous.loading && !previous.loader && previous.read) void previous.read();
     // A filter needs the whole list, so its loading starts again too.
     void this.setFilter({});
     // These have changed since, or may have.
@@ -517,9 +523,14 @@ export class Model extends EventEmitter {
     this.detail = undefined;
     this.shelves = [];
     this.history = [];
+    this.view = "search"; this.title = `Search: ${term}`; this.items = []; this.more = false;
+    await (this.read = () => this.readSearch(term))();
+  }
+  // How the open search or artist page is read.
+  private read?: () => Promise<void>;
+  private async readSearch(term: string) {
     const generation = ++this.generation;
-    this.view = "search"; this.title = `Search: ${term}`;
-    this.loading = true; this.items = []; this.more = false; this.changed();
+    this.loading = true; this.changed();
     try {
       const items = await this.library.search(term);
       if (generation !== this.generation) return;
@@ -725,7 +736,6 @@ export class Model extends EventEmitter {
     if (item.type.includes("albums") || item.type.includes("playlists")) return this.openCollection(item);
     if (item.type === "stations") return this.playStation(item);
     const collection = this.collection;
-    this.station = undefined;
     // A filtered or sorted list plays in its displayed order.
     const list = this.shown;
     const index = list.indexOf(item);
@@ -733,11 +743,13 @@ export class Model extends EventEmitter {
     // copy of the same song in the list is a new choice.
     const key = JSON.stringify([this.view, item.type, item.id, item.queueIndex, index]);
     const previous = this.activation;
-    if (previous?.key === key && (previous.pending || Date.now() - previous.started < 500)) {
+    if (previous?.key === key && previous.turn === this.choices && (previous.pending || Date.now() - previous.started < 500)) {
       await previous.promise;
       return;
     }
-    const activation = { key, started: Date.now(), pending: true, promise: Promise.resolve() };
+    // A song chosen in the queue belongs to what plays, so a station goes on after it.
+    if (item.queueIndex === undefined) this.station = undefined;
+    const activation = { key, turn: ++this.choices, started: Date.now(), pending: true, promise: Promise.resolve() };
     this.activation = activation;
     this.choose(item);
     activation.promise = (async () => {
@@ -748,12 +760,7 @@ export class Model extends EventEmitter {
         else played = await this.execute(() => this.player.playItem(item), true);
       } finally {
         activation.pending = false;
-        if (!played) this.unchoose(item);
-        else if (this.chosen?.song === item) {
-          // The player took the song. It counts as started once it plays or holds still, or after 10 seconds.
-          this.chosen.sent = true; this.chosen.until = Math.min(this.chosen.until, Date.now() + 10000);
-          this.playback = this.withChosen(this.playback); this.changed();
-        }
+        if (this.started(played, item) && this.chosen?.song === item) { this.playback = this.withChosen(this.playback); this.changed(); }
       }
     })();
     await activation.promise;
@@ -761,15 +768,18 @@ export class Model extends EventEmitter {
 
   // The station that plays: its songs so far, by id, and the song that was playing when Peel last
   // looked whether it needs more. Peel asks Apple for the songs, so both players can play stations.
+  // Counts what the listener chose to play. A choice that still waits for its songs gives way to a later one.
+  private choices = 0;
+  private opening?: { key: string; turn: number };
   private station?: { id: string; songs: Set<string>; seen?: string };
   private feeding = false;
   async playStation(station: Media) {
     // A second click while it starts is the same choice.
     if (this.chosen?.song.id === station.id) return;
     this.station = undefined;
+    const turn = ++this.choices, still = () => turn === this.choices;
     // The player shows the station at once, and its first song as soon as Apple has named it.
     this.choose({ ...station, artist: station.artist || "Station" });
-    const chosen = this.chosen, still = () => this.chosen === chosen;
     let songs: Media[] = [];
     try { songs = await this.library.stationSongs!(station.id); }
     catch (error) { if (still()) { this.unchoose(); this.fail(error); } return; }
@@ -778,15 +788,16 @@ export class Model extends EventEmitter {
     if (!songs.length) { this.unchoose(); this.status = `Apple Music has no songs for ${station.name} right now.`; this.changed(); return; }
     this.choose(songs[0]!);
     const played = await this.execute(() => this.player.playCollectionTrack({ id: station.id, type: station.type }, songs, 0), true);
-    if (!played) return this.unchoose(songs[0]);
-    if (this.chosen?.song === songs[0]) { this.chosen!.sent = true; this.chosen!.until = Math.min(this.chosen!.until, Date.now() + 10000); }
+    if (!this.started(played, songs[0]!) || !still()) return;
     this.station = { id: station.id, songs: new Set(songs.map(song => song.id)) };
     void this.feedStation();
   }
   async playStationOf(item: Media) {
+    const turn = ++this.choices;
     this.status = `Making a station from ${item.name}...`; this.changed();
     try {
       const station = await this.library.stationOf!(item);
+      if (turn !== this.choices) return;
       if (station) return await this.playStation(station);
       this.status = `Apple Music has no station for ${item.name}.`; this.changed();
     } catch (error) { this.fail(error); }
@@ -811,26 +822,39 @@ export class Model extends EventEmitter {
 
   // Plays an album or playlist from its start, or its songs in a random order.
   async playCollection(item: Media, shuffled = false) {
-    // A station that still starts gives way.
-    this.unchoose();
-    // A random order mixes the whole list, not only its first songs.
-    const songs = await this.songsIn(item, shuffled);
-    if (!songs?.length) return;
+    // A second click while the songs load is the same choice.
+    const key = JSON.stringify([item.type, item.id, shuffled]);
+    if (this.opening?.key === key && this.opening.turn === this.choices) return;
+    const turn = ++this.choices, opening = this.opening = { key, turn };
+    // The player shows the album or playlist at once, and its first song once the songs are there.
+    this.choose(item);
+    const songs = await this.songsIn(item);
+    if (this.opening === opening) this.opening = undefined;
+    // Something else was chosen meanwhile.
+    if (turn !== this.choices) return;
+    if (!songs?.length) return this.unchoose();
     this.station = undefined;
     if (shuffled) mix(songs);
-    await this.execute(() => this.player.playCollectionTrack({ id: item.id, type: item.type }, songs, 0), true);
+    this.choose(songs[0]!);
+    this.started(await this.execute(() => this.player.playCollectionTrack({ id: item.id, type: item.type }, songs, 0), true), songs[0]!);
+  }
+  // The player took the chosen song or refused it. A song it took counts as started once it plays or
+  // holds still, or after 10 seconds.
+  private started(played: boolean, song: Media) {
+    if (!played) this.unchoose(song);
+    else if (this.chosen?.song === song) { this.chosen.sent = true; this.chosen.until = Math.min(this.chosen.until, Date.now() + 10000); }
+    return played;
   }
 
-  // The songs of an album or playlist, up to the usual list limit unless all are asked for, or the
-  // song itself.
-  private async songsIn(item: Media, all = false): Promise<Media[] | undefined> {
+  // All songs of an album or playlist, or the song itself.
+  private async songsIn(item: Media): Promise<Media[] | undefined> {
     if (!/albums|playlists/.test(item.type)) return [item];
     // The open page has its songs already.
     if (this.detail?.id === item.id && !this.more && !this.loading) return [...this.items];
     try {
       const load = this.songsOf(item), songs: Media[] = [];
       // The first page says whether there are more, which then arrive four at a time.
-      for (let more = true, count = 1; more && (all || songs.length < backgroundLimit); count = 4) {
+      for (let more = true, count = 1; more; count = 4) {
         const from = songs.length;
         for (const page of await Promise.all(Array.from({ length: count }, (_, index) => load(from + index * pageSize)))) {
           songs.push(...page.items); more = page.more && page.items.length > 0;
@@ -903,7 +927,11 @@ export class Model extends EventEmitter {
       // An album takes its songs along.
       if (item.type.includes("albums")) for (const view of ["songs", "artists"]) this.lists.delete(view);
       if (item.type === "library-playlists") this.playlists = this.playlists.filter(playlist => playlist.id !== item.id);
-      if (this.detail?.id === item.id) this.back();
+      // Its page closes, and going back or forward does not lead there.
+      const kept = (page: Snapshot) => page.view !== `playlist:${item.id}` && page.view !== `collection:${item.type}:${item.id}`, open = !kept(this.page);
+      if (open && !this.back()) void this.open("home");
+      const left = (pages: Left[]) => pages.filter(entry => kept(entry.page)).map(entry => ({ ...entry, ...entry.history && { history: entry.history.filter(kept) } }));
+      this.history = this.history.filter(kept); this.past = left(this.past); this.future = left(this.future);
       return item.type === "library-playlists" ? `Deleted ${item.name}` : `Removed from your library: ${item.name}`;
     });
   }
@@ -931,7 +959,7 @@ export class Model extends EventEmitter {
   get editablePlaylists() { return this.playlists.filter(playlist => playlist.editable !== false && !playlist.favourite); }
 
   async addToPlaylist(playlist: Media, item: Media) {
-    const songs = await this.songsIn(item, true);
+    const songs = await this.songsIn(item);
     if (songs?.length) await this.change(async () => {
       await this.library.addToPlaylist!(playlist.id, songs);
       // The sidebar and the pages open the same playlist under two names.
@@ -945,7 +973,7 @@ export class Model extends EventEmitter {
   async createPlaylist(name: string, item?: Media) {
     name = name.trim();
     if (!name) return;
-    const songs = item ? await this.songsIn(item, true) : [];
+    const songs = item ? await this.songsIn(item) : [];
     if (songs) await this.change(async () => {
       // The playlist exists from here on, also when adding the rest of a long list fails.
       const made = await this.library.createPlaylist!(name, songs.slice(0, playlistPart));
