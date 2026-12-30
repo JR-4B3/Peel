@@ -309,6 +309,17 @@ test("typing in the filter while a search or an artist page loads does not stop 
   }
 });
 
+test("songs added to a playlist show in it, whether the sidebar or a page opened it", async () => {
+  const { model, library } = setup(), playlist: Media = { ...song("p.to"), type: "library-playlists" }, inside = [song("a")];
+  library.songs = async () => ({ items: [...inside], more: false });
+  library.addToPlaylist = async (_id, songs) => { inside.push(...songs); };
+  await model.start(); await model.openCollection(playlist); expect(model.items.map(item => item.id)).toEqual(["a"]);
+  await model.addToPlaylist(playlist, song("b")); await Bun.sleep(5); expect(model.items.map(item => item.id)).toEqual(["a", "b"]);
+  // Another page is open: the kept list must not come back without the song.
+  await model.open("albums"); await model.addToPlaylist(playlist, song("c")); await model.openCollection(playlist); await Bun.sleep(5);
+  expect(model.items.map(item => item.id)).toEqual(["a", "b", "c"]);
+});
+
 test("a long playlist goes into another one, a new one and a random order whole", async () => {
   const { model, library, player } = setup(), all = Array.from({ length: 1230 }, (_, index) => song(`i.${index}`)), sent: Media[][] = [];
   library.songs = async (_id, offset = 0) => ({ items: all.slice(offset, offset + 100), more: all.length > offset + 100 });

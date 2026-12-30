@@ -572,6 +572,41 @@ test.skipIf(!supported)("a list goes on to its end when repeat all is turned off
   const heard = [playingId()];
   for (let press = 0; press < 16; press++) { await until(() => android.selected + 1 < android.queue.length); await call("next"); heard.push(playingId()); }
   expect(heard).toEqual(ids(album).slice(1));
+  // The songs that followed once more count once.
+  const exported = (await call("exportPlayback")).body;
+  expect([ids(exported.items), exported.position]).toEqual([ids(album), 17]);
+}, 40000);
+
+// What Peel does for several quick presses of Next or Previous: one jump by the places it counts.
+const skip = async (count: number, around = false) => {
+  const { position, total } = (await call("position")).body, index = around ? (position + count + total) % total : Math.min(total - 1, Math.max(0, position + count));
+  expect((await call("jump", index)).status).toBe(200);
+};
+
+test.skipIf(!supported)("several quick presses reach the songs before the first one Apple was sent", async () => {
+  await chooseLate();
+  expect((await call("position")).body).toEqual({ position: 14, total: 18 });
+  await skip(-10); expect(playingId()).toBe("1005");
+  await skip(-2); expect(playingId()).toBe("1003");
+  await skip(12); expect(playingId()).toBe("1015");
+  // With repeat all, two presses at the end go on at the start, and with repeat one, Previous goes one back.
+  await skip(3); expect(playingId()).toBe("1018");
+  await skip(2, true); expect(playingId()).toBe("1002");
+  await chooseLate(); while (android.selected > 0) await call("previous");
+  const first = Number(playingId()); await skip(-1, true); expect(playingId()).toBe(String(first - 1));
+}, 30000);
+
+test.skipIf(!supported)("the list keeps its order while repeat all plays its first songs again, with a queued song in its place", async () => {
+  const long = Array.from({ length: 50 }, (_, index) => song(String(2001 + index)));
+  await fresh("900"); await call("play", long, 49); await call("toggleRepeat"); await call("toggleRepeat");
+  await until(() => names().includes("2001")); while (playingId() !== "2003") await call("next");
+  let exported = (await call("exportPlayback")).body;
+  expect([ids(exported.items), exported.position]).toEqual([ids(long), 2]);
+  expect((await call("enqueue", [song("71")], false)).status).toBe(200);
+  exported = (await call("exportPlayback")).body;
+  expect([ids(exported.items), exported.position, exported.added]).toEqual([[...ids(long).slice(0, 3), "71", ...ids(long).slice(3)], 2, [3]]);
+  await call("toggleRepeat"); expect(android.repeat).toBe(0);
+  expect(ids((await call("exportPlayback")).body.items)).toEqual(ids(exported.items));
 }, 40000);
 
 test.skipIf(!supported)("a queued song that already played does not come back when a choice gives way to a later one", async () => {

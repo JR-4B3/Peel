@@ -188,6 +188,16 @@ describe("the lyrics pane", () => {
     expect(app.clock.timers.length).toBe(0);
   });
 
+  test("waits a moment for a song's length, since another version could match without it", async () => {
+    const app = await pane(), unknown = (at: number) => { const playback = playing(at); playback.time.duration = 0; return playback; };
+    app.view.show(true); app.view.sync(unknown(0)); await Bun.sleep(5); await app.renderOnce();
+    expect(app.requests()).toBe(0); expect(app.captureCharFrame()).toContain("Looking for lyrics");
+    app.view.sync(playing(1)); await Bun.sleep(5); expect(app.requests()).toBe(1);
+    // A player that never says it still gets lyrics.
+    const other = await pane(); other.view.show(true); other.view.sync(unknown(0)); other.clock.advance(3500); other.view.sync(unknown(3)); await Bun.sleep(5);
+    expect(other.requests()).toBe(1);
+  });
+
   test("follows the song with one timer and stops it when paused", async () => {
     const app = await pane();
     app.view.sync(playing(1));
@@ -426,4 +436,15 @@ describe("word by word", () => {
     expect(timers).toHaveLength(1); expect(timers[0]!.at).toBeGreaterThan(2900);
     await runTo(3990); expect(lit()).toStartWith("Hold only m");
   });
+});
+
+test("Apple's lyrics without times give way only to timed ones from LRCLIB", async () => {
+  const song = { name: "Song", artist: "Artist", album: "Album", duration: 100, catalogId: "1" };
+  const lines = async (record: object) => {
+    const source = new LyricsSource({ apple: async () => "<tt><body><div><p>Apple's line</p></div></body></tt>", fetch: (async () => Response.json(record)) as any });
+    return (await source.get(song))?.lines.map(line => line.text);
+  };
+  expect(await lines({ plainLyrics: "Another line" })).toEqual(["Apple's line"]);
+  expect(await lines({ instrumental: true })).toEqual(["Apple's line"]);
+  expect(await lines({ syncedLyrics: "[00:01.00]Timed line" })).toEqual(["Timed line"]);
 });

@@ -67,8 +67,8 @@ export function menuFor(model: Model, item: Media, host: MenuHost, place: { queu
     ] },
   ]);
   group([
-    song && !!library.albumOf && !model.detail?.type.includes("albums") && { id: "album", label: "Go to the album", icon: "album", run: () => open(model.openAlbumOf(item)) },
-    !artist && !playlist && !station && !!item.artist && !model.view.startsWith("artist:") && { id: "artist", label: "Go to the artist", icon: "artist", run: () => open(model.openArtist(item)) },
+    song && !!library.albumOf && (place.player || !model.detail?.type.includes("albums")) && { id: "album", label: "Go to the album", icon: "album", run: () => open(model.openAlbumOf(item)) },
+    !artist && !playlist && !station && !!item.artist && (place.player || !model.view.startsWith("artist:")) && { id: "artist", label: "Go to the artist", icon: "artist", run: () => open(model.openArtist(item)) },
   ]);
   group([
     song && !!host.showLyrics && playing(model, item) && { id: "lyrics", label: "Show the lyrics", icon: "lyrics", run: () => host.showLyrics!() },

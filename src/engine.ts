@@ -262,6 +262,8 @@ interface Queue { position: number; items: { id: string; type: string; added: bo
 export const remoteOwner = (): Record<string, string> => process.env.PEEL_REMOTE_HOST === "1" ? { "x-peel-remote": "1" } : {};
 export const ownerRole = (): Record<string, string> => process.env.PEEL_REMOTE_HOST === "1" ? { PEEL_OWNER_REMOTE: "1" } : {};
 
+// A command that starts or adds songs can send them to Apple Music several times before it gives up.
+const commandLimit = 75000;
 export type EngineTransport = (path: string, body?: unknown) => Promise<any>;
 
 export class Engine implements Player {
@@ -283,9 +285,12 @@ export class Engine implements Player {
     try {
       response = await fetch(`http://127.0.0.1:${access.port}${path}`, {
         method: body === undefined ? "GET" : "POST", body: body === undefined ? undefined : JSON.stringify(body),
-        headers: { "x-peel-key": access.key, "x-peel-owner": String(process.pid), ...remoteOwner(), "content-type": "application/json" }, signal: AbortSignal.timeout(30000),
+        headers: { "x-peel-key": access.key, "x-peel-owner": String(process.pid), ...remoteOwner(), "content-type": "application/json" }, signal: AbortSignal.timeout(path === "/call" ? commandLimit : 30000),
       });
-    } catch { this.access = undefined; throw new Error("Peel's playback engine is not running."); }
+    } catch (error) {
+      if ((error as Error)?.name === "TimeoutError") throw new Error("The player did not answer in time. Try again.");
+      this.access = undefined; throw new Error("Peel's playback engine is not running.");
+    }
     if (response.status === 403 && retry) { await this.read(); return this.send(path, body, false); }
     const value = await response.json().catch(() => null);
     if (!response.ok) throw new Error(value?.error ?? `The playback engine returned HTTP ${response.status}.`);

@@ -109,6 +109,7 @@ export class DevicesPopup {
 
 // Both devices show the same code while pairing. The person checks it matches, then accepts.
 export class PairingPrompt {
+  private backdrop?: BoxRenderable;
   view?: BoxRenderable;
   private key = "";
 
@@ -122,6 +123,9 @@ export class PairingPrompt {
     this.key = key;
     this.close(false);
     const ctx = this.renderer, width = Math.min(52, ctx.terminalWidth);
+    // Clicks and the wheel do not reach what is under the prompt.
+    const keep = (event: MouseEvent) => { event.stopPropagation(); event.preventDefault(); };
+    this.backdrop = new BoxRenderable(ctx, { id: "pairing-backdrop", position: "absolute", left: 0, top: 0, width: "100%", height: "100%", zIndex: 125, onMouseDown: keep, onMouseScroll: keep });
     const view = this.view = new ClearBox(ctx, { id: "pairing-view", position: "absolute", left: Math.max(0, Math.floor((ctx.terminalWidth - width) / 2)), top: Math.max(0, Math.floor(ctx.terminalHeight / 2) - 5),
       width, height: Math.min(9, ctx.terminalHeight), overflow: "hidden", zIndex: 130, border: true, borderStyle: border.style, borderColor: colour.accent,
       title: ` ${icon.link} Pair with ${pairing.name} `, titleColor: colour.text, flexDirection: "column", alignItems: "center", paddingX: 2, paddingY: 1,
@@ -137,13 +141,14 @@ export class PairingPrompt {
       line(t`${bold(fg(colour.accent)(code))}`, colour.accent); line("");
       line(`Waiting for ${pairing.name} to accept...`, colour.muted, 2);
     } else line(pairing.message ?? "", pairing.state === "done" ? colour.text : colour.muted, 3);
-    ctx.root.add(view);
+    ctx.root.add(this.backdrop); ctx.root.add(view);
     this.changed();
   }
 
   close(redraw = true) {
     if (!this.view) return;
-    this.view.destroyRecursively(); this.view = undefined;
+    this.view.destroyRecursively(); this.backdrop?.destroyRecursively();
+    this.view = this.backdrop = undefined;
     if (redraw) { this.key = ""; this.changed(); }
   }
 

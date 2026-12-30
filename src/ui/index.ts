@@ -105,8 +105,7 @@ export class PeelUI {
   private settings: SettingsContext;
   // Whether the user wants lyrics. The enlarged cover hides them without changing this.
   private lyricsWanted = false;
-  private focusChange = () => {
-    if (this.gone) return;
+  private focusChange = () => { if (!this.gone) this.guard(() => {
     // Editing ends when focus leaves the sidebar.
     if (this.editingSidebar && !this.sidebar.focused) this.editSidebar(false);
     if (!this.filterInput.focused && !this.model.filter.text) this.filterWanted = false;
@@ -116,19 +115,20 @@ export class PeelUI {
     this.resizeLayout();
     this.update();
     this.results.update();
-  };
+  }); };
   // A signal can destroy the renderer before this interface is disposed.
   private get gone() { return this.disposed || this.renderer.isDestroyed; }
   // One error while drawing must not stop the player or leave a page half loaded, so it is passed on
   // and the next change draws everything again.
-  private change = () => {
-    if (!this.options.onError) return this.update();
-    try { this.update(); } catch (error) { this.lastShelves = this.lastRows = this.lastSidebar = ""; this.options.onError(error); }
-  };
-  private resize = () => {
+  private guard(draw: () => void) {
+    if (!this.options.onError) return draw();
+    try { draw(); } catch (error) { this.lastShelves = this.lastRows = this.lastSidebar = ""; this.options.onError(error); }
+  }
+  private change = () => this.guard(() => this.update());
+  private resize = () => this.guard(() => {
     this.resizeLayout(); this.update();
     this.popup?.draw(); this.results.resize(); this.toast.draw();
-  };
+  });
   private capabilities = () => { for (const control of this.player.controls) control.paint(); };
   private releaseMouse = () => {};
   private key = (event: KeyEvent) => this.handleKey(event);

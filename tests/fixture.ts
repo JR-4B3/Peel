@@ -56,6 +56,8 @@ export function fixture(options: { queueDelay?: number; silentRating?: boolean; 
       return new Response(null, { status: 202 });
     }
     else if (request.method === "POST" && path.startsWith("/v1/me/stations/next-tracks/")) data = { data: Array.from({ length: 10 }, () => ({ id: String(++stationSong), type: "songs", attributes: { name: `Station song ${stationSong - 8000}`, artistName: "Someone", durationInMillis: 180000 } })) };
+    // Apple knows the kinds of a library by their plain names only, as in library/albums.
+    else if (path.startsWith("/v1/me/library/library-")) return Response.json({ errors: [{ code: "40008", title: "Invalid Path Value" }] }, { status: 400 });
     else if (request.method === "DELETE" && path.startsWith("/v1/me/library/")) return new Response(null, { status: 204 });
     else if (/^\/v1\/catalog\/de\/(songs|artists)\/[^/]+\/station$/.test(path)) data = { data: [{ id: `ra.${path.split("/")[5]}`, type: "stations", attributes: { name: "A station" } }] };
     else if (path === "/v1/me/recommendations") data = { data: [

@@ -210,7 +210,7 @@ export function suggestFilters(items: Media[], text: string, limit = 8): Suggest
 
   // A name that is still being typed can also be a longer field name's start, and a finished
   // number or a quoted value ends its field.
-  if (field && fields[field].kind === "text" && !/"\s*$/.test(value.slice(1)) && (/\s$/.test(text) || value)) return values(field as TextField, value, text.slice(0, list[at]!.start), limit);
+  if (field && fields[field].kind === "text" && !/"[^"]*"/.test(value) && (/\s$/.test(text) || value)) return values(field as TextField, value, text.slice(0, list[at]!.start), limit);
   if (field && (field === "year" || field === "added") && /^\d{0,3}$/.test(value) && (/\s$/.test(text) || value)) {
     const before = text.slice(0, list[at]!.start), counts = new Map<number, number>();
     for (const item of before.trim() ? filterItems(items, before) : items) {

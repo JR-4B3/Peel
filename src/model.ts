@@ -126,8 +126,6 @@ export class Model extends EventEmitter {
   // Artists marked in this Peel, by id. Apple can answer with the old mark shortly after a change.
   private artistMarks = new Map<string, { value: boolean; at: number }>();
   private artistEdits = 0;
-  // Changes to artists reach Apple in the order they were made.
-  private artistSaves: Promise<void> = Promise.resolve();
   private homeRead = false;
   private prefetched = false;
   // Counts favourite changes, so a slower ratings answer does not undo one.
@@ -851,6 +849,24 @@ export class Model extends EventEmitter {
     catch (error) { this.fail(error); return false; }
   }
 
+  // Saves for one song, album or artist run one after another, so Apple ends up with the last press.
+  // A press that a later one took over is not sent. before is what Apple had before the first press
+  // and after what this one asks for. When the last press fails, restore gets what Apple has.
+  private saves = new Map<string, { turn: number; saved: unknown; last: Promise<void> }>();
+  private saveInOrder<T>(key: string, before: T, after: T, work: (latest: () => boolean) => Promise<boolean>, restore: (saved: T) => void): Promise<void> {
+    const entry = this.saves.get(key) ?? { turn: 0, saved: before, last: Promise.resolve() }, turn = ++entry.turn;
+    const latest = () => turn === entry.turn;
+    this.saves.set(key, entry);
+    return entry.last = entry.last.then(async () => {
+      if (!latest()) return;
+      const done = await work(latest).catch(error => { this.fail(error); return false; });
+      if (done) entry.saved = after;
+      if (!latest()) return;
+      this.saves.delete(key);
+      if (!done) restore(entry.saved as T);
+    });
+  }
+
   private restoreChange(key: string, before?: { song: Media; value: boolean; at: number }) {
     if (before) this.favouriteChanges.set(key, before); else this.favouriteChanges.delete(key);
   }
@@ -861,14 +877,13 @@ export class Model extends EventEmitter {
     if (value >= 0 && this.songKey() && (this.songKey() === key || this.playback.nowPlaying?.playParams?.id === song.id) && this.favourite === !value) return this.toggleFavourite();
     const before = this.favouriteChanges.get(key);
     this.changeFavourite({ ...song, loved: value === 1 }, value === 1);
-    const done = await this.change(async () => {
+    await this.saveInOrder(`song:${key}`, before, this.favouriteChanges.get(key), latest => this.change(async () => {
       await this.library.rate!(song, value);
       this.favouriteEdits++; this.lovedRevision++;
-      for (const items of [this.items, ...[...this.lists.values()].map(entry => entry.items)]) for (const item of items) if (item.id === song.id || !!item.catalogId && item.catalogId === song.catalogId) item.loved = value === 1;
+      if (latest()) for (const items of [this.items, ...[...this.lists.values()].map(entry => entry.items)]) for (const item of items) if (item.id === song.id || !!item.catalogId && item.catalogId === song.catalogId) item.loved = value === 1;
       if (this.songKey() === key) this.favouriteLookup = undefined;
       return value === 1 ? `Added to Favourite Songs: ${song.name}` : value ? `Apple Music will suggest less like ${song.name}` : `Removed from Favourite Songs: ${song.name}`;
-    });
-    if (!done) this.restoreChange(key, before);
+    }), saved => this.restoreChange(key, saved));
   }
 
   addToLibrary(item: Media) {
@@ -919,8 +934,10 @@ export class Model extends EventEmitter {
     const songs = await this.songsIn(item, true);
     if (songs?.length) await this.change(async () => {
       await this.library.addToPlaylist!(playlist.id, songs);
-      this.lists.delete(`playlist:${playlist.id}`);
-      if (this.view === `playlist:${playlist.id}`) void this.load(false);
+      // The sidebar and the pages open the same playlist under two names.
+      const views = [`playlist:${playlist.id}`, `collection:library-playlists:${playlist.id}`];
+      for (const view of views) this.lists.delete(view);
+      if (views.includes(this.view)) void this.load(false);
       return `Added to ${playlist.name}: ${item.name}`;
     });
   }
@@ -1237,6 +1254,13 @@ export class Model extends EventEmitter {
     const row = this.playing && { ...this.rowOf({ ...this.playing, id: id ?? key, catalogId: song?.playParams?.catalogId ?? (/^\d+$/.test(id ?? key) ? id ?? key : undefined), artwork: song?.artwork?.url, duration: Math.max(0, this.playback.time.duration) || 0 }), loved: value, queueIndex: undefined };
     const listed = row && (row.catalogId ?? row.id), before = listed ? this.favouriteChanges.get(listed) : undefined;
     if (row) this.changeFavourite(row, value);
+    await this.saveInOrder(`song:${key}`, before, listed ? this.favouriteChanges.get(listed) : undefined, latest => this.saveFavourite(key, value, song, latest),
+      saved => { if (listed) this.restoreChange(listed, saved); });
+  }
+
+  // Tells the player and reads back what Apple stored. Returns whether the change may stay.
+  private async saveFavourite(key: string, value: boolean, song: Playback["nowPlaying"], latest: () => boolean): Promise<boolean> {
+    const id = song?.playParams?.id;
     // The player rates whatever plays when the command runs. A command queued before this one,
     // such as starting another song, can change that, so the song is checked first.
     let moved = false;
@@ -1247,20 +1271,21 @@ export class Model extends EventEmitter {
         : this.player.command("/library/now-playing/rating", { id }, "DELETE"));
     });
     if (moved) {
-      if (listed) this.restoreChange(listed, before);
       if (this.loved?.key === key) this.loved = undefined;
       this.status = "The song changed before the favourite was saved. Nothing was changed.";
       this.changed();
-      return;
+      return false;
     }
     // Apple stores ratings asynchronously. Read the stored rating before claiming it.
     let saved = !value;
     try {
-      for (let attempt = 0; done && attempt < 30 && saved !== value && this.songKey() === key; attempt++) {
+      for (let attempt = 0; done && attempt < 30 && saved !== value && latest() && this.songKey() === key; attempt++) {
         saved = await this.player.rating() === 1;
         if (saved !== value) await Bun.sleep(100);
       }
     } catch {}
+    // A later press follows and has the last word.
+    if (!latest()) return done;
     // The player removed the mark on the ID it plays. Other versions of the song can hold one too,
     // and the song would stay a favourite through them.
     let forgotten = true;
@@ -1271,9 +1296,9 @@ export class Model extends EventEmitter {
       } catch { forgotten = false; }
     }
     this.library.favouritesChanged?.();
+    if (!latest()) return done;
     // A song that changed meanwhile leaves the answer open, and then the player's yes counts.
-    if (listed && saved !== value && !(done && this.songKey() !== key)) this.restoreChange(listed, before);
-    if (this.songKey() !== key) return;
+    if (this.songKey() !== key) return done || saved === value;
     this.loved = { key, value: saved, local: true };
     // The song's row shows its heart too.
     for (const item of this.items) if (item.id === key || item.catalogId === key) item.loved = saved;
@@ -1283,6 +1308,7 @@ export class Model extends EventEmitter {
     else if (!forgotten) this.status = "Removed the favourite from this version, but another version of the song may still be one. Try again.";
     else this.status = value ? "Added to Favourite Songs" : "Removed from Favourite Songs";
     this.changed();
+    return saved === value;
   }
 
   // The open album's or artist's favourite mark, or undefined until Apple has answered.
@@ -1303,16 +1329,17 @@ export class Model extends EventEmitter {
   // New releases on Home come from favourite artists, so they are read again on the next visit.
   favouriteArtist(artist: Media, value: boolean): Promise<void> {
     this.markArtist(artist, value);
-    return this.artistSaves = this.artistSaves.then(async () => {
+    return this.saveInOrder(`artist:${artist.id}`, !value, value, async latest => {
       const saved = await this.change(async () => {
         await this.library.favouriteArtist!(artist, value);
         return value ? `Added ${artist.name} to favourite artists` : `Removed ${artist.name} from favourite artists`;
       });
-      this.markArtist(artist, saved ? value : !value);
-      if (!saved) return;
+      if (!saved) return false;
+      if (latest()) this.markArtist(artist, value);
       this.home = { ...this.home, updated: undefined };
       await this.store.write(this.home).catch(() => {});
-    });
+      return true;
+    }, saved => this.markArtist(artist, saved));
   }
 
   private markArtist(artist: Media, value: boolean) {
@@ -1343,11 +1370,10 @@ export class Model extends EventEmitter {
     const current = this.albumFavourite;
     if (current === undefined) { this.status = "Still checking whether this album is a favourite."; this.changed(); return; }
     this.albumsLoved.set(album.id, !current); this.changed();
-    try {
+    await this.saveInOrder(`album:${album.id}`, current, !current, () => this.change(async () => {
       await this.library.favouriteAlbum(album, !current);
-      this.status = current ? `Removed ${album.name} from favourite albums` : `Added ${album.name} to favourite albums`;
-    } catch (error) { this.albumsLoved.set(album.id, current); this.fail(error); return; }
-    this.changed();
+      return current ? `Removed ${album.name} from favourite albums` : `Added ${album.name} to favourite albums`;
+    }), saved => { this.albumsLoved.set(album.id, saved); this.changed(); });
   }
 
   async reorder(id: string, direction: number) {

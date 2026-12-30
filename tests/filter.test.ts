@@ -77,3 +77,9 @@ test("a value in quotes ends its field, so the words behind it are looked up eve
   expect(ids('artist "Frank Ocean" album "channel ORANGE"', songs)).toEqual(["Pyramids"]);
   expect(ids("artist frank ocean", songs)).toEqual(["Nikes", "Pyramids"]);
 });
+
+test("the row of values stays closed for a word typed after a value in quotes", () => {
+  const songs = ["Frank Ocean", "Frank Sinatra"].map((artist, at) => album(`Song ${at}`, artist, 2016, "", { type: "songs" }));
+  expect(suggestFilters(songs, 'artist "Frank Oc').map(entry => entry.label)).toEqual(["Frank Ocean"]);
+  for (const text of ['artist "Frank" oc', 'artist "Frank Ocean" mo', 'artist "Frank Ocean" ']) expect(suggestFilters(songs, text)).toEqual([]);
+});

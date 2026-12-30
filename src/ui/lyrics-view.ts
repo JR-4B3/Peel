@@ -215,7 +215,7 @@ export class LyricsView {
     this.reported = { playback, said };
     if (key !== this.key) {
       this.key = key; this.song = song; this.lyrics = undefined; this.rows = undefined; this.drawn = ""; this.browse = undefined;
-      this.loading = false; this.failedAt = -Infinity; this.request++;
+      this.loading = false; this.failedAt = -Infinity; this.request++; this.since = this.clock.now();
     }
     if (song && this.song) this.song.duration = song.duration;
     if (!this.shown) return;
@@ -226,11 +226,16 @@ export class LyricsView {
 
   private stop() { if (this.timer !== undefined) { this.clock.clear(this.timer); this.timer = undefined; } }
 
+  private since = 0;
+  private lengthMissing(song: LyricsSong) { return !(song.duration > 0) && this.clock.now() - this.since < 3000; }
   private load() {
     const song = this.song;
     if (!song || this.lyrics !== undefined || this.loading) return;
     const cached = this.source.peek(song);
     if (cached !== undefined) { this.lyrics = cached; return; }
+    // A song that just started can lack its length for a moment, and without it the lyrics of
+    // another version could match.
+    if (this.lengthMissing(song)) return;
     // After a network failure, wait a minute before asking again.
     if (this.clock.now() - this.failedAt < 60000) return;
     const request = ++this.request;
@@ -259,7 +264,7 @@ export class LyricsView {
     const lyrics = this.lyrics;
     this.panel.title = lyrics?.source === "LRCLIB" ? ` ${joined("Lyrics", !lyrics.synced && "not synced", "from LRCLIB")} ` : lyrics && !lyrics.synced ? ` ${joined("Lyrics", "not synced")} ` : " Lyrics ";
     if (!this.song) return this.message("Lyrics appear here when a song plays.");
-    if (lyrics === undefined) return this.message(this.loading ? "Looking for lyrics..." : "Lyrics are unavailable right now. Peel tries again in a minute.");
+    if (lyrics === undefined) return this.message(this.loading || this.lengthMissing(this.song) ? "Looking for lyrics..." : "Lyrics are unavailable right now. Peel tries again in a minute.");
     if (lyrics === null) return this.message("No lyrics for this song.");
     if (lyrics.instrumental) return this.message("Instrumental");
 

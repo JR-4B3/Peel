@@ -246,7 +246,7 @@ export class LyricsSource {
   }
 
   private async resolve(song: LyricsSong): Promise<Lyrics | null> {
-    // Apple's untimed lyrics are kept in case LRCLIB has no timed version.
+    // Apple's untimed lyrics give way only to timed ones from LRCLIB.
     let apple: Lyrics | undefined, appleFailure: unknown;
     if (this.options.apple && song.catalogId && /^\d+$/.test(song.catalogId)) {
       try {
@@ -258,8 +258,8 @@ export class LyricsSource {
     let other: Lyrics | null;
     try { other = await this.fromLrclib(song); }
     catch (error) { if (apple) return apple; throw appleFailure ?? error; }
-    if (other) return other;
-    if (apple) return apple;
+    if (other?.synced) return other;
+    if (apple || other) return apple ?? other;
     // "No lyrics" is only certain when Apple answered too.
     if (appleFailure) throw appleFailure;
     return null;

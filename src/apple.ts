@@ -322,8 +322,12 @@ export class AppleMusic implements Library {
     await this.request(`v1/me/library?${new URLSearchParams({ [`ids[${item.type}]`]: id })}`, { method: "POST" });
   }
 
-  // Apple answers these only at the web player's own host.
-  async removeFromLibrary(item: Media) { await this.change(`v1/me/library/${item.type}/${encodeURIComponent(item.id)}`, "DELETE"); }
+  // Apple answers these only at the web player's own host. Its address has the kind without "library-".
+  async removeFromLibrary(item: Media) {
+    const kind = item.type.match(/^library-(songs|albums|playlists)$/)?.[1];
+    if (!kind) throw new Error(`${item.name} is not in your library.`);
+    await this.change(`v1/me/library/${kind}/${encodeURIComponent(item.id)}`, "DELETE");
+  }
   // Apple removes every copy of the song from the playlist.
   async removeFromPlaylist(playlist: string, song: Media) {
     await this.change(`v1/me/library/playlists/${encodeURIComponent(playlist)}/tracks?ids[library-songs]=${encodeURIComponent(song.id)}&mode=all`, "DELETE");

@@ -578,10 +578,21 @@ describe("home, albums, and favourites", () => {
     const album = app.model.items[0]!, remove = menu(album).find(entry => entry.id === "remove")!;
     expect(remove.run).toBeUndefined();
     await remove.items![0]!.run!();
-    expect(app.calls.at(-1)).toMatchObject({ method: "DELETE", path: `/v1/me/library/library-albums/${album.id}`, web: true });
+    expect(app.calls.at(-1)).toMatchObject({ method: "DELETE", path: `/v1/me/library/albums/${album.id}`, web: true });
     expect(app.model.items.map(item => item.id)).not.toContain(album.id);
     // A station has no library, queue or playlist entries.
     expect(menu({ id: "ra.1", type: "stations", name: "Radio", artist: "", album: "", duration: 0 }).map(entry => entry.id)).toEqual(["play", "link"]);
+  });
+
+  test("the playing song's menu leads to its album and artist from any page, and only a library item can be removed", async () => {
+    const app = await setup(160, 50, "albums"), host = { copy() {}, showCredits() {}, nameList() {}, opened() {} };
+    const song = { id: "77", type: "songs", name: "Song", artist: "Someone", album: "Other", duration: 100, catalogId: "77" };
+    const ways = (player: boolean) => menuFor(app.model, song, host, { player }).map(entry => entry.id).filter(id => id === "album" || id === "artist");
+    await app.model.openCollection(app.model.items[0]!); expect([ways(true), ways(false)]).toEqual([["album", "artist"], ["artist"]]);
+    await app.model.openArtist({ id: "100", type: "artists", name: "Skrillex", artist: "", album: "", duration: 0 }); expect([ways(true), ways(false)]).toEqual([["album", "artist"], ["album"]]);
+    const before = app.calls.length;
+    for (const type of ["songs", "library-artists", "library-songs/../playlists"]) await expect(app.model.library.removeFromLibrary!({ ...song, type })).rejects.toThrow("not in your library");
+    expect(app.calls).toHaveLength(before);
   });
 
   test("a song leaves a playlist the listener can change", async () => {
@@ -956,12 +967,28 @@ describe("artists", () => {
     expect(artist.loved).toBe(false); expect(app.model.status).toContain("404");
   });
 
-  test("quick presses on an artist's heart reach Apple in order", async () => {
+  test("quick presses on a heart end as the last press says, and a refused one ends as Apple has it", async () => {
     const app = await setup(120, 36, "artists", undefined, { lovedArtists: [] });
     const artist = app.model.items[0]!;
+    // Presses that a later one took over before they were sent stay here.
     await Promise.all([true, false, true].map(value => app.model.favouriteArtist(artist, value)));
-    expect(app.calls.filter(call => call.path === "/v1/me/favorites").map(call => call.method)).toEqual(["POST", "DELETE", "POST"]);
+    expect(app.calls.filter(call => call.path === "/v1/me/favorites").map(call => call.method)).toEqual(["POST"]);
     expect([...app.lovedArtists]).toEqual(["100"]); expect(artist.loved).toBe(true);
+    // A press on its way is saved before the next one, however long Apple takes, and the heart shows the last one meanwhile.
+    const sent: string[] = [], asked: ((error?: Error) => void)[] = [];
+    const slow = (what: string) => new Promise<void>((resolve, reject) => { sent.push(what); asked.push(error => error ? reject(error) : resolve()); });
+    app.model.library.favouriteArtist = async (_: Media, value: boolean) => slow(`artist ${value}`);
+    const off = app.model.favouriteArtist(artist, false); await Bun.sleep(5);
+    const on = app.model.favouriteArtist(artist, true); await Bun.sleep(5);
+    expect(sent).toEqual(["artist false"]); expect(artist.loved).toBe(true);
+    asked.shift()!(); await off; expect(artist.loved).toBe(true);
+    await waitFor(() => sent.length === 2); asked.shift()!(new Error("refused")); await on;
+    // Apple took the first press and refused the second.
+    expect(artist.loved).toBe(false);
+    const song = { id: "77", type: "songs", name: "Song", artist: "Someone", album: "Album", duration: 100, catalogId: "77" };
+    app.model.library.rate = async (_: Media, value: number) => slow(`song ${value}`);
+    sent.length = 0; void app.model.rate(song, 1); await Bun.sleep(5); void app.model.rate(song, 0); await Bun.sleep(5);
+    expect(sent).toEqual(["song 1"]); asked.shift()!(); await waitFor(() => sent.length === 2); expect(sent[1]).toBe("song 0"); asked.shift()!();
   });
 
   test("the artists list and search know favourite artists, and their menu changes the mark", async () => {

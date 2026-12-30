@@ -273,8 +273,9 @@ const repeats = ["none", "one", "all"] as const;
 // song's own rate. ATL opens the output at that rate, so PipeWire receives it unchanged.
 interface Control { state?: number; position?: number; item?: number; title?: string; artist?: string; album?: string; id?: string; duration?: number; error?: string; songRate?: number; rateItem?: number }
 interface Entry { queueId: number; song: Media; added: boolean; unknown?: boolean }
-// round marks a song from the start of the list that repeat all plays after its end.
-interface Listed { song: Media; added: boolean; at: number; round?: boolean }
+// round marks a song from the start of the list that repeat all plays after its end, and again one
+// that plays after those.
+interface Listed { song: Media; added: boolean; at: number; round?: boolean; again?: boolean }
 // What a stall or silence recovery was started for: the entry and position the host saw, and the
 // rate the silence watcher read.
 interface Cause { item?: number; position?: number; rate?: number }
@@ -476,6 +477,8 @@ export async function runHiresHost() {
   // and so does repeat all, which sends them behind the last song. round holds the batches of those.
   let earlier: Listed[] = [];
   const round = new Set<number>();
+  // The batches of songs that follow once more after repeat went off (takeRound).
+  const again = new Set<number>();
   let current: Control = {};
   let wanted = false;
   // When the last song ends, Apple Music goes back to the first entry of its queue, paused, and
@@ -1151,7 +1154,7 @@ export async function runHiresHost() {
     sent.set(batchOf(base), playable.map(entry => ({ song: entry.song, added: marks.has(entry.at) })));
     rest = listed.slice(to).map((song, at) => ({ song, added: marks.has(to + at), at: to + at }));
     if (shuffle) { mix(rest); unmixed(); }
-    earlier = before.map((song, at) => ({ song, added: false, at })); round.clear();
+    earlier = before.map((song, at) => ({ song, added: false, at })); round.clear(); again.clear();
     extendAfter = 0; part = undefined;
     await sync();
     return playable[first]!.at;
@@ -1193,7 +1196,7 @@ export async function runHiresHost() {
   function takeRound(): Listed[] {
     if (earlier.length) return earlier.splice(0, roundSize).map(entry => ({ ...entry, round: true }));
     const ids = [...order, ...hidden()];
-    return ids.slice(0, ids.findIndex(inRound)).map((id, at) => ({ song: songOf(id), added: false, at }));
+    return ids.slice(0, ids.findIndex(inRound)).map((id, at) => ({ song: songOf(id), added: false, at, again: true }));
   }
   // Repeat went off before any of them played, so they come out of Apple's queue again.
   async function dropRound() {
@@ -1220,7 +1223,7 @@ export async function runHiresHost() {
     const adopt = () => {
       if (!part) return false;
       const ids = part.songs.map(entry => catalogOf(entry.song));
-      const batch = [...new Set(order.map(batchOf))].find(batch => batch > part!.after && !sent.has(batch) && (() => {
+      const batch = [...new Set(order.map(batchOf))].find(batch => batch > part!.after && !sent.has(batch) && !dropped.has(batch) && (() => {
         const listed = order.filter(id => batchOf(id) === batch);
         const same = listed.filter(id => entries.get(id)?.song.catalogId === ids[id % 2 ** 32]).length;
         return same * 2 >= listed.length;
@@ -1228,6 +1231,7 @@ export async function runHiresHost() {
       if (batch === undefined) return false;
       sent.set(batch, part.songs.map(entry => ({ song: entry.song, added: entry.added })));
       if (part.songs.some(entry => entry.round)) round.add(batch);
+      if (part.songs.some(entry => entry.again)) again.add(batch);
       for (const id of order) if (batchOf(id) === batch) entries.set(id, { queueId: id, ...sent.get(batch)![id % 2 ** 32]! });
       rest = rest.filter(entry => !part!.songs.includes(entry));
       if (part.sends > 1) expectLate(ids as string[], part.after, part.sends - 1);
@@ -1376,12 +1380,18 @@ export async function runHiresHost() {
     const ids = [...order, ...hidden()];
     return [...ids.map(id => ({ id, song: songOf(id), added: !!known(id)?.added })), ...rest.map(entry => ({ id: undefined, song: entry.song, added: entry.added }))];
   }
-  // The whole list, also with the songs in earlier, and the place in it of an entry of whole().
-  // The songs repeat all sent behind the last one count as the start of the list until one plays.
+  // The whole list in its own order, also with the songs in earlier, and the place in it of an entry
+  // of whole(). The songs repeat all sent behind the last one are its start. Of the songs that
+  // follow once more after those, only the copy that is still to play counts.
   function full() {
-    const list = [...[...order, ...hidden()].map(id => ({ song: songOf(id), added: !!known(id)?.added, round: inRound(id) })), ...rest.map(({ song, added, round = false }) => ({ song, added, round }))];
-    const before = earlier.map(({ song }) => ({ song, added: false, round: false }));
-    const all = !list.length ? [] : list[position()]?.round ? [...list, ...before] : [...list.filter(entry => entry.round), ...before, ...list.filter(entry => !entry.round)];
+    const list = [...[...order, ...hidden()].map(id => ({ id: id as number | undefined, song: songOf(id), added: !!known(id)?.added, round: inRound(id), again: again.has(batchOf(id)) })),
+      ...rest.map(({ song, added, round = false, again = false }) => ({ id: undefined, song, added, round, again }))];
+    // A song the listener added belongs with the one before it.
+    const parts: { once: typeof list; start: typeof list; again: typeof list } = { once: [], start: [], again: [] };
+    let part: keyof typeof parts = "once";
+    const kinds = list.map(entry => { part = entry.round ? "start" : entry.again ? "again" : part; parts[part].push(entry); return part; }), playing = kinds[position()];
+    const before = earlier.map(({ song }) => ({ id: undefined, song, added: false, round: false, again: false }));
+    const all = !list.length ? [] : [...parts.start, ...before, ...parts.again.length && playing !== "once" ? parts.again : parts.once];
     return { all, place: (index: number) => Math.max(0, all.indexOf(list[index]!)) };
   }
   // Starts the whole list again at one of its songs. Paused music stays paused, without a sound.
@@ -1626,8 +1636,11 @@ export async function runHiresHost() {
       if (!finished && earlier.length && order.length) {
         await read().catch(() => {});
         if (position() === 0 && (current.position ?? 0) < 3000) {
-          const { all, place } = full();
-          for (let at = place(0) - 1; at >= 0; at--) if (catalogOf((await playableSongs([all[at]!.song], undefined, 1500))[0]!)) return reopen(all, at);
+          // The nearest one Apple can play. One without a catalog ID is looked up only right before.
+          const { all, place } = full(), end = place(0), from = Math.max(0, end - 20);
+          const songs = await playableSongs(all.slice(from, end).map(entry => entry.song), at => from + at === end - 1, 1500);
+          const at = songs.findLastIndex(song => catalogOf(song));
+          if (at >= 0) return reopen(all, from + at);
         }
       }
       if (!finished) return step("previous", (state, before) => state.item !== before.item || (state.position ?? 0) < 2000);
@@ -1692,13 +1705,16 @@ export async function runHiresHost() {
       } catch (error) { removed.delete(id); throw error; }
     },
     // A song Apple has queued plays from its queue. One not sent yet starts a new window there.
+    // The Queue view names the song and counts as queue does. Without a name, as after several quick
+    // presses of Next or Previous, the index counts in the whole list, as position does.
     jump: async (index: number, expected?: string) => {
-      check(index, expected);
+      const { all, place } = full();
+      if (expected !== undefined) { check(index, expected); index = place(index); }
+      if (!all[index]) return;
       wanted = true;
-      const list = whole(), target = list[index]?.id;
+      const target = all[index]!.id;
       if (target === undefined) {
-        const { all, place } = full();
-        await playList(all.map(entry => entry.song), place(index), new Set(all.flatMap((entry, at) => entry.added ? [at] : [])), true);
+        await playList(all.map(entry => entry.song), index, new Set(all.flatMap((entry, at) => entry.added ? [at] : [])), true);
         return;
       }
       await step(`skip ${target}`, state => state.item === target);
@@ -1708,7 +1724,7 @@ export async function runHiresHost() {
       const at = position(), list = whole().map((entry, index) => ({ ...entry, index })).filter(({ added, index }) => index > at && added);
       return { more: offset + limit < list.length, items: list.slice(offset, offset + limit).map(({ song, index }) => ({ ...describe(song), queueIndex: index })) };
     },
-    position: () => ({ position: position(), total: order.length + hidden().length + rest.length }),
+    position: () => { const { all, place } = full(); return { position: place(position()), total: all.length }; },
     exportPlayback: () => {
       const { all, place } = full(), at = place(position());
       return {

@@ -127,7 +127,21 @@ test("an error while drawing is passed on, and the next change draws the page", 
   expect(errors.length).toBeGreaterThan(0); expect(app.model.loading).toBe(false);
   broken = false; app.model.changed(); await app.flush(); await app.flush();
   expect(app.captureCharFrame()).toContain("Albums");
+  // A new window size and another focus draw too.
+  const update = ui.update.bind(ui); ui.update = () => { throw new Error("no room"); };
+  for (const draw of [() => ui.resize(), () => ui.focusChange()]) { errors.length = 0; draw(); expect(errors).toHaveLength(1); }
+  ui.update = update;
 }, 30_000);
+
+test("clicks and the wheel do not reach what is under the pairing window", async () => {
+  const app = await start(), { model } = app; await open(app, "songs");
+  model.pairing = { id: "1", name: "laptop", state: "confirm", code: "123456", incoming: true, accept: () => {}, decline: () => {} } as any; model.changed(); await app.flush();
+  const row = app.renderer.root.findDescendantById("albums") ?? app.renderer.root.findDescendantById("sidebar:row:albums") as any, view = model.view, volume = model.playback.volume;
+  await app.mockMouse.click(row.x + 2, row.y); await app.mockMouse.click(row.x + 2, row.y, 2); await app.mockMouse.scroll(60, 33, "up"); await app.flush();
+  expect([model.view, model.playback.volume, Boolean((app.ui as any).popup)]).toEqual([view, volume, false]);
+  model.pairing = undefined; model.changed(); await app.flush();
+  await app.mockMouse.click(row.x + 2, row.y); await app.flush(); expect(model.view).toBe("albums");
+});
 
 const looks: Record<string, LookChange> = {
   "the player at the top": { layout: { order: ["player", "search", "content"] } },
@@ -171,6 +185,6 @@ test("open windows stay inside every window size", async () => {
     app.resize(120, 36); await app.flush();
     app.mockInput.pressKey(id === "devices-view" ? "d" : "q"); await app.flush();
     expect(app.renderer.root.findDescendantById(id), id).toBeUndefined();
-    if (id !== "devices-view") expect(ui.popup).toBeUndefined();
+    if (id !== "devices-view") expect(Boolean(ui.popup)).toBe(false);
   }
 }, 30_000);
