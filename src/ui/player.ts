@@ -106,7 +106,7 @@ export class PlayerPanel {
     const shape = this.cellShape();
     const side = (rows: number) => this.look.cover ? Math.max(2, Math.round(rows * shape)) + 2 : 0;
     this.arrangement = wants === "small" ? "small"
-      : columns >= 84 && room - side(5) - own >= 36 && height >= (always ? 18 : 28) ? "wide"
+      : this.look.song !== "row" && columns >= 84 && room - side(5) - own >= 36 && height >= (always ? 18 : 28) ? "wide"
       : room >= own && height >= (always ? 20 : 32) ? "stacked" : "small";
     this.rows = this.arrangement === "wide" ? 5 : this.arrangement === "stacked" ? 6 : columns < 76 ? 3 : 4;
     // A stacked player in a narrow window gives the cover's cells to the song.
@@ -187,7 +187,12 @@ export class PlayerPanel {
     for (const control of this.controls) if (!shown.includes(control)) control.visible = false;
     // The middle of the window, unless that leaves too little for the song at the left.
     const middle = Math.floor((this.columns - cells) / 2) - 1;
-    const start = wide && middle - left >= 20 && right - middle - cells >= 16 ? middle : left + Math.max(0, Math.floor((room - cells) / 2));
+    const centred = wide && middle - left >= 20 && right - middle - cells >= 16 ? middle : left + Math.max(0, Math.floor((room - cells) / 2));
+    // With song set to wide, the volume and the quality keep a quarter of what the buttons leave, and 13 to 28 cells.
+    // With a number, the song has that share, as far as the parts that show leave room.
+    const wants = this.look.song, last = right - cells - 3, least = this.look.volume || this.look.quality ? 13 : 1;
+    const start = !wide || wants === "auto" ? centred : typeof wants === "number" ? Math.max(left + 13, Math.min(last - least, left + 3 + Math.floor(room * wants / 100)))
+      : Math.max(centred, last - (least > 1 ? Math.max(least, Math.min(28, Math.floor((room - cells) / 4))) : least));
     const controlRow = wide ? 0 : this.arrangement === "stacked" ? 2 : narrow ? 1 : 2;
     let x = start;
     for (const control of shown) { const own = Control.cells(control.name, this.size); this.place(control, x, controlRow, own); x += own + gap; }
@@ -221,7 +226,7 @@ export class PlayerPanel {
     const lyrics = !narrow && soundRoom >= (volume ? sound + 3 : 1), first = right - sound, loud = Math.round(state.volume * bar);
     this.place(this.lyricsButton, volume ? first - 3 : right - 1, 1, lyrics ? 1 : 0);
     this.place(this.quieter, first, 1, volume ? 1 : 0);
-    this.place(this.level, first + 2, 1, volume ? bar : 0, new StyledText([fg(colour.muted)("━".repeat(loud)), fg(colour.line)("━".repeat(bar - loud))]));
+    this.place(this.level, first + 2, 1, volume ? bar : 0, new StyledText([fg(colour.muted)(icon.bar.repeat(loud)), fg(colour.line)(icon.barRest.repeat(bar - loud))]));
     this.place(this.louder, bar ? first + 11 : right - 1, 1, volume ? 1 : 0);
     this.place(this.volume, bar ? right - 4 : first + 2, 1, volume ? 4 : 0, new StyledText([fg(colour.muted)(`${Math.round(state.volume * 100)}%`.padStart(4))]));
 
@@ -238,7 +243,7 @@ export class PlayerPanel {
     const ratio = state.time.duration > 0 ? Math.min(1, Math.max(0, state.time.currentTime / state.time.duration)) : 0;
     const filled = Math.floor(ratio * track);
     this.seek = { start: now.length + 1, cells: track };
-    this.place(this.progress, left, this.rows - 1, room, new StyledText([fg(colour.muted)(`${now} `), fg(colour.accent)("━".repeat(filled)), fg(colour.line)("━".repeat(track - filled)), fg(colour.muted)(` ${whole}`)]));
+    this.place(this.progress, left, this.rows - 1, room, new StyledText([fg(colour.muted)(`${now} `), fg(colour.accent)(icon.bar.repeat(filled)), fg(colour.line)(icon.barRest.repeat(track - filled)), fg(colour.muted)(` ${whole}`)]));
   }
 
   // The note on the empty cover, in pixels where the terminal shows images, so it is in the middle

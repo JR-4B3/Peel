@@ -56,16 +56,18 @@ The `?` window lists the keys as you set them. The keys for what you are looking
 | `icons` | `auto`, `nerd`, `plain` | `"auto"` | nerd uses Nerd Font symbols, plain uses characters nearly every font has. auto picks plain only in terminals known to lack them. |
 | `symbols` | Names and values, see below | `{}` | Single symbols that replace the icon set's, one cell wide each. |
 | `separator` | Text | `" · "` | What stands between names on one line, such as an artist and an album. |
-| `corners` | `rounded`, `single`, `double`, `heavy` | `"rounded"` | The lines around panels and floating windows. |
+| `corners` | `rounded`, `single`, `double`, `heavy`, `none` | `"rounded"` | The lines around panels and floating windows. none draws panels without lines. Floating windows keep theirs, so they stand out. |
 
 ### Layout
 
 | Option | Values | Default | What it does |
 | --- | --- | --- | --- |
+| `layout.start` | `home`, `new`, `favourites`, `songs`, `albums`, `artists`, `queue` | `"home"` | The page Peel opens with. |
 | `layout.order` | A list of `search`, `content`, `player` | `["search","content","player"]` | The parts from top to bottom. Put player first to have it at the top. A part left out is hidden, and the search field then shows while it is in use. |
 | `layout.sidebar` | `left`, `right`, `tabs` | `"left"` | Where the library and the playlists are. tabs shows them in one row above the content, as narrow windows always do. |
 | `layout.sidebarWidth` | 16 to 48 | `24` | The sidebar's width in cells. |
 | `layout.lyrics` | `right`, `left` | `"right"` | The side of the content that lyrics open on. |
+| `layout.lyricsWidth` | `auto`, or 24 to 120 | `"auto"` | The width of the lyrics beside the content, in cells. auto takes 30% of the window, from 34 to 56 cells. The content keeps at least 45. |
 | `layout.hints` | `true`, `false` | `false` | Shows the keys for what has focus in a line at the bottom. The shortcut window (?) always lists them. |
 
 ### Player
@@ -73,6 +75,7 @@ The `?` window lists the keys as you set them. The keys for what you are looking
 | Option | Values | Default | What it does |
 | --- | --- | --- | --- |
 | `player.buttons` | `auto`, `large`, `medium`, `small` | `"auto"` | large draws the playback buttons three rows tall, medium two, and small one. auto uses medium where the window has room. |
+| `player.song` | `auto`, `wide`, `row`, or 15 to 85 | `"auto"` | The room for the song beside the large or medium buttons. auto keeps the buttons in the middle of the window. wide moves them to the right, so longer titles fit. row puts the song on rows above the buttons, across the whole player, where the window is high enough. A number is the song's share of the player in percent, as far as the buttons and the sound leave room. |
 | `player.controls` | A list of `shuffle`, `previous`, `rewind`, `play`, `forward`, `next`, `repeat` | `["shuffle","previous","play","next","repeat"]` | The playback buttons, from left to right. |
 | `player.cover` | `true`, `false` | `true` | Shows the playing song's cover. |
 | `player.quality` | `true`, `false` | `true` | Shows the stream's quality, such as Lossless · 48 kHz. |
@@ -87,6 +90,7 @@ The `?` window lists the keys as you set them. The keys for what you are looking
 | `lists.covers` | `auto`, `small`, `medium`, `large` | `"auto"` | The size of covers. auto fills the panel best. |
 | `lists.rows` | `auto`, `one-line`, `two-line` | `"auto"` | one-line lists songs as a table, two-line puts the artist under the title. auto uses a table where it fits. |
 | `lists.songColumns` | A list of `artist`, `album`, `genre`, `year`, `added`, `songs`, `time` | `["artist","album","time"]` | The columns after the title in song lists. The ones that do not fit are left out, the last ones first, but time and artist stay longest. A list also shows what it is filtered or sorted by. |
+| `lists.widths` | Values for `title`, `artist`, `album`, `genre` | `{}` | How the names in a table share its width. Usually title has 4 parts, artist and album 3, and genre 2. |
 | `lists.albumColumns` | A list of `artist`, `album`, `genre`, `year`, `added`, `songs`, `time` | `["artist","genre","year","songs"]` | The columns after the title when Albums is a list. |
 
 ### Colours
@@ -95,7 +99,7 @@ The names for `colours`: `text`, `background`, `muted`, `faint`, `accent`, `ink`
 
 ### Symbols
 
-The names for `symbols`: `home`, `heart`, `heartOutline`, `playlist`, `songs`, `album`, `artist`, `queue`, `search`, `play`, `pause`, `previous`, `next`, `shuffle`, `shuffleOff`, `repeat`, `repeatOff`, `repeatOne`, `volumeDown`, `volumeUp`, `back`, `hidden`, `shown`, `edit`, `done`, `filter`, `sort`, `left`, `right`, `lyrics`, `settings`, `quality`, `update`, `devices`, `speaker`, `laptop`, `link`, `console`, `memory`, `textSize`, `capLeft`, `capRight`, `more`, `check`, `rewind`, `forward`, `covers`, `list`, `palette`, `keys`, `file`, `station`, `up`, `down`.
+The names for `symbols`: `home`, `heart`, `heartOutline`, `playlist`, `songs`, `album`, `artist`, `queue`, `search`, `play`, `pause`, `previous`, `next`, `shuffle`, `shuffleOff`, `repeat`, `repeatOff`, `repeatOne`, `volumeDown`, `volumeUp`, `back`, `hidden`, `shown`, `edit`, `done`, `filter`, `sort`, `left`, `right`, `lyrics`, `settings`, `quality`, `update`, `devices`, `speaker`, `laptop`, `link`, `console`, `memory`, `textSize`, `capLeft`, `capRight`, `more`, `check`, `rewind`, `forward`, `covers`, `list`, `palette`, `keys`, `file`, `station`, `up`, `down`, `bar`, `barRest`.
 
 ### Keys
 

@@ -99,7 +99,7 @@ export class LyricsView {
 
   constructor(private renderer: CliRenderer, private source: LyricsSource, private clock: Clock = realClock) {
     this.time = new SongClock(() => this.clock.now());
-    this.panel = new BoxRenderable(renderer, { id: "lyrics-panel", border: true, borderStyle: border.style, borderColor: colour.faint, title: " Lyrics ",
+    this.panel = new BoxRenderable(renderer, { id: "lyrics-panel", border: true, ...border.panel, borderColor: colour.faint, title: " Lyrics ",
       titleColor: colour.muted, paddingX: 1, flexDirection: "column", minWidth: 0, minHeight: 0, overflow: "hidden", visible: false, focusable: true,
       onMouseScroll: (event: MouseEvent) => { event.stopPropagation(); this.panel.focus(); this.wheel.turn(event, to => this.move(to)); } } as any);
     // Layout runs inside a render pass, so the redraw for a new size waits for the next tick.

@@ -70,6 +70,7 @@ export function settingsRows(settings: SettingsContext): Row[] {
       heading("Look"),
       pick("theme", icon.palette, "Theme", "The colours of the whole interface.", look.theme, Object.fromEntries((Object.keys(palettes) as Theme[]).map(theme => [theme, names[theme]])) as Record<Theme, string>, theme => ({ theme })),
       pick("buttons", icon.play, "Playback buttons", "Automatic uses medium ones where the window has room.", look.player.buttons, { auto: "Automatic", large: "Large", medium: "Medium", small: "Small" }, buttons => ({ player: { buttons } })),
+      pick("song", icon.songs, "Room for the song", "More room shows longer titles and moves the playback buttons to the right.", look.player.song as "auto" | "wide" | "row", { auto: "Automatic", wide: "More room", row: "Its own rows", ...typeof look.player.song === "number" && { [look.player.song]: `${look.player.song}%` } }, song => ({ player: { song } })),
       pick("albums", icon.album, "Albums", "How your albums open. The button beside the filter switches it too.", look.lists.albums, { covers: "Covers", list: "List" }, albums => ({ lists: { albums } })),
       pick("artists", icon.artist, "Artists", "How your artists open.", look.lists.artists, { covers: "Covers", list: "List" }, artists => ({ lists: { artists } })),
       pick("covers", icon.covers, "Cover size", "Automatic fills the panel best.", look.lists.covers, { auto: "Automatic", small: "Small", medium: "Medium", large: "Large" }, covers => ({ lists: { covers } })),

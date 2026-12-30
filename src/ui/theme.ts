@@ -80,6 +80,9 @@ const nerd = {
   station: "\u{F0439}",
   up: "\u{F005D}",
   down: "\u{F0045}",
+  // The lines of the progress and the volume: what is done, and the rest.
+  bar: "━",
+  barRest: "━",
 };
 export type IconName = keyof typeof nerd;
 
@@ -89,7 +92,7 @@ const plain: Record<IconName, string> = {
   previous: "«", next: "»", shuffle: "⇄", shuffleOff: "⇄", repeat: "↻", repeatOff: "↻", repeatOne: "1", volumeDown: "−", volumeUp: "+", back: "←",
   hidden: "○", shown: "●", edit: "~", done: "✓", filter: "▽", sort: "↕", left: "‹", right: "›", lyrics: "♫", settings: "*", quality: "≈", update: "↓",
   devices: "▭", speaker: "♪", laptop: "▭", link: "+", console: "$", memory: "▦", textSize: "A", capLeft: "▐", capRight: "▌", more: "⋯", check: "✓",
-  rewind: "‹", forward: "›", covers: "▦", list: "≡", palette: "◐", keys: "#", file: "▤", station: "◎", up: "↑", down: "↓",
+  rewind: "‹", forward: "›", covers: "▦", list: "≡", palette: "◐", keys: "#", file: "▤", station: "◎", up: "↑", down: "↓", bar: "━", barRest: "━",
 };
 export const icon: Record<IconName, string> = { ...nerd };
 export const iconNames = Object.keys(nerd) as IconName[];
@@ -101,10 +104,13 @@ const knownPlain = () => process.env.TERM_PROGRAM === "Apple_Terminal" || proces
 export const text = { separator: " · " };
 export const joined = (...parts: (string | undefined | false)[]) => parts.filter(Boolean).join(text.separator);
 
-// Corners and lines of panels and floating windows.
-export const border: { style: "rounded" | "single" | "double" | "heavy" } = { style: "rounded" };
+// Corners and lines. style is for floating windows, and panel has the lines of the page's panels,
+// which can be blank. A blank line keeps its cells, so titles and sizes stay the same.
+const blank = { topLeft: " ", topRight: " ", bottomLeft: " ", bottomRight: " ", horizontal: " ", vertical: " ", topT: " ", bottomT: " ", leftT: " ", rightT: " ", cross: " " };
+type Lines = "rounded" | "single" | "double" | "heavy";
+export const border: { style: Lines; panel: { borderStyle: Lines; customBorderChars?: typeof blank } } = { style: "rounded", panel: { borderStyle: "rounded" } };
 
-export interface Style { theme: Theme; colours: Partial<Palette>; icons: "auto" | "nerd" | "plain"; symbols: Partial<Record<IconName, string>>; separator: string; corners: typeof border.style; background: "auto" | "terminal" | "theme" }
+export interface Style { theme: Theme; colours: Partial<Palette>; icons: "auto" | "nerd" | "plain"; symbols: Partial<Record<IconName, string>>; separator: string; corners: Lines | "none"; background: "auto" | "terminal" | "theme" }
 
 const light = (hex: string) => { const [r, g, b] = [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16)) as [number, number, number]; return r * 0.299 + g * 0.587 + b * 0.114 > 140; };
 
@@ -114,6 +120,7 @@ export function applyStyle(style: Style, terminal?: "dark" | "light" | null) {
   Object.assign(colour, palettes[style.theme], style.colours);
   Object.assign(icon, style.icons === "plain" || style.icons === "auto" && knownPlain() ? plain : nerd, style.symbols);
   text.separator = style.separator;
-  border.style = style.corners;
+  border.style = style.corners === "none" ? "rounded" : style.corners;
+  border.panel = { borderStyle: border.style, ...style.corners === "none" && { customBorderChars: blank } };
   paper.fill = style.background === "theme" || style.background === "auto" && light(colour.background) !== (terminal === "light") ? colour.background : undefined;
 }

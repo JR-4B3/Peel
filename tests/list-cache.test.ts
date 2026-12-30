@@ -353,6 +353,16 @@ test("a search or an artist page left before it arrived is read again on the way
   model.back(); await Bun.sleep(5); expect([model.view, ids(model), model.loading]).toEqual(["search", ["found"], false]);
 });
 
+test("Peel opens with the page the listener chose, and Home stays one step back", async () => {
+  for (const page of ["songs", "favourites", "home"]) {
+    const { model, library } = setup();
+    library.playlists = async () => [{ ...song("p.fav"), type: "library-playlists", favourite: true }];
+    library.songs = async () => ({ items: [song("a")], more: false });
+    await model.start(page); expect([page, model.view, ids(model)]).toEqual([page, page, page === "home" ? [] : ["a"]]);
+    if (page !== "home") { model.previousPage(); expect(model.view).toBe("home"); }
+  }
+});
+
 test("songs added to a playlist show in it, whether the sidebar or a page opened it", async () => {
   const { model, library } = setup(), playlist: Media = { ...song("p.to"), type: "library-playlists" }, inside = [song("a")];
   library.songs = async () => ({ items: [...inside], more: false });

@@ -319,6 +319,14 @@
         "down": {
           "type": "string",
           "minLength": 1
+        },
+        "bar": {
+          "type": "string",
+          "minLength": 1
+        },
+        "barRest": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "default": {}
@@ -330,12 +338,13 @@
       "default": " · "
     },
     "corners": {
-      "description": "The lines around panels and floating windows.",
+      "description": "The lines around panels and floating windows. none draws panels without lines. Floating windows keep theirs, so they stand out.",
       "enum": [
         "rounded",
         "single",
         "double",
-        "heavy"
+        "heavy",
+        "none"
       ],
       "default": "rounded"
     },
@@ -343,6 +352,19 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "start": {
+          "description": "The page Peel opens with.",
+          "enum": [
+            "home",
+            "new",
+            "favourites",
+            "songs",
+            "albums",
+            "artists",
+            "queue"
+          ],
+          "default": "home"
+        },
         "order": {
           "description": "The parts from top to bottom. Put player first to have it at the top. A part left out is hidden, and the search field then shows while it is in use.",
           "type": "array",
@@ -384,6 +406,22 @@
           ],
           "default": "right"
         },
+        "lyricsWidth": {
+          "description": "The width of the lyrics beside the content, in cells. auto takes 30% of the window, from 34 to 56 cells. The content keeps at least 45.",
+          "anyOf": [
+            {
+              "enum": [
+                "auto"
+              ]
+            },
+            {
+              "type": "integer",
+              "minimum": 24,
+              "maximum": 120
+            }
+          ],
+          "default": "auto"
+        },
         "hints": {
           "description": "Shows the keys for what has focus in a line at the bottom. The shortcut window (?) always lists them.",
           "type": "boolean",
@@ -402,6 +440,24 @@
             "large",
             "medium",
             "small"
+          ],
+          "default": "auto"
+        },
+        "song": {
+          "description": "The room for the song beside the large or medium buttons. auto keeps the buttons in the middle of the window. wide moves them to the right, so longer titles fit. row puts the song on rows above the buttons, across the whole player, where the window is high enough. A number is the song's share of the player in percent, as far as the buttons and the sound leave room.",
+          "anyOf": [
+            {
+              "enum": [
+                "auto",
+                "wide",
+                "row"
+              ]
+            },
+            {
+              "type": "integer",
+              "minimum": 15,
+              "maximum": 85
+            }
           ],
           "default": "auto"
         },
@@ -504,6 +560,34 @@
             "album",
             "time"
           ]
+        },
+        "widths": {
+          "description": "How the names in a table share its width. Usually title has 4 parts, artist and album 3, and genre 2.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "title": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20
+            },
+            "artist": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20
+            },
+            "album": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20
+            },
+            "genre": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 20
+            }
+          },
+          "default": {}
         },
         "albumColumns": {
           "description": "The columns after the title when Albums is a list.",

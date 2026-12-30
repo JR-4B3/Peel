@@ -162,8 +162,11 @@ export class Model extends EventEmitter {
   }
 
   // Home and the sidebar come from Apple Music, so they load while the player is still starting.
-  async start() {
-    await Promise.all([this.loadNavigation(), this.loadHome(), this.refresh()]);
+  // view is the page to open with. Favourite Songs is known once the sidebar has loaded.
+  async start(view = "home") {
+    const sidebar = this.loadNavigation();
+    const first = view === "home" ? undefined : Promise.resolve(view === "favourites" ? sidebar : undefined).then(() => { if (this.view === "home" && !this.past.length) return this.open(view); });
+    await Promise.all([sidebar, this.loadHome(), this.refresh(), first]);
   }
 
   private loadNavigation() {

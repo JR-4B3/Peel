@@ -218,7 +218,7 @@ try {
       else stopEngine(player);
     });
     interval = setInterval(() => void model.refresh(), 1000);
-    void model.start();
+    void model.start(ui.look.layout.start);
   }
 } catch (error) {
   // A setup progress line may still be on screen.

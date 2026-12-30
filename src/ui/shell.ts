@@ -53,7 +53,7 @@ export async function openInterface(renderer: CliRenderer, model: Model, quit: (
   const unwatch = await watchLook(() => void reload(), options.dir).catch(() => () => {});
 
   return {
-    get ui() { return ui; }, reload,
+    get ui() { return ui; }, get look() { return look; }, reload,
     dispose() { if (disposed) return; disposed = true; unwatch(); renderer.off("theme_mode", themeMode); ui.dispose(); },
   };
 }

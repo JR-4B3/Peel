@@ -39,6 +39,8 @@ export class ClickList extends BoxRenderable {
   columns?: Column[];
   // The columns that stay longest in a narrow list.
   keep: Column[] = [];
+  // How the names share the room, where the listener wants other shares than the usual ones.
+  widths: Partial<Record<Column | "title", number>> = {};
   // The order the table is in, which its header shows, and the orders a click can give.
   sorted?: { sort: Sort; descending: boolean };
   sortable: Sort[] = [];
@@ -204,7 +206,7 @@ export class ClickList extends BoxRenderable {
   }
 
   // A header line names the columns, and a click on a name sorts by it. The title takes four parts
-  // of the room that is left, an artist or album three, and a genre two.
+  // of the room that is left, an artist or album three, and a genre two, or what widths says.
   private drawTable(wanted: Column[]) {
     const most = (text: (row: Row) => string | undefined, least: number) => this.rows.reduce((max, row) => Math.max(max, Bun.stringWidth(text(row) ?? "")), least);
     const menu = this.onMenu ? 1 + gap : 0, hearts = this.hearts, lead = this.leads;
@@ -212,10 +214,11 @@ export class ClickList extends BoxRenderable {
     const columns = fitColumns(wanted, Math.max(this.width - menu, 0) || 200, this.keep);
     const cell = (row: Row, column: Column) => column === "time" ? row.right : row[column];
     const widths = new Map<Column, number>(columns.map(column => [column, table[column].share ? 0 : column === "time" ? most(row => row.right, table.time.least) : table[column].least]));
-    const shares = columns.reduce((total, column) => total + (table[column].share ?? 0), 4);
+    const shareOf = (column: Column) => table[column].share && (this.widths[column] ?? table[column].share);
+    const shares = columns.reduce((total, column) => total + (shareOf(column) ?? 0), this.widths.title ?? 4);
     const free = Math.max(1, this.width - 2 - menu - lead - gap - (hearts ? 1 + gap : 0) - columns.reduce((total, column) => total + widths.get(column)! + gap, 0));
     let title = free;
-    for (const column of columns) { const share = table[column].share; if (share) { const cells = Math.floor(free * share / shares); widths.set(column, cells); title -= cells; } }
+    for (const column of columns) { const share = shareOf(column); if (share) { const cells = Math.max(1, Math.floor(free * share / shares)); widths.set(column, cells); title -= cells; } }
     title = Math.max(1, title);
     const numeric = (column: Column) => !table[column].share && column !== "added";
     const text = (content: string | StyledText, width: number, tint: string, more: Record<string, unknown> = {}) => new TextRenderable(this.ctx, { content, fg: tint, width, height: 1, flexShrink: 0, truncate: true, wrapMode: "none", selectable: false, ...more });

@@ -13,7 +13,7 @@ export class TopBar {
   private glass: TextRenderable;
 
   constructor(ctx: CliRenderer, private model: Model, private keys: Keys, onSearch: () => void, toggleDevices: () => void) {
-    this.bar = new BoxRenderable(ctx, { id: "search-panel", height: 3, flexShrink: 0, flexDirection: "row", gap: 1, paddingX: 1, border: true, borderStyle: border.style, borderColor: colour.faint,
+    this.bar = new BoxRenderable(ctx, { id: "search-panel", height: 3, flexShrink: 0, flexDirection: "row", gap: 1, paddingX: 1, border: true, ...border.panel, borderColor: colour.faint,
       onMouseDown: event => { if (event.button === 0) { event.stopPropagation(); this.search.focus(); } } });
     this.glass = new TextRenderable(ctx, { content: icon.search, fg: colour.muted, height: 1, width: 1, flexShrink: 0, selectable: false });
     const box = new BoxRenderable(ctx, { height: 1, flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, overflow: "hidden" });

@@ -20,6 +20,9 @@ const option = <T>(fallback: T, about: string, json: object, valid: (value: unkn
 const oneOf = <const T extends string>(values: readonly T[], fallback: T, about: string) => option<T>(fallback, about, { enum: values }, value => values.includes(value as T), `one of ${values.join(", ")}`);
 const flag = (fallback: boolean, about: string) => option<boolean>(fallback, about, { type: "boolean" }, value => typeof value === "boolean", "true or false");
 const whole = (fallback: number, minimum: number, maximum: number, about: string) => option<number>(fallback, about, { type: "integer", minimum, maximum }, value => Number.isInteger(value) && (value as number) >= minimum && (value as number) <= maximum, `a whole number from ${minimum} to ${maximum}`);
+// One of some words, or a number for listeners who want it exact.
+const wordOr = <const T extends string>(values: readonly T[], minimum: number, maximum: number, fallback: T, about: string) => option<T | number>(fallback, about, { anyOf: [{ enum: values }, { type: "integer", minimum, maximum }] },
+  value => values.includes(value as T) || Number.isInteger(value) && (value as number) >= minimum && (value as number) <= maximum, `${values.join(", ")} or a whole number from ${minimum} to ${maximum}`);
 // An ordered choice of parts. Leaving one out hides it.
 const some = <const T extends string>(values: readonly T[], fallback: T[], about: string): Option<T[]> => ({
   fallback, about, json: { type: "array", items: { enum: values }, uniqueItems: true, default: fallback },
@@ -54,17 +57,20 @@ const options = {
     icons: oneOf(["auto", "nerd", "plain"], "auto", "nerd uses Nerd Font symbols, plain uses characters nearly every font has. auto picks plain only in terminals known to lack them."),
     symbols: named<IconName, string>(iconNames, "Single symbols that replace the icon set's, one cell wide each.", { type: "string", minLength: 1 }, value => typeof value === "string" && Bun.stringWidth(value) === 1, "one character that is one cell wide"),
     separator: option<string>(" · ", "What stands between names on one line, such as an artist and an album.", { type: "string", maxLength: 5 }, value => typeof value === "string" && value.length > 0 && Bun.stringWidth(value) <= 5 && !/[\u0000-\u001f\u007f-\u009f]/.test(value), "one to five characters"),
-    corners: oneOf(["rounded", "single", "double", "heavy"], "rounded", "The lines around panels and floating windows."),
+    corners: oneOf(["rounded", "single", "double", "heavy", "none"], "rounded", "The lines around panels and floating windows. none draws panels without lines. Floating windows keep theirs, so they stand out."),
   },
   layout: {
+    start: oneOf(["home", "new", "favourites", "songs", "albums", "artists", "queue"], "home", "The page Peel opens with."),
     order: some(["search", "content", "player"], ["search", "content", "player"], "The parts from top to bottom. Put player first to have it at the top. A part left out is hidden, and the search field then shows while it is in use."),
     sidebar: oneOf(["left", "right", "tabs"], "left", "Where the library and the playlists are. tabs shows them in one row above the content, as narrow windows always do."),
     sidebarWidth: whole(24, 16, 48, "The sidebar's width in cells."),
     lyrics: oneOf(["right", "left"], "right", "The side of the content that lyrics open on."),
+    lyricsWidth: wordOr(["auto"], 24, 120, "auto", "The width of the lyrics beside the content, in cells. auto takes 30% of the window, from 34 to 56 cells. The content keeps at least 45."),
     hints: flag(false, "Shows the keys for what has focus in a line at the bottom. The shortcut window (?) always lists them."),
   },
   player: {
     buttons: oneOf(["auto", "large", "medium", "small"], "auto", "large draws the playback buttons three rows tall, medium two, and small one. auto uses medium where the window has room."),
+    song: wordOr(["auto", "wide", "row"], 15, 85, "auto", "The room for the song beside the large or medium buttons. auto keeps the buttons in the middle of the window. wide moves them to the right, so longer titles fit. row puts the song on rows above the buttons, across the whole player, where the window is high enough. A number is the song's share of the player in percent, as far as the buttons and the sound leave room."),
     controls: some(controls, ["shuffle", "previous", "play", "next", "repeat"], "The playback buttons, from left to right."),
     cover: flag(true, "Shows the playing song's cover."),
     quality: flag(true, "Shows the stream's quality, such as Lossless · 48 kHz."),
@@ -76,6 +82,7 @@ const options = {
     covers: oneOf(["auto", "small", "medium", "large"], "auto", "The size of covers. auto fills the panel best."),
     rows: oneOf(["auto", "one-line", "two-line"], "auto", "one-line lists songs as a table, two-line puts the artist under the title. auto uses a table where it fits."),
     songColumns: some(columnNames, ["artist", "album", "time"], "The columns after the title in song lists. The ones that do not fit are left out, the last ones first, but time and artist stay longest. A list also shows what it is filtered or sorted by."),
+    widths: named<"title" | "artist" | "album" | "genre", number>(["title", "artist", "album", "genre"], "How the names in a table share its width. Usually title has 4 parts, artist and album 3, and genre 2.", { type: "integer", minimum: 1, maximum: 20 }, value => Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 20, "a whole number from 1 to 20"),
     albumColumns: some(columnNames, ["artist", "genre", "year", "songs"], "The columns after the title when Albums is a list."),
   },
 };
@@ -204,7 +211,7 @@ export function lookSchema() {
 // The tables in docs/interface.md.
 export function lookReference() {
   const cell = (value: unknown) => `\`${JSON.stringify(value)}\``.replaceAll("|", "\\|");
-  const kind = (json: any): string => json.enum ? json.enum.map((value: string) => `\`${value}\``).join(", ") : json.items?.enum ? `A list of ${json.items.enum.map((value: string) => `\`${value}\``).join(", ")}` : json.minimum !== undefined ? `${json.minimum} to ${json.maximum}` : json.type === "boolean" ? "`true`, `false`" : json.type === "object" ? "Names and values, see below" : "Text";
+  const kind = (json: any): string => json.anyOf ? json.anyOf.map(kind).join(", or ") : json.enum ? json.enum.map((value: string) => `\`${value}\``).join(", ") : json.items?.enum ? `A list of ${json.items.enum.map((value: string) => `\`${value}\``).join(", ")}` : json.minimum !== undefined ? `${json.minimum} to ${json.maximum}` : json.type === "boolean" ? "`true`, `false`" : json.type === "object" ? Object.keys(json.properties).length > 5 ? "Names and values, see below" : `Values for ${Object.keys(json.properties).map(name => `\`${name}\``).join(", ")}` : "Text";
   const table = (prefix: string, section: Record<string, Option<unknown>>) => ["| Option | Values | Default | What it does |", "| --- | --- | --- | --- |", ...Object.entries(section).map(([name, entry]) => `| \`${prefix}${name}\` | ${kind(entry.json)} | ${cell(entry.fallback)} | ${entry.about} |`)].join("\n");
   const groups = [...new Set(actions.map(action => describeAction(action).group))];
   return [

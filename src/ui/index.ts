@@ -144,7 +144,7 @@ export class PeelUI {
     this.devices = new DevicesPopup(renderer, model, () => this.drawHints(), () => this.focusContent(), () => { const button = this.topBar.devicesButton; return { x: button.x, y: button.y, width: button.width }; });
     this.pairing = new PairingPrompt(renderer, model, () => this.drawHints());
     this.coverView = new CoverView(renderer, open => { this.root.visible = !open; this.layoutLyrics(); });
-    const panel = { border: true, borderStyle: border.style, borderColor: colour.faint, titleColor: colour.muted };
+    const panel = { border: true, ...border.panel, borderColor: colour.faint, titleColor: colour.muted };
     this.root = new BoxRenderable(ctx, { id: "peel", width: "100%", height: "100%", flexDirection: "column", paddingX: 1, overflow: "hidden" });
     renderer.root.add(this.root);
 
@@ -353,7 +353,7 @@ export class PeelUI {
     const width = this.renderer.terminalWidth, cells = this.mainCells();
     const shown = this.lyricsWanted && !this.coverView.open;
     const beside = width >= 110 && cells >= 80;
-    const panel = this.lyrics.panel, own = Math.max(34, Math.min(56, Math.floor(width * 0.3)));
+    const panel = this.lyrics.panel, wanted = this.look.layout.lyricsWidth, own = typeof wanted === "number" ? Math.min(wanted, cells - 45) : Math.max(34, Math.min(56, Math.floor(width * 0.3)));
     panel.width = beside ? own : "auto";
     panel.flexGrow = beside ? 0 : 1; panel.flexShrink = beside ? 0 : 1; panel.flexBasis = beside ? "auto" : 0;
     this.trackPanel.visible = beside || !shown;
@@ -419,6 +419,7 @@ export class PeelUI {
     const rows = this.look.lists.rows, table = model.view !== "settings" && (rows === "one-line" || rows === "auto" && enough && room >= 40);
     this.tracks.columns = table ? columns : undefined;
     this.tracks.keep = asked;
+    this.tracks.widths = this.look.lists.widths;
     this.tracks.rowHeight = table || header && !sections && rows !== "two-line" ? 1 : 2;
     this.tracks.sorted = model.filter.sort === "playlist" ? undefined : { sort: model.filter.sort, descending: model.filter.descending };
     this.tracks.sortable = model.sortable;

@@ -8,6 +8,7 @@ import { Model } from "../src/model";
 import type { Media } from "../src/types";
 import { PeelUI } from "../src/ui";
 import { readLook, type LookChange } from "../src/ui/look";
+import { applyStyle } from "../src/ui/theme";
 import { fixture } from "./fixture";
 
 const cleanup: (() => unknown)[] = [];
@@ -38,6 +39,7 @@ function pieces(root: Renderable, width: number, height: number) {
 async function start(change: LookChange = {}, width = 120, height = 36) {
   const api = fixture(); cleanup.push(() => api.server.stop(true));
   const app = await createTestRenderer({ width, height }); cleanup.push(() => app.renderer.destroy());
+  applyStyle(readLook(change).look); cleanup.push(() => applyStyle(readLook({}).look));
   api.playback.nowPlaying = { name: names[1]!, artistName: names[2]!, albumName: names[1]! };
   const model = new Model(api.library, api.player, structuredClone(defaults));
   model.devices = [{ id: "self", name: "desk", self: true, paired: true, online: true, output: true }, { id: "other", name: "Living room speaker system", self: false, paired: true, online: true, output: false }];
@@ -73,7 +75,7 @@ function check(app: Awaited<ReturnType<typeof start>>, where: string, floating =
   const panels = ["search-panel", "sidebar-panel", "tracks-panel", "lyrics-panel"].map(find).filter(shown);
   for (const panel of panels) {
     const corners = [frame[panel.y]?.[panel.x], frame[panel.y]?.[panel.x + panel.width - 1], frame[panel.y + panel.height - 1]?.[panel.x], frame[panel.y + panel.height - 1]?.[panel.x + panel.width - 1]];
-    if (panel.height < 2 || corners.join("") !== "╭╮╰╯") throw new Error(`${where}: ${panel.id} has the corners ${corners}\n${app.captureCharFrame()}`);
+    if (panel.height < 2 || corners.join("") !== (ui.look.corners === "none" ? "    " : "╭╮╰╯")) throw new Error(`${where}: ${panel.id} has the corners ${corners}\n${app.captureCharFrame()}`);
   }
   if (panels.length) {
     expect(Math.min(...panels.map(panel => panel.x)), where).toBe(1);
@@ -143,6 +145,17 @@ test("an open menu stays inside a window that gets lower, and a playlist can be 
   }
 });
 
+test("the song can take more of the player, beside or above its buttons", async () => {
+  const cells: Record<string, number> = {}, name = "Goldberg Variations, BWV 988: Variation 25 a 2 Clav.";
+  for (const song of ["auto", "wide", "row", 20, 50] as const) {
+    const app = await start({ player: { song } }, 95, 48), { model } = app; await open(app, "songs");
+    await model.activate({ ...model.items[0]!, name }); await app.flush(); 
+    cells[song] = (app.renderer.root.findDescendantById("now-playing") as any).width;
+  }
+  expect(cells.wide).toBeGreaterThan(cells.auto! + 8); expect(cells.row).toBe(name.length);
+  expect(cells[20]).toBeLessThan(cells.auto!); expect(cells[50]).toBeGreaterThanOrEqual(cells.wide!);
+}, 30_000);
+
 test("a menu opened from the player closes the search results", async () => {
   const app = await start(), ui = app.ui as any, { model } = app; await open(app, "songs");
   await model.activate(model.items[0]!); ui.search.focus(); ui.search.value = "soma"; model.suggest("soma"); ui.results.update(); await app.flush();
@@ -167,6 +180,11 @@ const looks: Record<string, LookChange> = {
   "the sidebar at the right": { layout: { sidebar: "right", lyrics: "left", sidebarWidth: 40 } },
   "tabs": { layout: { sidebar: "tabs" } },
   "large buttons and all controls": { player: { buttons: "large", controls: ["shuffle", "previous", "rewind", "play", "forward", "next", "repeat"] } },
+  "more room for the song": { player: { song: "wide" } },
+  "most of the player for the song, and nothing at the right": { player: { song: 85, volume: false, quality: false }, layout: { lyricsWidth: 120 } },
+  "little room for the song, no lines and narrow lyrics": { corners: "none", player: { song: 15 }, layout: { lyricsWidth: 24 }, lists: { widths: { title: 20, artist: 1, album: 1 } } },
+  "titles that give way": { lists: { widths: { title: 1, artist: 20, genre: 20 }, songColumns: ["artist", "album", "genre", "time"] } },
+  "large buttons below the song": { player: { song: "row", buttons: "large" } },
   "small buttons without a cover": { player: { buttons: "small", cover: false } },
   "a bare player": { player: { controls: ["play"], volume: false, quality: false, cover: false } },
   "large covers and two-line rows": { lists: { covers: "large", rows: "two-line" } },
