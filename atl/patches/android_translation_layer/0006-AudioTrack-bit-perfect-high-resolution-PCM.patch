@@ -20,6 +20,12 @@ Subject: [PATCH 6/7] AudioTrack: bit-perfect high-resolution PCM
   only when every step succeeds. finalize() releases a forgotten track.
 - stop() lets queued audio play out. flush() drops it and resets the
   position.
+- The position reaches the last written frame once everything has played,
+  also while the PCM underruns, where PipeWire still reports its latency
+  as delay. ExoPlayer waits for that frame before it opens a track for a
+  song with another format, so the next song could stay silent. The
+  position never goes back either, which ExoPlayer takes for a wrap and
+  which cut off the end of a 24-bit song.
 - A write to a device that is gone returns ERROR_DEAD_OBJECT after a
   failed recovery, so ExoPlayer builds a new track. Non-blocking writes
   write only what fits and may return 0.
@@ -32,17 +38,17 @@ Subject: [PATCH 6/7] AudioTrack: bit-perfect high-resolution PCM
   of the open PCM, or 0, and openedAt says when it opened. Peel's control
   socket uses them.
 ---
- .../audio/android_media_AudioTrack.c          | 332 ++++++++++++------
+ .../audio/android_media_AudioTrack.c          | 336 +++++++++++++-----
  src/api-impl-jni/audio/audio.c                |  43 ++-
  src/api-impl-jni/audio/audio.h                |  14 +-
  .../android_media_AudioTrack.h                |  52 ++-
  src/api-impl/android/media/AudioFormat.java   |  22 ++
  src/api-impl/android/media/AudioManager.java  |   2 +-
- src/api-impl/android/media/AudioTrack.java    | 284 +++++++++++++--
- 7 files changed, 609 insertions(+), 140 deletions(-)
+ src/api-impl/android/media/AudioTrack.java    | 292 +++++++++++++--
+ 7 files changed, 621 insertions(+), 140 deletions(-)
 
 diff --git a/src/api-impl-jni/audio/android_media_AudioTrack.c b/src/api-impl-jni/audio/android_media_AudioTrack.c
-index 78d094f1..22b9fc5d 100644
+index 78d094f..f0a3fbd 100644
 --- a/src/api-impl-jni/audio/android_media_AudioTrack.c
 +++ b/src/api-impl-jni/audio/android_media_AudioTrack.c
 @@ -1,3 +1,5 @@
@@ -447,7 +453,7 @@ index 78d094f1..22b9fc5d 100644
  
  	return frames_written;
  }
-@@ -241,20 +354,43 @@ JNIEXPORT jint JNICALL Java_android_media_AudioTrack_native_1write___3SIIF(JNIEn
+@@ -241,20 +354,47 @@ JNIEXPORT jint JNICALL Java_android_media_AudioTrack_native_1write___3SIIF(JNIEn
  JNIEXPORT void JNICALL Java_android_media_AudioTrack_native_1pause(JNIEnv *env, jobject this)
  {
  	snd_pcm_t *pcm_handle = _PTR(_GET_LONG_FIELD(this, "pcm_handle"));
@@ -490,13 +496,17 @@ index 78d094f1..22b9fc5d 100644
 -	snd_pcm_sframes_t delay;
 -	snd_pcm_delay(pcm_handle, &delay);
 +	snd_pcm_sframes_t delay = 0;
-+	if (pcm_handle)
++	/* Once everything written has played, the PCM underruns. PipeWire's plugin then still reports
++	 * its own latency as delay, about 128 frames, for as long as nothing more is written. A track
++	 * that plays out would never reach its end, and ExoPlayer waits for that end before it opens
++	 * the next track, so the next song stayed silent. */
++	if (pcm_handle && snd_pcm_state(pcm_handle) != SND_PCM_STATE_XRUN)
 +		snd_pcm_delay(pcm_handle, &delay);
  
  	return delay;
  }
 diff --git a/src/api-impl-jni/audio/audio.c b/src/api-impl-jni/audio/audio.c
-index 24f0978d..62d577c1 100644
+index 24f0978..62d577c 100644
 --- a/src/api-impl-jni/audio/audio.c
 +++ b/src/api-impl-jni/audio/audio.c
 @@ -2,7 +2,27 @@
@@ -574,7 +584,7 @@ index 24f0978d..62d577c1 100644
 +	return 0;
  }
 diff --git a/src/api-impl-jni/audio/audio.h b/src/api-impl-jni/audio/audio.h
-index 0098b297..f2feb8b1 100644
+index 0098b29..f2feb8b 100644
 --- a/src/api-impl-jni/audio/audio.h
 +++ b/src/api-impl-jni/audio/audio.h
 @@ -2,4 +2,16 @@
@@ -596,7 +606,7 @@ index 0098b297..f2feb8b1 100644
 +/* returns 0, or the first ALSA error for a setting the device cannot take */
 +int helper_hw_params_init(snd_pcm_t *pcm_handle, snd_pcm_hw_params_t *params, unsigned int rate, int channel_config, snd_pcm_format_t format, unsigned int *channels);
 diff --git a/src/api-impl-jni/generated_headers/android_media_AudioTrack.h b/src/api-impl-jni/generated_headers/android_media_AudioTrack.h
-index 651938f6..e6cb891f 100644
+index 651938f..e6cb891 100644
 --- a/src/api-impl-jni/generated_headers/android_media_AudioTrack.h
 +++ b/src/api-impl-jni/generated_headers/android_media_AudioTrack.h
 @@ -9,6 +9,14 @@ extern "C" {
@@ -679,7 +689,7 @@ index 651938f6..e6cb891f 100644
  }
  #endif
 diff --git a/src/api-impl/android/media/AudioFormat.java b/src/api-impl/android/media/AudioFormat.java
-index 63c092df..869784e4 100644
+index 63c092d..869784e 100644
 --- a/src/api-impl/android/media/AudioFormat.java
 +++ b/src/api-impl/android/media/AudioFormat.java
 @@ -1,11 +1,33 @@
@@ -717,7 +727,7 @@ index 63c092df..869784e4 100644
  
  		private AudioFormat audioFormat = new AudioFormat();
 diff --git a/src/api-impl/android/media/AudioManager.java b/src/api-impl/android/media/AudioManager.java
-index 14693853..43d3a5e6 100644
+index 1469385..43d3a5e 100644
 --- a/src/api-impl/android/media/AudioManager.java
 +++ b/src/api-impl/android/media/AudioManager.java
 @@ -131,7 +131,7 @@ public class AudioManager {
@@ -730,7 +740,7 @@ index 14693853..43d3a5e6 100644
  
  	public AudioDeviceInfo[] getDevices(int mode) {
 diff --git a/src/api-impl/android/media/AudioTrack.java b/src/api-impl/android/media/AudioTrack.java
-index c7d79464..51434a22 100644
+index c7d7946..82c8d9d 100644
 --- a/src/api-impl/android/media/AudioTrack.java
 +++ b/src/api-impl/android/media/AudioTrack.java
 @@ -12,6 +12,11 @@ public class AudioTrack {
@@ -745,9 +755,11 @@ index c7d79464..51434a22 100644
  
  	public static final int PLAYSTATE_STOPPED = 1;
  	public static final int PLAYSTATE_PAUSED = 2;
-@@ -27,12 +32,24 @@ public class AudioTrack {
+@@ -26,13 +31,26 @@ public class AudioTrack {
+ 	private int sessionId;
  	private int playbackState = PLAYSTATE_STOPPED;
  	private int playbackHeadPosition = 0;
++	private int reportedHeadPosition = 0; // the highest position given out since the last flush
  	private float volume = 1.f;
 +	/* Peel's volume for every track */
 +	public static volatile float master = 1.f;
@@ -771,7 +783,7 @@ index c7d79464..51434a22 100644
  	// mostly
  	static int frames;
  	OnPlaybackPositionUpdateListener periodic_update_listener;
-@@ -46,13 +63,26 @@ public class AudioTrack {
+@@ -46,13 +64,26 @@ public class AudioTrack {
  		this.bufferSizeInBytes = bufferSizeInBytes;
  		this.mode = mode;
  
@@ -800,7 +812,7 @@ index c7d79464..51434a22 100644
  	}
  
  	public AudioTrack(AudioAttributes attributes, AudioFormat format, int bufferSizeInBytes, int mode, int sessionId) {
-@@ -61,12 +91,30 @@ public class AudioTrack {
+@@ -61,12 +92,30 @@ public class AudioTrack {
  
  	public static native int getMinBufferSize(int sampleRateInHz, int channelConfig, int audioFormat);
  
@@ -832,7 +844,7 @@ index c7d79464..51434a22 100644
  		return 0; // SUCCESS
  	}
  
-@@ -74,24 +122,110 @@ public class AudioTrack {
+@@ -74,24 +123,111 @@ public class AudioTrack {
  		return this.frames;
  	}
  
@@ -923,6 +935,7 @@ index c7d79464..51434a22 100644
 +			}
 +		}
 +		playbackHeadPosition = 0;
++		reportedHeadPosition = 0;
  	}
  
  	public void release() {
@@ -949,7 +962,7 @@ index c7d79464..51434a22 100644
  	}
  
  	public int getState() {
-@@ -99,6 +233,10 @@ public class AudioTrack {
+@@ -99,6 +235,10 @@ public class AudioTrack {
  	}
  
  	public int write(byte[] audioData, int offsetInBytes, int sizeInBytes) {
@@ -960,7 +973,7 @@ index c7d79464..51434a22 100644
  		/* sanity check the parameters before calling native_write */
  		if ((audioData == null)
  		    || (offsetInBytes < 0) || (sizeInBytes < 0)
-@@ -107,17 +245,47 @@ public class AudioTrack {
+@@ -107,17 +247,47 @@ public class AudioTrack {
  			return ERROR_BAD_VALUE;
  		}
  
@@ -1015,7 +1028,7 @@ index c7d79464..51434a22 100644
  		return ret;
  	}
  
-@@ -129,15 +297,57 @@ public class AudioTrack {
+@@ -129,15 +299,57 @@ public class AudioTrack {
  		    || (offsetInShorts + sizeInShorts > audioData.length)) {
  			return ERROR_BAD_VALUE;
  		}
@@ -1076,7 +1089,7 @@ index c7d79464..51434a22 100644
  	public int getAudioSessionId() {
  		return sessionId;
  	}
-@@ -147,8 +357,7 @@ public class AudioTrack {
+@@ -147,8 +359,7 @@ public class AudioTrack {
  	}
  
  	public int setStereoVolume(float leftVolume, float rightVolume) {
@@ -1086,7 +1099,7 @@ index c7d79464..51434a22 100644
  	}
  
  	public int getPlayState() {
-@@ -156,17 +365,32 @@ public class AudioTrack {
+@@ -156,17 +367,38 @@ public class AudioTrack {
  	}
  
  	public void pause() {
@@ -1112,7 +1125,13 @@ index c7d79464..51434a22 100644
 +				leave();
 +			}
 +		}
-+		return playbackHeadPosition - delay;
++		/* The position never goes back, as on Android: the delay grows by the latency again when a
++		 * track plays on after an underrun, and ExoPlayer takes a smaller position for a wrap of
++		 * the 32-bit counter. */
++		int position = playbackHeadPosition - delay;
++		if (position - reportedHeadPosition > 0)
++			reportedHeadPosition = position;
++		return reportedHeadPosition;
  	}
  
  	public int setVolume(float volume) {
@@ -1123,7 +1142,7 @@ index c7d79464..51434a22 100644
  		return 0;
  	}
  
-@@ -177,9 +401,13 @@ public class AudioTrack {
+@@ -177,9 +409,13 @@ public class AudioTrack {
  	private native int native_getPlaybackHeadPosition();
  	public native void native_play();
  	public native void native_pause();
