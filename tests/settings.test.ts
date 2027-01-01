@@ -39,13 +39,12 @@ test("the settings page switches quality, update channel, and hearts, and saves 
   // The saved quality goes to the player when it connects, then the change.
   expect(app.qualities()).toEqual(["high", "standard"]);
   expect(app.captureCharFrame()).toContain("Standard  64 kbps");
-  app.mockInput.pressKey("j"); app.mockInput.pressEnter();
+  app.ui.tracks.selectKey("channel"); app.mockInput.pressEnter();
   await Bun.sleep(20); await app.flush();
   expect(app.channels).toEqual(["nightly"]);
   frame = app.captureCharFrame();
   expect(frame).toContain("Nightly");
-  // The update row sits between the channel and the hearts.
-  app.mockInput.pressKey("j"); app.mockInput.pressKey("j"); app.mockInput.pressEnter();
+  app.ui.tracks.selectKey("hearts"); app.mockInput.pressEnter();
   await Bun.sleep(20); await app.flush();
   expect(app.saved.at(-1)).toMatchObject({ quality: "standard", channel: "nightly", heartsInFavourites: true });
   expect(app.captureCharFrame()).toContain("Shown");
@@ -68,7 +67,7 @@ test("once hi-res is set up, the quality row restarts Peel into it", async () =>
 test.skipIf(process.platform === "win32")("the text size row cycles sizes, and the Ghostty config follows it", async () => {
   const app = await settings();
   expect(app.captureCharFrame()).toContain("Ghostty's");
-  for (let row = 0; row < 4; row++) app.mockInput.pressKey("j");
+  app.ui.tracks.selectKey("text-size");
   app.mockInput.pressEnter(); await Bun.sleep(20); await app.flush();
   expect(app.saved.at(-1)!.textSize).toBe(10);
   expect(app.captureCharFrame()).toContain("10 pt");
@@ -277,7 +276,7 @@ test("the update row checks now, and offers a restart once a newer Peel is ready
   app.model.update = { installed: true, version: "0.2.0", message: "Peel 0.2.0, the newest stable build." };
   app.model.changed(); await app.flush();
   expect(app.captureCharFrame()).toContain("Check for updates");
-  app.mockInput.pressKey("j"); app.mockInput.pressKey("j"); app.mockInput.pressEnter();
+  app.ui.tracks.selectKey("update"); app.mockInput.pressEnter();
   await Bun.sleep(20);
   expect(checks).toBe(1);
 
@@ -333,7 +332,7 @@ test("the restart row says when hi-res playback restarts", async () => {
   app.model.update = { installed: true, version: "0.2.0", message: "", ready: "0.3.0", newEngine: false, newHires: true };
   app.model.playsLocally = () => true;
   app.model.changed(); await app.flush();
-  expect(app.captureCharFrame()).toContain("because hi-res playback restarts too");
+  expect(app.captureCharFrame()).toContain("since hi-res restarts too");
   app.model.update = { ...app.model.update, newHires: false };
   app.model.changed(); await app.flush();
   expect(app.captureCharFrame()).toContain("The music keeps playing");

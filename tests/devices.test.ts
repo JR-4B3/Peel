@@ -263,7 +263,7 @@ test("the devices popup lists devices, moves the music, and closes with Escape",
   const frame = app.captureCharFrame();
   expect(frame).toContain("Play on");
   expect(frame).toContain("desk  (this computer)");
-  expect(frame).toContain("Soma  /  Skrillex");
+  expect(frame).toContain("Soma · Skrillex");
   expect(frame).toContain("Offline");
   expect(frame).toContain("Pair");
   app.mockInput.pressArrow("down"); app.mockInput.pressEnter(); await app.flush(); await Bun.sleep(10);
@@ -838,7 +838,7 @@ test("the player says when the device that plays cannot be reached", async () =>
   ];
   const ui = new PeelUI(app.renderer, model); cleanup.push(() => ui.dispose());
   await model.start(); await app.flush();
-  expect(app.captureCharFrame()).toContain("desktop plays the music, but this Peel cannot reach it");
+  expect(app.captureCharFrame()).toContain("desktop is out of reach");
 });
 
 test("an older connection that stops answering is closed too", async () => {

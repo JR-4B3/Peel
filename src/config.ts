@@ -1,10 +1,14 @@
 import { mkdir, readFile, rename, rm, writeFile, chmod } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { Home } from "./types";
 
 export interface Preferences {
   order: string[];
   hidden: string[];
+  // The shelves of Home, by id: the order the listener gave them, and the ones left out.
+  homeOrder: string[];
+  homeHidden: string[];
   // Every song in Favourite Songs is a favourite, so its rows show no heart unless this is true.
   heartsInFavourites: boolean;
   // Which releases Peel updates to: tested releases, or each night's build of main.
@@ -29,15 +33,15 @@ export function systemDir(kind: "config" | "cache") {
 
 export const configDir = process.env.PEEL_CONFIG_DIR ?? join(systemDir("config"), "peel");
 export const cacheDir = process.env.PEEL_CACHE_DIR ?? join(systemDir("cache"), "peel");
-export const defaults: Preferences = { order: [], hidden: [], heartsInFavourites: false, channel: "stable", quality: "high", textSize: 0 };
+export const defaults: Preferences = { order: [], hidden: [], homeOrder: [], homeHidden: ["releases", "added"], heartsInFavourites: false, channel: "stable", quality: "high", textSize: 0 };
 export const textSizes = [0, 10, 11, 12, 13, 14, 15, 16, 18, 20, 24];
 
 export async function readPreferences(dir = configDir): Promise<Preferences> {
   try {
     const value = JSON.parse(await readFile(join(dir, "layout.json"), "utf8"));
+    const names = (list: unknown, fallback: string[] = []): string[] => Array.isArray(list) ? list.filter((entry: unknown) => typeof entry === "string") : [...fallback];
     return {
-      order: Array.isArray(value.order) ? value.order.filter((v: unknown) => typeof v === "string") : [],
-      hidden: Array.isArray(value.hidden) ? value.hidden.filter((v: unknown) => typeof v === "string") : [],
+      order: names(value.order), hidden: names(value.hidden), homeOrder: names(value.homeOrder), homeHidden: names(value.homeHidden, defaults.homeHidden),
       heartsInFavourites: value.heartsInFavourites === true,
       channel: value.channel === "nightly" ? "nightly" : "stable",
       quality: value.quality === "standard" ? "standard" : "high",
@@ -80,6 +84,12 @@ export function saveJson(name: string, value: unknown, dir = configDir): Promise
 export async function readCache<T>(name: string, dir = cacheDir): Promise<T | undefined> {
   try { return JSON.parse(await readFile(join(dir, name), "utf8")); } catch { return undefined; }
 }
+
+// Home as it was, so Peel opens with it. It belongs to one Apple account and is left alone for another.
+export const homeStore = (account: () => string, dir = cacheDir) => ({
+  read: async () => { const saved = await readCache<Home & { account?: string }>("home.json", dir); return saved?.account === account() ? saved : undefined; },
+  write: (home: Home) => saveJson("home.json", { ...home, account: account() }, dir),
+});
 
 export interface AppleSignIn { userToken: string; storefront?: string }
 

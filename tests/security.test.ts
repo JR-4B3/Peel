@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BoxRenderable, TextRenderable, fg, t } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
-import { artworkHost } from "../src/artwork";
+import { artworkHost } from "../src/ui/artwork";
 import { DeviceNetwork } from "../src/devices";
 import { Ephemeral, commitment } from "../src/link";
 import { printable } from "../src/ui/printable";

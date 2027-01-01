@@ -101,6 +101,17 @@ test("added songs wait after the playing song, apart from the rest of the collec
   expect(queued()).toEqual(["a1", "a2"]);
 });
 
+test("the next songs of a station go to the end and leave with it", async () => {
+  const { engine, music, queued } = await musicKit();
+  await engine.play([song("s1"), song("s2")], 0);
+  await engine.enqueue([song("a1")], false);
+  await engine.enqueue([song("s3"), song("s4")], false, true);
+  expect(music.items.map((item: any) => item.id)).toEqual(["s1", "a1", "s2", "s3", "s4"]); expect(queued()).toEqual(["a1"]);
+  // Only the song the listener added stays after another choice.
+  await engine.play([song("d1"), song("d2")], 0);
+  expect(music.items.map((item: any) => item.id)).toEqual(["d1", "a1", "d2"]);
+});
+
 test("queued songs move and leave the queue, and the playing song stays put", async () => {
   const { engine, music, queued } = await musicKit();
   await engine.play([song("c1"), song("c2")], 0);

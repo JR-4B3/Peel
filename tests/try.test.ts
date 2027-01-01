@@ -305,28 +305,20 @@ test("a test build names its pull request and commit in the status line", async 
   expect(testLabel(undefined)).toBeUndefined();
 });
 
-// Narrow windows shorten the label, then drop it, so the key hints keep their place.
-for (const [width, label] of [[30, undefined], [40, "#118"], [50, "#118 be400a9"], [60, "Test build #118 be400a9"], [80, "Test build #118 be400a9"], [120, "Test build #118 be400a9"]] as const) {
-  test(`the test build's label leaves the key hints in place at ${width} columns`, async () => {
+// The label stands above the sidebar, and above the search field where the sidebar is a row of tabs.
+for (const [width, label] of [[30, "#118 be400a9"], [60, "#118 be400a9"], [80, "peel #118 be400a9"], [120, "peel #118 be400a9"]] as const) {
+  test(`a test build names itself at the top at ${width} columns`, async () => {
     const api = fixture(), setup = await createTestRenderer({ width, height: 36 });
     const model = new Model(api.library, api.player, structuredClone(defaults), async () => {}, { read: async () => undefined, write: async () => {} });
     model.testBuild = testLabel("0.1.0-try.pr118.be400a9");
     const ui = new PeelUI(setup.renderer, model);
     try {
-      await model.start(); await model.releases;
-      model.status = "Added to the queue: Soma"; model.changed();
-      await setup.flush();
-      const footer = setup.captureCharFrame().trimEnd().split("\n").at(-1)!;
-      expect(footer).toEndWith("? more keys  q quit");
-      if (label) expect(footer).toStartWith(`  ${label}  Add`);
-      else expect(footer).not.toContain("#118");
-      // The status message gets the room that is left, all of it in a wide window.
-      if (width >= 120) expect(footer).toContain("Added to the queue: Soma");
-      // A window made wider or narrower fits the label again.
-      setup.resize(width === 40 ? 120 : 40, 36); await setup.flush();
-      const resized = setup.captureCharFrame().trimEnd().split("\n").at(-1)!;
-      expect(resized).toEndWith("? more keys  q quit");
-      expect(resized).toStartWith(width === 40 ? "  Test build #118 be400a9  Add" : "  #118  Add");
+      await model.start(); await model.releases; await setup.flush();
+      const top = () => setup.captureCharFrame().split("\n")[0]!;
+      expect(top()).toContain(`─ ${label} ─`);
+      // A window made wider or narrower moves it along.
+      setup.resize(width < 76 ? 120 : 40, 36); await setup.flush();
+      expect(top()).toContain(width < 76 ? "─ peel #118 be400a9 ─" : "─ #118 be400a9 ─");
     } finally {
       ui.dispose(); setup.renderer.destroy(); api.server.stop(true);
     }

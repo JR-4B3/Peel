@@ -1,7 +1,7 @@
 // Switching back to a list shows its songs at once, then replaces them with Apple's newer answer.
 import { expect, test } from "bun:test";
 import { Model } from "../src/model";
-import type { Library, Media, Page } from "../src/types";
+import { stopped, type Library, type Media, type Page, type Player } from "../src/types";
 
 const song = (id: string): Media => ({ id, catalogId: id, type: "songs", name: id, artist: "Artist", album: "Album", duration: 100 });
 const empty = async (): Promise<Page> => ({ items: [], more: false });
@@ -13,7 +13,8 @@ function setup() {
     artistId: async () => "artist", artist: async () => ({ artist: { ...song("artist"), type: "artists" }, top: [], shelves: [] }),
     ratings: async () => new Set<string>(), albumFavourite: async () => false, favouriteAlbum: async () => {},
   } as unknown as Library & { songs: (id?: string, offset?: number) => Promise<Page> };
-  return { model: new Model(library, {} as never), library };
+  const player = {} as Player;
+  return { model: new Model(library, player), library, player };
 }
 
 const ids = (model: Model) => model.items.map(item => item.id);
@@ -240,4 +241,155 @@ test("a favourite changed while a list's marks are asked again keeps its heart",
   answer(new Set());
   await Bun.sleep(0);
   expect(model.items.map(item => item.loved)).toEqual([true, false]);
+});
+
+test("a song favourited or removed here changes Favourite Songs at once, before Apple's list follows", async () => {
+  const { model, library } = setup(), page = (names: string[]) => async (_id?: string, offset = 0): Promise<Page> => ({ items: names.slice(offset, offset + 100).map(song), more: names.length > offset + 100 });
+  library.playlists = async () => [{ ...song("p"), type: "library-playlists", favourite: true }];
+  library.rate = async () => {};
+  await model.start();
+  const old = Array.from({ length: 250 }, (_, index) => `s${index}`);
+  library.songs = page(old);
+  await model.open("favourites"); await model.open("albums");
+
+  await model.rate(song("new"), 1); await model.rate(song("s1"), 0);
+  const wanted = ["new", ...old.filter(id => id !== "s1")];
+  const opening = model.open("favourites");
+  // Right away, and the same after Apple's old answer: no song is missing or listed twice.
+  expect(ids(model)).toEqual(wanted); await opening; expect(ids(model)).toEqual(wanted);
+  expect(model.items[0]!.loved).toBe(true);
+  // Apple follows. Its own entry takes the place, and nothing moves.
+  await model.open("albums"); library.songs = page(wanted);
+  const again = model.open("favourites"); expect(ids(model)).toEqual(wanted); await again; expect(ids(model)).toEqual(wanted);
+  // From then on Apple's list counts, such as when the song is removed on a phone.
+  await model.open("albums"); library.songs = page(wanted.slice(1));
+  await model.open("favourites"); expect(ids(model)).toEqual(wanted.slice(1));
+
+  // A removed song stays in the open list, so a wrong click can be undone. Undone, it stays for good.
+  await model.rate(song("s5"), 0); expect(ids(model)).toContain("s5");
+  await model.rate(song("s5"), 1); await model.open("albums"); await model.open("favourites");
+  expect(ids(model).filter(id => id === "s5")).toHaveLength(1); expect(ids(model).indexOf("s5")).toBe(4);
+  // A change that Apple refuses leaves the list as it was.
+  library.rate = async () => { throw new Error("refused"); };
+  await model.rate(song("no"), 1); await model.rate(song("s6"), 0); await model.open("albums"); await model.open("favourites");
+  expect(ids(model)).toEqual(wanted.slice(1));
+});
+
+test("a new favourite that Apple lists further down shows once, and no song is skipped below it", async () => {
+  const { model, library } = setup(), old = Array.from({ length: 900 }, (_, index) => `s${index}`);
+  let names = old;
+  library.songs = async (_id, offset = 0) => ({ items: names.slice(offset, offset + 100).map(song), more: names.length > offset + 100 });
+  library.playlists = async () => [{ ...song("p"), type: "library-playlists", favourite: true }];
+  library.rate = async () => {};
+  await model.start();
+  await model.rate({ ...song("i.new"), catalogId: "new" }, 1);
+  await model.open("favourites"); expect(ids(model)[0]).toBe("i.new");
+  // Loading the rest continues at the right song, however long ago the change was.
+  const now = Date.now; Date.now = () => now() + 10 * 60 * 1000;
+  try { await model.load(true, Infinity); } finally { Date.now = now; }
+  expect(ids(model)).toEqual(["i.new", ...old]);
+  names = [...old.slice(0, 250), "new", ...old.slice(250)];
+  await model.open("albums"); await model.open("favourites"); await model.load(true, Infinity);
+  expect(ids(model)).toEqual(names);
+});
+
+test("typing in the filter while a search or an artist page loads does not stop Peel", async () => {
+  const { model, library } = setup();
+  library.songs = async (_id, offset = 0) => ({ items: [song(`s${offset}`)], more: false });
+  await model.start(); await model.open("songs");
+  let answer!: () => void; const slow = new Promise<void>(resolve => { answer = resolve; });
+  library.search = async () => { await slow; return [song("found")]; };
+  library.artistId = async () => { await slow; return undefined; };
+  for (const opening of [() => model.search("found"), () => model.openArtist({ ...song("a"), type: "artists" })]) {
+    const page = opening(); expect(model.loading).toBe(true);
+    // The endless wait never let a timer run, so a timer that runs shows that Peel goes on.
+    const ticked = Bun.sleep(5).then(() => "goes on");
+    await model.setFilter({ text: "f" }); expect(await ticked).toBe("goes on");
+    answer(); await page; expect(model.loading).toBe(false);
+  }
+});
+
+test("a later choice wins over a list or a station whose songs are still loading", async () => {
+  const { model, library, player } = setup(), started: string[] = [];
+  let answer: (() => void)[] = []; const slow = () => new Promise<void>(resolve => { answer.push(resolve); });
+  library.songs = async () => { await slow(); return { items: [song("a"), song("b")], more: false }; };
+  library.stationOf = async () => { await slow(); return { ...song("ra.1"), type: "stations", name: "Station" }; };
+  library.stationSongs = async () => { await slow(); return [song("s")]; };
+  player.snapshot = async () => structuredClone(stopped);
+  player.playCollectionTrack = async (collection, items, index) => { started.push(`${collection.id}:${items[index]!.id}`); };
+  player.playItem = async item => { started.push(item.id); };
+  const list: Media = { ...song("p.1"), type: "library-playlists", name: "Slow list" };
+  const arrive = async () => { for (let round = 0; round < 3; round++) { for (const done of answer.splice(0)) done(); await Bun.sleep(5); } };
+  for (const choice of [() => model.playCollection(list), () => model.playCollection(list, true), () => model.playStationOf(song("x"))]) {
+    started.length = 0; const early = choice(); await Bun.sleep(1);
+    await model.activate(song("later")); await arrive(); await early;
+    expect(started).toEqual(["later"]);
+  }
+  // The player names the list while it loads, and a second press does not start it twice.
+  started.length = 0; const first = model.playCollection(list), second = model.playCollection(list);
+  expect(model.playback.nowPlaying?.name).toBe("Slow list");
+  await arrive(); await Promise.all([first, second]); expect(started).toEqual(["p.1:a"]);
+});
+
+test("a deleted playlist's page closes, and nothing leads back to it", async () => {
+  const { model, library } = setup(), playlist: Media = { ...song("p.old"), type: "library-playlists" };
+  library.playlists = async () => [playlist]; library.songs = async () => ({ items: [song("a")], more: false }); library.removeFromLibrary = async () => {};
+  await model.start();
+  for (const way of [() => model.open("playlist:p.old"), () => model.openCollection(playlist)]) {
+    model.playlists = [playlist]; await model.open("albums"); await way(); expect(ids(model)).toEqual(["a"]);
+    await model.removeFromLibrary(playlist);
+    const seen = [model.view]; while (model.previousPage()) seen.push(model.view); while (model.nextPage()) seen.push(model.view);
+    expect(seen.filter(view => view.includes("p.old"))).toEqual([]);
+  }
+});
+
+test("a search or an artist page left before it arrived is read again on the way back", async () => {
+  const { model, library } = setup(); let hold = true;
+  library.search = async () => { if (hold) await new Promise(() => {}); return [song("found")]; };
+  library.artist = async () => { if (hold) await new Promise(() => {}); return { artist: { ...song("artist"), type: "artists" }, top: [song("top")], shelves: [] }; };
+  void model.search("word"); void model.openArtist({ ...song("artist"), type: "artists" }); await Bun.sleep(1);
+  void model.openCollection({ ...song("a"), type: "library-albums" }); await Bun.sleep(1); hold = false;
+  model.back(); await Bun.sleep(5); expect([ids(model), model.loading]).toEqual([["top"], false]);
+  model.back(); await Bun.sleep(5); expect([model.view, ids(model), model.loading]).toEqual(["search", ["found"], false]);
+});
+
+test("Peel opens with the page the listener chose, and Home stays one step back", async () => {
+  for (const page of ["songs", "favourites", "home"]) {
+    const { model, library } = setup();
+    library.playlists = async () => [{ ...song("p.fav"), type: "library-playlists", favourite: true }];
+    library.songs = async () => ({ items: [song("a")], more: false });
+    await model.start(page); expect([page, model.view, ids(model)]).toEqual([page, page, page === "home" ? [] : ["a"]]);
+    if (page !== "home") { model.previousPage(); expect(model.view).toBe("home"); }
+  }
+});
+
+test("songs added to a playlist show in it, whether the sidebar or a page opened it", async () => {
+  const { model, library } = setup(), playlist: Media = { ...song("p.to"), type: "library-playlists" }, inside = [song("a")];
+  library.songs = async () => ({ items: [...inside], more: false });
+  library.addToPlaylist = async (_id, songs) => { inside.push(...songs); };
+  await model.start(); await model.openCollection(playlist); expect(model.items.map(item => item.id)).toEqual(["a"]);
+  await model.addToPlaylist(playlist, song("b")); await Bun.sleep(5); expect(model.items.map(item => item.id)).toEqual(["a", "b"]);
+  // Another page is open: the kept list must not come back without the song.
+  await model.open("albums"); await model.addToPlaylist(playlist, song("c")); await model.openCollection(playlist); await Bun.sleep(5);
+  expect(model.items.map(item => item.id)).toEqual(["a", "b", "c"]);
+});
+
+test("a long playlist goes into another one, a new one and a random order whole", async () => {
+  const { model, library, player } = setup(), all = Array.from({ length: 1230 }, (_, index) => song(`i.${index}`)), sent: Media[][] = [];
+  library.songs = async (_id, offset = 0) => ({ items: all.slice(offset, offset + 100), more: all.length > offset + 100 });
+  library.addToPlaylist = async (_id, songs) => { sent.push(songs); };
+  library.createPlaylist = async (name, songs) => { sent.push(songs); return { ...song("p.new"), type: "library-playlists", name }; };
+  let played: Media[] = []; player.snapshot = async () => structuredClone(stopped); player.playCollectionTrack = async (_collection, items) => { played = items; };
+  const big: Media = { ...song("p.big"), type: "library-playlists" };
+  await model.start();
+  await model.addToPlaylist({ ...song("p.to"), type: "library-playlists" }, big);
+  expect(sent.flat().map(item => item.id)).toEqual(all.map(item => item.id));
+  // When the rest fails, the new playlist is there with its first songs.
+  sent.length = 0; library.addToPlaylist = async () => { throw new Error("offline"); };
+  await model.createPlaylist("Copy", big);
+  expect(sent[0]).toHaveLength(100); expect(model.playlists.map(item => item.name)).toContain("Copy"); expect(model.status).toBe("Created Copy, but not all of its 1230 songs are in it. offline");
+  await model.playCollection(big, true); expect(new Set(played.map(item => item.id)).size).toBe(1230);
+  await model.playCollection(big); expect(played.map(item => item.id)).toEqual(all.map(item => item.id));
+  let queued: Media[] = []; player.enqueue = async items => { queued = items; };
+  await model.enqueue(big, false); expect(queued).toHaveLength(1230);
 });

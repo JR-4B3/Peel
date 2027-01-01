@@ -4,12 +4,12 @@
 
 | Folder | What is there |
 | --- | --- |
-| `src/` | The terminal app: interface (`ui/`, one file per part of the screen: player, cover grid, lists, settings, device popups), state (`model.ts`), Apple Music API (`apple.ts`), engine client (`engine.ts`), devices (`devices.ts`, `link.ts`, `remote.ts`), SSH helper (`remote-host.ts`), hi-res host (`hires.ts`), updates (`update.ts`) |
+| `src/` | The terminal app: interface (`ui/`, one file per part of the screen), state (`model.ts`), menus (`menu.ts`), the filter (`filter.ts`), lyrics (`lyrics.ts`), Apple Music API (`apple.ts`), engine client (`engine.ts`), devices (`devices.ts`, `link.ts`, `remote.ts`), SSH helper (`remote-host.ts`), hi-res host (`hires.ts`), updates (`update.ts`) |
 | `engine/` | The playback engine: MusicKit JS in castlabs' Electron, controlled over a local HTTP interface with a private key |
 | `atl/` | The Linux hi-res player: patches to Android Translation Layer, ART and bionic_translation, and `tools/bundle.py`, which builds the runtime Peel downloads |
 | `tests/` | Bun tests. `fixture.ts` is a stand-in for Apple's API and for Peel's engine |
 | `scripts/` | Launcher scripts, release packaging, engine signing, and checks that need real hardware |
-| `docs/` | How devices work, this page, and the roadmap |
+| `docs/` | How devices work, how to change the interface or build another one ([interface.md](interface.md)), this page, and the roadmap |
 | `mobile/` | The phone design and plan |
 
 ## Words
@@ -42,7 +42,7 @@ On Linux with a systemd user session, the engine runs as the `peel-engine` user 
 
 `peel --try 118` starts Peel from the code of pull request #118 without a checkout and without changing the installed Peel. `peel --try` without a number takes the open pull request that changed last, and `peel --try main` takes the newest commit on `main` before the nightly release has it. Other options, such as `--local`, pass through to the test build.
 
-`--try` needs an installed Peel that has it. Check that `peel --help` lists `--try`, and update Peel if it does not. An older Peel ignores the option and opens the installed Peel, which looks the same as a test build. A test build shows `Test build #118 be400a9` at the left of the status line and in the terminal's title. Without that label, the installed Peel runs.
+`--try` needs an installed Peel that has it. Check that `peel --help` lists `--try`, and update Peel if it does not. An older Peel ignores the option and opens the installed Peel, which looks the same as a test build. A test build shows `#118 be400a9` at the top left of the window and `Test build #118 be400a9` in the terminal's title. Without that label, the installed Peel runs.
 
 `peel --try` runs only pull requests whose branch is in this repository. It refuses a pull request from a fork, and without a number it skips pull requests from forks, since it runs the downloaded code on your computer.
 
@@ -88,7 +88,7 @@ The tests drive the real interface through OpenTUI's test renderer. They feed it
 
 Checks that need real machines:
 
-- `bun scripts/capture-ui.ts` saves the rendered interface at 48, 80 and 120 columns to `evidence/`, with fixture data.
+- `bun scripts/capture-ui.ts` saves the rendered interface at 48, 80, 120 and 160 columns to `evidence/`, with fixture data.
 - `bun scripts/verify-devices.ts wait` on one computer and `bun scripts/verify-devices.ts pair` on another pair two real computers over the network and move a queue between stand-in engines. Neither computer's music changes.
 - `bun scripts/check-hires.ts` on a computer where `peel --hires setup` ran starts the real hi-res host on a copy of the setup, plays four songs at 44.1, 96, 48 and 192 kHz into a silent sink, and checks that every sample reaches PipeWire unchanged. Then it checks pause, seek and quit.
 

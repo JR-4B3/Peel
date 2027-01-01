@@ -1,13 +1,15 @@
 import { createCliRenderer } from "@opentui/core";
+import { appendFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 import "./ui/printable";
 import { AppleMusic } from "./apple";
-import { cacheDir, readAppleSignIn, readCache, readPreferences, saveJson, savePreferences, saveTerminalConfig } from "./config";
+import { cacheDir, homeStore, readAppleSignIn, readPreferences, saveJson, savePreferences, saveTerminalConfig } from "./config";
 import { Engine, ensureEngine, stopEngine } from "./engine";
 import { Hires, ensureHires, hiresSelected } from "./hires";
 import { DevicePlayer, validHost } from "./remote";
 import { DeviceNetwork } from "./devices";
 import { Model } from "./model";
-import { PeelUI } from "./ui";
+import { openInterface } from "./ui/shell";
 import { memoryUse } from "./memory";
 import { testLabel } from "./try-runs";
 import { checkForUpdate, currentBuild, installCommand, installLauncher, installRoot, readyVersion, restartCommand, type Ready } from "./update";
@@ -40,11 +42,13 @@ try {
     process.exitCode = await installCommand(process.argv.slice(3));
   } else if (process.argv.includes("--install-launcher")) {
     process.exitCode = await installLauncher();
+  } else if (process.argv.includes("--interface")) {
+    process.exitCode = await (await import("./ui/interface-command")).runInterface();
   } else if (process.argv.includes("--version")) {
     const build = await currentBuild();
     console.log(build ? `Peel ${build.version} (${build.channel}, ${build.commit.slice(0, 7)}, built ${build.date})` : "Peel from a source folder");
   } else if (process.argv.includes("--help")) {
-    console.log("Peel, an OpenTUI Apple Music interface\n\npeel --connect   Sign in to Apple Music once\npeel             Open the player\n\nAn Apple Music subscription is required.\nPress d in Peel to choose which device on the network plays.\n\npeel --remote HOST  Control HOST through SSH, keeping its queue there\npeel --local        Control this computer\npeel --stop-host    Stop the playback engine on this computer at once\npeel --install-launcher  Write the peel command and the menu entry again\npeel --try [NUMBER]  Start the code of pull request NUMBER, or of the open pull request changed last\npeel --try main     Start the newest code on main before the nightly release has it\npeel --hires setup  Set up hi-res playback (Linux): Apple Music in 24-bit up to 192 kHz\npeel --hires signin|update|status  Sign in again, update Apple Music, or show the setup\n\nWhere hi-res is set up, Peel plays through it. Set PEEL_PLAYER=web for the web engine.");
+    console.log("Peel, an OpenTUI Apple Music interface\n\npeel --connect   Sign in to Apple Music once\npeel             Open the player\n\nAn Apple Music subscription is required.\nPress ? in Peel to see every key, and d to choose which device on the network plays.\n\npeel --remote HOST  Control HOST through SSH, keeping its queue there\npeel --local        Control this computer\npeel --stop-host    Stop the playback engine on this computer at once\npeel --interface    Create interface.json, which holds the look and the keys, and check it\npeel --install-launcher  Write the peel command and the menu entry again\npeel --try [NUMBER]  Start the code of pull request NUMBER, or of the open pull request changed last\npeel --try main     Start the newest code on main before the nightly release has it\npeel --hires setup  Set up hi-res playback (Linux): Apple Music in 24-bit up to 192 kHz\npeel --hires signin|update|status  Sign in again, update Apple Music, or show the setup\n\nWhere hi-res is set up, Peel plays through it. Set PEEL_PLAYER=web for the web engine.");
   } else if (process.argv.includes("--connect")) {
     const engine = new Engine();
     await ensureEngine(engine, console.log);
@@ -69,7 +73,6 @@ try {
     const wake = (): Promise<void> => player.ensure(startup.signal);
     // A rejected Apple sign-in is renewed from the player once it runs.
     const library = new AppleMusic(signIn.userToken, {
-      storefront: signIn.storefront,
       renewUser: async () => {
         // The hi-res player signs in inside Android and has no token for Peel. This computer's web
         // engine renews it then, also when the player is a hi-res host reached over SSH. An engine
@@ -89,12 +92,10 @@ try {
         return fresh.userToken;
       },
     });
-    const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 10 });
+    const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 10, openConsoleOnError: false });
     // Ghostty's config is written again at each start, so it matches the saved Text size.
     if (process.platform !== "win32") await saveTerminalConfig(preferences).catch(() => {});
-    const model: Model = new Model(library, player, preferences, (value): Promise<void> => savePreferences(value, model.preferences), {
-      read: () => readCache("home.json"), write: value => saveJson("home.json", value, cacheDir),
-    });
+    const model: Model = new Model(library, player, preferences, (value): Promise<void> => savePreferences(value, model.preferences), homeStore(() => library.account));
     model.wake = wake;
     model.readMemory = () => memoryUse();
     model.outputTargets = preferences.remotes ?? [];
@@ -119,6 +120,9 @@ try {
       });
       void network.start().catch(error => model.fail(new Error(`Devices on the network are unavailable: ${error instanceof Error ? error.message : String(error)}`)));
     }
+    // Start the player alongside browsing, as early as the device network allows, so it is usually
+    // ready by the first song.
+    model.ensurePlayback().catch(error => { if (!renderer.isDestroyed) model.fail(error); });
     // Updates install in the background and start the next time Peel opens. The settings page
     // shows the result, and choosing another channel checks it at once.
     // A Peel that plays through the web engine while hi-res has since been set up restarts into
@@ -170,7 +174,7 @@ try {
       process.exit(await child.exited);
     };
     updates(false);
-    // A test build (peel --try) names its pull request and commit in the status line and the
+    // A test build (peel --try) names its pull request and commit above the sidebar and in the
     // terminal's title for as long as it runs.
     const build = await currentBuild().catch(() => undefined);
     model.testBuild = build?.channel === "try" ? testLabel(build.version) : undefined;
@@ -191,17 +195,30 @@ try {
       restartInto = build.version; renderer.destroy();
     }, error => model.fail(error));
     let interval: ReturnType<typeof setInterval> | undefined;
-    const ui = new PeelUI(renderer, model, () => { clearInterval(interval); ui.dispose(); renderer.destroy(); });
+    // An unexpected error goes to a file and one short message, and the player stays in use. The
+    // same error can come back with every change, so it is reported once.
+    const reported = new Set<string>(), errors = join(cacheDir, "errors.log");
+    const report = (error: unknown) => {
+      const text = error instanceof Error ? error.stack ?? error.message : String(error);
+      if (reported.has(text)) return;
+      reported.add(text);
+      try { mkdirSync(cacheDir, { recursive: true }); appendFileSync(errors, `${new Date().toISOString()} ${text}\n`); } catch {}
+      model.status = `Something went wrong in Peel. The details are in ${errors}`;
+      // The error can come from drawing, so the message waits until that is over.
+      setTimeout(() => { if (!renderer.isDestroyed) model.changed(); }, 0);
+    };
+    process.on("uncaughtException", report); process.on("unhandledRejection", report);
+    renderer.on("render:error", ({ error }: { error: Error }) => report(error));
+    const ui = await openInterface(renderer, model, () => { clearInterval(interval); ui.dispose(); renderer.destroy(); }, { onError: report });
     // q, Ctrl+C, and closing the terminal window all destroy the renderer. The engine stops with it.
     renderer.on("destroy", () => {
+      process.off("uncaughtException", report); process.off("unhandledRejection", report);
       startup.abort(); clearInterval(interval); clearInterval(hiresWatch); ui.dispose();
       if (restartInto) void restart(restartInto).catch(error => { console.error(error instanceof Error ? error.message : String(error)); process.exit(1); });
       else stopEngine(player);
     });
     interval = setInterval(() => void model.refresh(), 1000);
-    void model.start();
-    // Start the player alongside browsing, so it is usually ready by the first song.
-    model.ensurePlayback().catch(error => { if (!renderer.isDestroyed) model.fail(error); });
+    void model.start(ui.look.layout.start);
   }
 } catch (error) {
   // A setup progress line may still be on screen.

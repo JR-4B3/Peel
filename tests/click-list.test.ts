@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createTestRenderer } from "@opentui/core/testing";
 import { ClickList } from "../src/ui/click-list";
-import { icon } from "../src/theme";
+import { icon } from "../src/ui/theme";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const fn of cleanup.splice(0).reverse()) fn(); });
@@ -70,7 +70,7 @@ describe("ClickList truncation and alignment", () => {
 
   test("table mode keeps hour-long durations intact without clipping", async () => {
     const { list, flush, captureCharFrame } = await mountList(100, 10, 1);
-    list.columns = ["artist", "album"];
+    list.columns = ["artist", "album", "time"];
     list.setRows([
       { id: "0", lead: "1", name: "Short Song", artist: "Artist", album: "Album", right: "3:42", activate: () => {} },
       { id: "1", lead: "2", name: longTitle, artist: "Symphony Orchestra", album: "Live Concert", right: "1:02:30", activate: () => {} },
@@ -81,4 +81,11 @@ describe("ClickList truncation and alignment", () => {
     expect(lines[2]).toContain("1:02:30");
     expect(lines[2]).toContain("…");
   });
+});
+
+test("tabs mark the chosen one only while they have the focus", async () => {
+  const { list, flush } = await mountList(60, 1);
+  list.horizontal = true; list.setRows(["Home", "Songs"].map(name => ({ id: name, name, activate: () => {} }))); await flush();
+  const marked = () => (list.getChildren().find(child => child.id === "tracks:row:Home") as any).backgroundColor.a > 0;
+  expect(marked()).toBe(false); list.focus(); expect(marked()).toBe(true); list.blur(); expect(marked()).toBe(false);
 });

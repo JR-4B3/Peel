@@ -165,13 +165,15 @@
     },
     // Play next goes directly after the playing song. Otherwise the songs go after the other added
     // songs and before the rest of the collection. Songs added while nothing is queued start playing.
-    enqueue: async (items, next) => {
+    // With last they go behind everything as a part of what plays, as the next songs of a station.
+    enqueue: async (items, next, last) => {
       if (!music.queue.items.length) {
         want(true);
         await music.setQueue({ items: items.map(resource), startPlaying: true });
         music.queue.items.slice(1).forEach((item, index) => added.set(item, items[index + 1]));
         return;
       }
+      if (last) { await music.playAt(music.queue.items.length, { items: items.map(resource) }); return; }
       let at = music.queue.position + 1;
       if (!next) while (added.has(music.queue.items[at])) at++;
       await insert(items, at);
